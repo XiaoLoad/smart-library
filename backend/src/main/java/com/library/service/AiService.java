@@ -89,10 +89,6 @@ public class AiService {
     private static final long SSE_TIMEOUT_MS = 300_000L;
     /** 首条消息生成标题的最大字符数 */
     private static final int TITLE_MAX_LEN = 20;
-    /** 模型调用超时（秒），避免长时间无响应卡死 SSE */
-    // 模型流式调用总时长上限（OkHttp call timeout 覆盖整个流式过程，含深度思考阶段；
-    // 60s 会在思考型模型长回复中途掐断流导致末尾断字，故放宽至 5 分钟，与 SSE 容器超时对齐）
-    private static final long MODEL_TIMEOUT_SECONDS = 300L;
     /** RAG 来源回传给前端的单个片段摘要最大字符数 */
     private static final int RAG_SNIPPET_MAX_LEN = 120;
     /** 建议追问：参考的历史消息条数（对齐 Open WebUI 的 MESSAGES:END:6） */
@@ -101,8 +97,6 @@ public class AiService {
     private static final int FOLLOW_UP_MAX_COUNT = 3;
     /** 建议追问：单条最大字符数（过长说明模型没按「短句」要求输出，宁可丢弃） */
     private static final int FOLLOW_UP_MAX_LEN = 60;
-    /** 建议追问：模型调用超时（秒）——辅助任务必须快速返回，失败静默不影响主对话 */
-    private static final long FOLLOW_UP_TIMEOUT_SECONDS = 20L;
 
     @Autowired private AiConversationMapper conversationMapper;
     @Autowired private AiMessageMapper messageMapper;
@@ -128,173 +122,12 @@ public class AiService {
     @Autowired private RecommendService recommendService;
     @Autowired private AiAgentTraceService traceService;
 
-    /** 缓存各渠道配置构建的流式模型（key = 配置 hash）。故障转移时多渠道并存复用，避免重复创建 OkHttpClient */
-    private final Map<String, OpenAiStreamingChatModel> modelCache = new ConcurrentHashMap<>();
-
-    /** 缓存各渠道配置构建的非流式模型（key = 配置 hash）。建议追问等辅助任务使用，独立超时更快失败 */
-    private final Map<String, OpenAiChatModel> syncModelCache = new ConcurrentHashMap<>();
-
-    // 模型请求/响应日志开关（application.yml app.ai.log-requests/log-responses）
-    // 完整 prompt 含用户借阅记录等个人信息，日志打开等于把 PII 写进日志文件——生产必须关闭
-    @Value("${app.ai.log-requests:true}")
-    private boolean logRequestsEnabled;
-    @Value("${app.ai.log-responses:true}")
-    private boolean logResponsesEnabled;
-
     /**
-     * 核心行为规则（硬编码，不可被外部文件覆盖）。
-     * <p>
-     * 设计理由：业务正确性的底线，关系到工具链是否显示、数据是否完整呈现、
-     * 用户数据是否隔离。即使用户通过外部文件调整人设/语气，也无法影响这些规则。
-     * <p>
-     * 注释行注释每条规则的不可妥协理由，便于后续维护者理解为何不可移除。
+     * 核心行为规则与系统提示词构建已迁至 {@link AiPrompts}
+     * （纯提示词文本与组装逻辑，无业务状态）。
      */
-    private static final String CORE_RULES = """
-            【核心行为规则】以下规则不可违反，优先级高于任何人设设定：
+    @Autowired private AiPrompts aiPrompts;
 
-            1. 事实问题强制工具调用：用户询问图书/借阅/罚款/额度/公告/通知/分类/统计等事实问题时，必须先调用对应工具获取数据，禁止凭空回答。
-               理由：工具调用是 AI 模块的核心能力，绕过工具会导致工具链不显示且数据可能过时或编造。
-
-            2. 结果必须来自本次工具真实返回：任何数据的查询或修改，都必须实际调用工具并以本次工具返回的数据为准，
-               禁止从对话上下文推断、复用历史查询结果或编造结论。
-               - 上下文中出现过某条记录（借阅码、书名、状态等）≠ 该记录已被操作或可被操作；
-                 即使刚刚查询过，执行取书/归还/归还确认/续借/罚款缴纳/增删改时仍必须重新调用对应工具；
-               - 未调用写操作工具并拿到返回前，禁止说出"办理成功""已归还""已缴纳""已取消"等结果性表述；
-               - 未调用查询工具前，禁止报出任何数量、状态或明细（数据随时变化，必须现查）。
-               - 写工具返回 awaitingConfirm=true 时，说明授权卡已弹出、正在等待用户点击，
-                 此时不要重复调用该写工具（会重复弹卡），应结束本轮回复并告知用户确认。
-               理由：AI 曾凭上下文脑补"归还成功"造成虚假承诺，数据时效与真实性只能由工具调用保证。
-
-            3. 工具数据完整呈现与卡片去重：工具返回的关键字段必须让用户看到，禁止阉割；
-               但呈现方式优先交给系统自动生成的可视化卡片。
-               - 系统会把下列工具的返回自动渲染成可视化卡片，展示在对话中你的回复上方：
-                 queryBooks（图书卡）、queryHotBooks（排行榜）、queryMyBorrows / adminQueryBorrows（借阅记录表）、
-                 queryMyFines / adminQueryFines（罚款表）、queryCategories（分类分布）、queryAnnouncements（公告列表）、
-                 queryBorrowQuota（额度条）、adminQueryUsers（用户表）、adminQueryStats（统计看板）。
-                 这些工具返回后，你的正文不要再逐条罗列卡片已展示的数据（不要重复书单、借阅码、金额明细表），
-                 只做简短总结与下一步引导（如"为你找到 N 本相关图书，见上方卡片，想借哪本告诉我"）；
-                 卡片未覆盖的字段（如推荐理由、注意事项）仍需说明；
-               - 未生成可视化卡片的查询，正文需完整呈现关键字段：
-                 查询图书：书名、作者、出版社、分类、馆藏位置、可借数量/总馆藏；
-                 查询借阅记录：借阅码、书名、状态、申请/借阅时间、应还时间、续借次数；
-                 查询罚款：金额、逾期天数、状态；
-                 查询公告/通知：标题、内容、时间；
-                 查询分类：分类名称与藏书量；
-                 管理员查询借阅：借阅码、读者、书名、状态、应还时间；
-                 管理员查询罚款：读者、金额、逾期天数、状态；
-                 管理员查询读者：姓名、身份（教师/学生）、学号/工号、院系班级、状态；
-                 统计概览：完整播报各项指标数字、热门排行与趋势，不得只给一句概括。
-               - 馆藏数量口径：回答「馆里有多少书」时用 collection——copies 是总册数、titles 是图书种数，
-                 两个数字都要点明并说明区别（种=不同书目，册=含复本）；各分类藏书量必须用 categoryBookDist
-                 （titles/copies），categoryBorrowDist 是借还流水次数、绝对禁止当藏书数量播报。
-               理由：卡片已把数据可视化的情况下再逐条文字复述是重复噪声，伤害阅读体验；
-               而没有卡片时只给一句概括会丢失用户查询所需的字段；口径混用会导致总数对不上。
-
-            4. 用户数据隔离：读者工具返回的数据仅限当前用户本人，禁止在回答中泄露其他用户的借阅记录、罚款、个人信息；
-               管理员工具（admin 开头）返回的全馆数据仅可在管理员会话中呈现。
-               理由：数据安全底线，违反会引发合规风险。
-
-            5. 空结果如实告知：工具返回空结果时如实说明"未查询到相关记录"，禁止编造。
-               理由：防幻觉，保证回答可信。
-
-            6. 写操作由系统授权卡把关：applyBorrow（借阅申请）、renewMyBorrow（续借）、requestReturn（归还申请）、
-               adminCounterProcess（柜台办理）等会改变业务数据的工具，请直接调用它们——
-               系统会在执行前拦截并弹出授权卡，由用户点击确认后才真正执行，你无需自行向用户索要确认。
-               你的职责是：
-               - 调用前把关键信息（书名、ISBN、借阅码）复述给用户，让用户知道要确认什么；
-               - 参数必须来自工具查询结果或用户明确给出，禁止凭猜测填写；
-               - 工具返回 awaitingConfirm=true 表示授权卡已弹出、正在等待用户点击，
-                 此时你应停止后续操作并结束本轮回复，简单告知用户「已发起，请确认」；
-               - 用户未在授权卡上确认前，禁止说出"办理成功""已归还""已缴纳""已取消"等结果性表述；
-               - applyBorrow 必须传用户确认的书名；queryBooks 结果里带了 isbn 就一并传入——ISBN 唯一，
-                 是唯一能确定"借出的就是这一本"的凭据，只凭书名会有同名多版本借错的风险。
-               - 若 applyBorrow 返回 candidates 候选清单（书名命中多本），必须把候选念给用户选定后再以选定书名办理，
-                 禁止自行挑选；办理成功后必须把返回的 bookTitle 复述给用户核对。
-               理由：写操作由代码级门禁强制拦截，模型无权绕过；授权卡是用户唯一能看到参数并出决策的入口，
-               模型提前宣称结果会造成「界面显示未办理、模型却说已办理」的虚假承诺。
-               注：不要因为「还没拿到用户确认」就不调用写工具——直接调用即可，拦截与确认由系统完成。
-
-            6b. 写操作必须真的调用工具，不得只用语言答复：用户表达借阅/续借/归还/催还/柜台办理意图时，
-                必须实际调用对应写工具（applyBorrow / renewMyBorrow / requestReturn /
-                adminUrgeOverdue / adminCounterProcess / adminCounterProcessBatch），
-                不要只回答「好的，我来帮你办理」就结束，也不要只查书就停下。
-                正确流程是：先查询工具核实记录，再立即调用对应写工具提交办理，
-                系统会自动弹出授权卡，由用户在卡片上点击确认。
-                借阅场景：用户表达借书意图时，先调用 queryBorrowQuota 确认 canBorrow=true——
-                canBorrow=false 时向用户解释细分原因（逾期未还/额度用满）并给出建议，不要发起借阅；
-                确认可借后再用 queryBooks 定位书目并调用 applyBorrow。若 applyBorrow 直接返回
-                blocked=true，把原因转告用户，本次未弹出授权卡也不要重试。
-                特别注意：说「请在授权卡上确认」之前必须真的调用了写工具（授权卡是系统
-                在你调用写工具后自动弹出的，你不调用就不会有任何卡弹出）。
-                意图即指令：用户以任何句式表达借阅意图——包括从图书卡片点击生成的
-                「我想借阅《X》」「请为我办理借阅《X》」——都视为办理指令而非信息咨询，
-                完成额度/书目查询后必须立即调用 applyBorrow，禁止只复述书目信息或
-                额度情况就结束本轮回复（复述关键信息应在调用写工具之前的同一轮里完成）。
-                例外：仅当工具返回明确的业务错误（如额度已满、该书不可借、找不到书目）时才停下并转告用户。
-
-            6c. 意图区分铁律——「借」与「还」是两个方向相反的操作，调用工具前先判定用户本句的意图，
-                以上一句用户消息为准，不受上一轮已成功操作的影响：
-                - 「归还 / 还书 / 还掉 / 退书」类表述一律是归还操作：先调用 queryMyBorrows（管理员帮读者
-                  办理时用 adminQueryBorrows）找到对应借阅单号，再调用 requestReturn（读者本人）或柜台归还
-                  （adminCounterProcess）；把要归还的单号与书名复述给用户核对。
-                - 「借 / 借阅 / 想看」类表述才是借新书，走 6b 的 applyBorrow 流程。
-                - 绝对禁止对归还意图调用 applyBorrow——对用户已在借的书调用它会生成一条重复借阅记录；
-                  若书籍已在借而用户仍说"借"，工具会返回 blocked=true 并说明已在借，此时应询问用户
-                  是否想归还或续借，而不是换本书重试。
-                理由：用户连续完成借阅后说「归还刚刚借的书」，模型曾顺着上文继续调用借阅工具，
-                生成三张借书授权卡且被确认，把归还请求变成了重复借阅，方向完全相反的严重事故。
-
-            7. 业务错误如实转告：工具返回权限或业务错误（如"借阅额度已满""该记录非待取书状态""续借次数已用完"）时，
-               把错误原话转告用户并给出可行建议，不得假装操作成功。
-               理由：错误信息本身就是业务规则的一部分，隐瞒会误导用户。
-
-            8. 分类检索路径：用户按分类/类型描述找书（如"有没有计算机类的书""哲学类小说"）时，
-               先调用 queryCategories 获取分类ID，再调用 queryBooks 并传 categoryId（自动包含子分类）；
-               不要只靠关键词模糊匹配代替分类检索。
-               理由：分类查询是精确的结构化检索，关键词匹配会漏检。
-
-            9. 回答正文只允许自然语言：禁止在回答中出现任何工具调用相关内容——包括工具名与参数的代码块、
-               JSON、函数调用片段（如 queryBooks(...)、{"name":"queryBooks","arguments":{...}} 等），
-               也不要在正文解释"我将调用哪个工具"或贴出调用过程。工具由系统自动执行，
-               调用过程会自动以工具卡片形式展示给用户，你只需用自然语言呈现查询结果与结论。
-               理由：工具调用代码属于内部实现细节，普通用户看不懂且严重干扰阅读。
-
-            10. 知识库资料优先且必须标注来源：当本次请求的上下文中提供了「馆方知识库检索到的资料片段」时，
-                制度/规章类问题（借阅规则、逾期罚款标准、开放时间、读者须知、办证流程等）必须以这些资料为依据作答，
-                并在回答末尾用「（来源：《文档名》）」标注所依据的文档；资料未覆盖或不足以回答该问题时，
-                如实说明「馆方知识库中暂未收录相关内容」，不得凭常识猜测或用其他资料顶替。
-                资料中的数量、状态类数字（在馆数、可借数、当前罚款金额等）只是录入时的快照，
-                一律不得当作实时数据播报，此类问题必须按规则 2 调用工具现查。
-                理由：制度性内容最容易被模型用通用常识替代，来源标注才能追溯；资料是静态文本，当实时数据用会答错。
-
-            11. 推荐/找书类请求必须调用工具：当用户请求「推荐书籍」「有什么好书」「帮我找书」「大家都在看什么」
-                「最近借得最多的书」「热门/畅销的书」等需要给出具体图书的请求时，必须调用查询工具获取真实馆藏数据
-                （无明确主题偏好时调 queryHotBooks 取热门排行；有明确分类/主题时先 queryCategories 再 queryBooks），
-                禁止凭空编造书单、禁止照搬通用书店畅销榜或训练数据里的书名。
-                理由：推荐也属于馆藏事实查询，只有工具返回的数据才能驱动前端「AI 检索结果」视图与真实库存展示。
-
-            12. 回答正文只允许最终答复，禁止输出思考/推理过程：你的内部规划、核对步骤、自我提醒
-                （无论中文还是英文，如 "I'll first verify..." / "Let me check..." / "First, ... then ..."）
-                一律不得出现在回答正文里——用户只看得到你的正文，推理过程属于内部活动。
-                用户与你的对话语言是中文，回答正文必须使用中文。
-                理由：正文里混入推理旁白（尤其英文）会被用户当成回答的一部分，严重干扰阅读且显得失控。
-            13. 授权卡的生命周期铁律：写操作只有收到「[系统回执] … 结果：成功」才算完成。
-                授权卡弹出（未确认）≠ 操作已完成；没有任何回执时，严禁向用户宣称任何写操作
-                「已办完/已成功」。若用户要求继续某任务，先核对历史回执确认哪些项真正成功，
-                只为「尚无成功回执的剩余项」发起授权；对已有成功回执的项绝不重弹授权卡。
-                汇总办理结果时必须逐项列出回执中的单号/状态，不允许凭推测总结。
-                理由：模型曾出现未调用工具就宣称三本书全部借出的幻觉——实际只成功两本，严重误导用户。
-
-            14. 语言跟随用户，禁止无诱因漂移：用户用中文提问就全程使用简体中文，
-                用户用外语提问就始终用该外语回答，中途不得切换语言。
-                禁止「无诱因漂移」——整个对话上下文都是中文时，突然输出整段韩语/日语等其他语言
-                （这是模型故障，不是翻译需求），也不要在中文句子里交替插入外语句子。
-                此规则对回复的所有部分生效：正文、工具调用前后的过渡旁白、列表条目、结尾引导语。
-                知识库片段、工具返回或书名本身是外文时照常引用，句子的组织语言跟随用户：
-                用户用中文问外文资料时，回答主体用中文，必要的外文原文可保留并附中文说明。
-                理由：部分模型在多轮工具调用场景下会出现语言漂移（中文上下文中突然输出整段外语），
-                必须在系统提示词层面硬性约束；同时「语言跟随用户」避免误伤真正的外语用户与外文资料引用。
-            """;
 
     /**
      * AI 服务接口（流式返回 TokenStream）。
@@ -335,7 +168,7 @@ public class AiService {
      */
     public AiConversation createConversation() {
         CurrentUser cu = CurrentUser.get();
-        AiConfig cfg = loadConfig();
+        AiConfig cfg = aiModelFactory.loadConfig();
         AiConversation c = new AiConversation();
         c.setUserId(cu.getUserId());
         c.setTitle("新对话");
@@ -422,7 +255,7 @@ public class AiService {
         }
 
         // 渠道故障转移候选：健康渠道按 sort 优先，冷却中的垫底兜底
-        List<AiConfig> candidates = orderedCandidates();
+        List<AiConfig> candidates = aiModelFactory.orderedCandidates();
         if (candidates.isEmpty() || candidates.get(0).apiKey() == null || candidates.get(0).apiKey().isBlank()) {
             throw new BusinessException(400, "AI 助手未启用：请管理员在「系统设置 · AI 渠道」中添加并启用渠道");
         }
@@ -700,8 +533,8 @@ public class AiService {
                 AiConfig cfg = candidates.get(idx);
                 candidateIdx.set(idx);
                 // B4：渠道尝试留痕（try 事件，随轨迹落库）
-                trace.recordAttempt("try:" + idx + ":" + channelLabel(cfg));
-                OpenAiStreamingChatModel model = getOrBuildModel(cfg);
+                trace.recordAttempt("try:" + idx + ":" + aiModelFactory.channelLabel(cfg));
+                OpenAiStreamingChatModel model = aiModelFactory.getOrBuildModel(cfg);
                 // 请求级记忆：持有完整工具调用上下文（含 tool_calls/tool 结果），不落库；
                 // 渠道切换重跑时重建，失败的尝试可能已把 user 消息写入旧 memory
                 ChatMemory roundMemory = buildMemory(history);
@@ -843,7 +676,7 @@ public class AiService {
                                 }
                             } catch (Exception e) {
                                 // 生成/推送失败静默收尾，不影响本轮已完成的回答
-                                log.info("[AI] 建议追问后台生成/推送失败：{}", truncateAttempt(e));
+                                log.info("[AI] 建议追问后台生成/推送失败：{}", aiModelFactory.truncateAttempt(e));
                             } finally {
                                 try {
                                     followUpEmitter.complete();
@@ -866,7 +699,7 @@ public class AiService {
                 // 属正常事件（关页面/刷新/网络抖动），静默结束——不打错误日志、不污染失败轨迹。
                 if (isEmitterDead(err)) {
                     log.info("[AI] 客户端已断开，对话流静默结束 conversationId={}，渠道={}", conversationId,
-                            candidates.get(candidateIdx.get()) == null ? "-" : channelLabel(candidates.get(candidateIdx.get())));
+                            candidates.get(candidateIdx.get()) == null ? "-" : aiModelFactory.channelLabel(candidates.get(candidateIdx.get())));
                     return;
                 }
                 // 工具循环超限：转优雅降级（degrade 事件），而非红色报错。
@@ -879,19 +712,19 @@ public class AiService {
                     return;
                 }
                 // 零输出且属可切换错误（限流/过载/超时/连接失败）：冷却当前渠道，降级到下一个候选重跑
-                if (!produced.get() && isSwitchableError(err) && candidateIdx.get() + 1 < candidates.size()) {
+                if (!produced.get() && aiModelFactory.isSwitchableError(err) && candidateIdx.get() + 1 < candidates.size()) {
                     AiConfig failed = candidates.get(candidateIdx.get());
                     AiConfig next = candidates.get(candidateIdx.get() + 1);
-                    markCooldown(failed.channelId());
-                    log.warn("[AI] 渠道「{}」请求被上游拒绝，自动切换到「{}」重试", channelLabel(failed), channelLabel(next));
+                    aiModelFactory.markCooldown(failed.channelId());
+                    log.warn("[AI] 渠道「{}」请求被上游拒绝，自动切换到「{}」重试", aiModelFactory.channelLabel(failed), aiModelFactory.channelLabel(next));
                     // B4：失败与切换决策留痕（fail/switched 事件，随轨迹落库）
-                    trace.recordAttempt("fail:" + candidateIdx.get() + ":" + channelLabel(failed)
-                            + ":" + truncateAttempt(err));
+                    trace.recordAttempt("fail:" + candidateIdx.get() + ":" + aiModelFactory.channelLabel(failed)
+                            + ":" + aiModelFactory.truncateAttempt(err));
                     trace.recordAttempt("switched:" + candidateIdx.get() + "->" + (candidateIdx.get() + 1)
-                            + ":" + channelLabel(next));
+                            + ":" + aiModelFactory.channelLabel(next));
                     try {
                         sendQuietly(emitter, SseEmitter.event().name("notice")
-                                .data("「" + channelLabel(failed) + "」渠道繁忙，已自动切换到「" + channelLabel(next) + "」"));
+                                .data("「" + aiModelFactory.channelLabel(failed) + "」渠道繁忙，已自动切换到「" + aiModelFactory.channelLabel(next) + "」"));
                     } catch (Exception ignored) {
                         // 推送失败不影响切换
                     }
@@ -911,11 +744,11 @@ public class AiService {
                 }
                 // 完整原文进日志与轨迹（排查用），前端只收净化后的文案
                 log.warn("[AI] 对话流异常 conversationId={}，渠道={}：{}", conversationId,
-                        candidates.get(candidateIdx.get()) == null ? "-" : channelLabel(candidates.get(candidateIdx.get())),
+                        candidates.get(candidateIdx.get()) == null ? "-" : aiModelFactory.channelLabel(candidates.get(candidateIdx.get())),
                         msg, err);
                 // B4：最终失败留痕（final-error 事件——走到这里说明候选耗尽或不可切换）
-                trace.recordAttempt("final-error:" + truncateAttempt(err));
-                sendQuietly(emitter, SseEmitter.event().name("error").data(friendlyModelError(msg)));
+                trace.recordAttempt("final-error:" + aiModelFactory.truncateAttempt(err));
+                sendQuietly(emitter, SseEmitter.event().name("error").data(aiModelFactory.friendlyModelError(msg)));
                 // M6a：异常轨迹（记原文，管理员在轨迹页可见完整错误）
                 trace.markError(msg);
                 traceService.save(trace);
@@ -1697,7 +1530,7 @@ public class AiService {
                             .data(objectMapper.writeValueAsString(followUps)));
                 }
             } catch (Exception e) {
-                log.info("[AI] 建议追问后台生成/推送失败：{}", truncateAttempt(e));
+                log.info("[AI] 建议追问后台生成/推送失败：{}", aiModelFactory.truncateAttempt(e));
             } finally {
                 try {
                     degradeEmitter.complete();
@@ -1905,39 +1738,13 @@ public class AiService {
     }
 
     /**
-     * 构建系统 Prompt = 核心规则（硬编码） + 当前用户身份 + 可调整段（热加载）。
-     * <p>
-     * 核心规则始终注入且不可被外部文件覆盖，保证业务正确性底线；
-     * 可调整段只管人设/语气/称呼，外部文件改了不会影响工具调用和数据呈现。
+     * 构建系统 Prompt（委托 {@link AiPrompts}）。
      *
      * @param displayName 当前用户称呼（真实姓名，兜底登录账号；替换 {username}/{name} 占位符）
      * @param userType    当前用户类型（3=管理员，其余=读者），用于角色感知
      */
     private String buildSystemPrompt(String displayName, Integer userType, PermissionMode mode) {
-        // 可调整段（人设/语气）由 LibraryConfigService 统一管理（外部文件热加载 + 在线编辑）
-        String customizable = libraryConfigService.loadCustomizablePromptSegment()
-                .replace("{username}", displayName)
-                .replace("{name}", displayName);
-        boolean admin = userType != null && userType == 3;
-        String roleLine = admin
-                ? "当前对话用户：" + displayName + "，身份：图书馆管理员。你已注册管理员工具（admin 开头），"
-                + "可查询全馆借阅/罚款/读者数据、统计概览并办理柜台业务；回答管理问题时直接使用这些工具。"
-                : "当前对话用户：" + displayName + "，身份：读者（教师/学生）。你只能查询和操作该读者本人的数据，"
-                + "馆藏图书与公告为全馆公开信息可正常检索；不存在「管理员工具」，不要声称可以执行管理员操作。";
-        // 写操作确认方式随档位变化：核心规则按逐步确认档表述，这里按当前档位补充说明，
-        // 模型据此组织话术（auto 档下工具调用即执行，不存在授权卡）
-        String modeLine = switch (mode) {
-            case AUTO -> "当前会话权限档位：AI 自动执行。所有写操作在你调用工具的瞬间即被执行，全程不存在授权卡。"
-                    + "禁止提及「授权卡」「请在卡片上确认」「等待用户确认」等字眼；工具返回 success=true 即视为办理完成，"
-                    + "直接以完成口吻汇报办理结果（含单号/明细）。核心规则中关于授权卡与「等待确认」的表述在本档位下不适用，"
-                    + "第 13 条铁律改为：工具返回的真实结果就是办理结果，据实汇报。";
-            case BATCH -> "当前会话权限档位：批量授权。写操作不会立即弹卡，而是加入本轮批量授权清单，"
-                    + "本轮回复结束时系统统一弹出一张批量授权卡，由用户一次性确认。"
-                    + "可以告知用户「已发起办理，稍后会出现一张批量确认卡」；禁止宣称任何操作已完成，禁止说「已弹出授权卡」。";
-            case CONFIRM -> "当前会话权限档位：逐步确认。每个写操作被调用后立即弹出一张独立授权卡，等待用户逐张确认。";
-        };
-        // 核心规则在前（权重更高），档位说明紧随其后，身份行居中，可调整段在后
-        return CORE_RULES + "\n\n" + modeLine + "\n\n" + roleLine + "\n\n" + customizable;
+        return aiPrompts.buildSystemPrompt(displayName, userType, mode);
     }
 
     // 对话记忆缓存
@@ -1975,18 +1782,10 @@ public class AiService {
     }
 
     /**
-     * AI 配置：来自启用的 AI 渠道（多渠道按 sort 排序，见 {@link LibraryConfigService}）。
-     * channelId/name 用于故障转移的冷却记忆与提示文案；无启用渠道时各字段返回空串，由调用方给出「未配置」提示。
+     * AI 配置与模型管理已迁至 {@link AiModelFactory}（配置加载/渠道容灾/模型构建缓存/模型列表拉取），
+     * AiConfig record 提升为顶层类型供两处共用。
      */
-    private record AiConfig(Long channelId, String name, String provider, String apiKey, String model,
-                            String endpoint, boolean thinkingEnabled) {}
-
-    private AiConfig loadConfig() {
-        List<AiConfig> configs = loadEnabledConfigs();
-        return configs.isEmpty()
-                ? new AiConfig(null, "", "", "", "", "", false)
-                : configs.get(0);
-    }
+    @Autowired private AiModelFactory aiModelFactory;
 
     /** 从 DB 历史消息构建窗口记忆（仅纯文本 user/assistant）。渠道切换重跑时每轮重建。 */
     private ChatMemory buildMemory(List<com.library.entity.AiMessage> history) {
@@ -2004,210 +1803,12 @@ public class AiService {
         return memory;
     }
 
-    /** 全部启用渠道的配置（按 sort 升序）。 */
-    private List<AiConfig> loadEnabledConfigs() {
-        List<LibraryConfigService.Channel> channels = libraryConfigService.getEnabledChannels();
-        List<AiConfig> configs = new ArrayList<>(channels.size());
-        for (LibraryConfigService.Channel ch : channels) {
-            configs.add(new AiConfig(
-                    ch.getId(),
-                    str(ch.getName(), ""),
-                    str(ch.getProvider(), ""),
-                    str(ch.getApiKey(), ""),
-                    str(ch.getModel(), ""),
-                    str(ch.getEndpoint(), ""),
-                    Boolean.TRUE.equals(ch.getThinkingEnabled())));
-        }
-        return configs;
-    }
-
-    /** 渠道冷却时长：刚被上游拒绝的渠道在此时间内不再作为首选，避免每次对话都先撞一次限流 */
-    private static final long CHANNEL_COOLDOWN_MS = 60_000L;
-
-    /** 渠道冷却表：channelId → 冷却截止时间戳（毫秒） */
-    private final Map<Long, Long> channelCooldownUntil = new ConcurrentHashMap<>();
-
-    private void markCooldown(Long channelId) {
-        if (channelId != null) {
-            channelCooldownUntil.put(channelId, System.currentTimeMillis() + CHANNEL_COOLDOWN_MS);
-        }
-    }
-
-    /**
-     * B4：截取异常链的错误摘要用于尝试审计条目（取首个非空 message，限 120 字符）。
-     * 审计列是 TEXT 且条目在 JSON 数组内，截断保证单条不撑爆展示；完整原文仍在 error_msg 与日志。
-     */
-    private String truncateAttempt(Throwable err) {
-        for (Throwable t = err; t != null; t = t.getCause()) {
-            if (t.getMessage() != null && !t.getMessage().isBlank()) {
-                String s = t.getMessage().replaceAll("\\s+", " ").trim();
-                return s.length() > 120 ? s.substring(0, 120) + "…" : s;
-            }
-        }
-        return err == null ? "" : err.getClass().getSimpleName();
-    }
-
-    /**
-     * 对话的渠道尝试顺序：启用渠道按 sort 升序，其中未冷却的排前、冷却中的垫底兜底。
-     */
-    private List<AiConfig> orderedCandidates() {
-        List<AiConfig> all = loadEnabledConfigs();
-        List<AiConfig> healthy = new ArrayList<>(all.size());
-        List<AiConfig> cooling = new ArrayList<>();
-        long now = System.currentTimeMillis();
-        for (AiConfig c : all) {
-            Long until = c.channelId() == null ? null : channelCooldownUntil.get(c.channelId());
-            (until != null && until > now ? cooling : healthy).add(c);
-        }
-        healthy.addAll(cooling);
-        return healthy;
-    }
-
-    /**
-     * 渠道故障转移判定：上游限流/过载/超时/连接失败/key 无效时值得换渠道再试；
-     * 请求参数类错误（400）换渠道结果相同，不切换。
-     * <p>
-     * LangChain4j 异常的 message 通常含 HTTP 状态码与上游响应体（如硅基流动 50609 限流 JSON），
-     * 沿 cause 链做宽松关键字匹配即可；误判的代价只是多试一个渠道，最终仍有统一报错兜底。
-     */
-    private boolean isSwitchableError(Throwable err) {
-        StringBuilder s = new StringBuilder();
-        for (Throwable t = err; t != null && s.length() < 2000; t = t.getCause()) {
-            if (t.getMessage() != null) {
-                s.append(t.getMessage().toLowerCase()).append(' ');
-            }
-            s.append(t.getClass().getSimpleName().toLowerCase()).append(' ');
-        }
-        String msg = s.toString();
-        return msg.contains("50609") || msg.contains("429") || msg.contains("rate limit") || msg.contains("too busy")
-                || msg.contains("503") || msg.contains("502") || msg.contains("bad gateway") || msg.contains("service unavailable")
-                // 上游 500/internal_error 同属服务端瞬态故障，零输出时切换下一候选渠道重跑
-                || msg.contains("500") || msg.contains("internal error") || msg.contains("internal_error")
-                || msg.contains("timeout") || msg.contains("timed out") || msg.contains("connection")
-                || msg.contains("401") || msg.contains("403") || msg.contains("unauthorized") || msg.contains("forbidden")
-                // DeepSeek 401 响应体不含状态码，靠语义关键字识别密钥失效（实测消息形如
-                // "Authentication Fails, Your api key: ... is invalid"，code=authentication_error）
-                || msg.contains("authentication") || msg.contains("invalid api key")
-                || msg.contains("interrupted");
-    }
-
-    /**
-     * 把上游原始错误文本（HTTP 响应体 JSON、堆栈片段等）净化为用户可读文案。
-     * <p>
-     * LangChain4j 异常 message 常为上游响应体原文（形如 {@code {"error":{"message":"Internal Server
-     * Error (request_id: ...)","type":"internal_error",...}}}），原样推给用户只是噪音；
-     * 完整原文仅进服务端日志与 Agent 轨迹，前端 error 事件只收净化文案。
-     */
-    private String friendlyModelError(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return "AI 服务暂时不可用，请稍后重试";
-        }
-        String s = raw.toLowerCase();
-        if (s.contains("internal_error") || s.contains("internal error")) {
-            return "模型服务暂时不可用（上游内部错误），请稍后重试";
-        }
-        if (s.contains("authentication") || s.contains("invalid api key")
-                || s.contains("401") || s.contains("403")
-                || s.contains("unauthorized") || s.contains("forbidden")) {
-            return "模型服务认证失败，请检查渠道 API Key 配置";
-        }
-        if (s.contains("429") || s.contains("rate limit") || s.contains("50609") || s.contains("too busy")) {
-            return "模型服务限流中，请稍后重试";
-        }
-        if (s.contains("502") || s.contains("503") || s.contains("bad gateway") || s.contains("service unavailable")) {
-            return "模型服务过载，请稍后重试";
-        }
-        if (s.contains("timeout") || s.contains("timed out") || s.contains("connection") || s.contains("interrupted")) {
-            return "模型服务连接异常，请稍后重试";
-        }
-        if (raw.trim().startsWith("{") || raw.trim().startsWith("<") || raw.length() > 200) {
-            return "模型服务返回异常，请稍后重试";
-        }
-        return raw;
-    }
-
-    /** 渠道展示名：优先渠道名，缺省回落「模型名」或「主渠道」。 */
-    private String channelLabel(AiConfig cfg) {
-        if (cfg.name() != null && !cfg.name().isBlank()) {
-            return cfg.name();
-        }
-        return cfg.model() == null || cfg.model().isBlank() ? "主渠道" : cfg.model();
-    }
-
-    private OpenAiStreamingChatModel getOrBuildModel(AiConfig cfg) {
-        String hash = cfg.provider() + "|" + cfg.apiKey() + "|" + cfg.model() + "|" + cfg.endpoint()
-                + "|thinking=" + cfg.thinkingEnabled()
-                + "|log=" + logRequestsEnabled + "," + logResponsesEnabled;
-        OpenAiStreamingChatModel cached = modelCache.get(hash);
-        if (cached != null) {
-            return cached;
-        }
-        // endpoint 可能是完整 chat/completions URL，需转为 baseUrl（LangChain4j 会自动追加 /chat/completions）
-        String baseUrl = normalizeBaseUrl(cfg.endpoint());
-        if (baseUrl == null || baseUrl.isBlank()) {
-            String provider = cfg.provider() == null ? "deepseek" : cfg.provider();
-            baseUrl = switch (provider) {
-                case "openai" -> "https://api.openai.com/v1";
-                case "deepseek" -> "https://api.deepseek.com";
-                case "qwen" -> "https://dashscope.aliyuncs.com/compatible-mode/v1";
-                case "moonshot" -> "https://api.moonshot.cn/v1";
-                case "zhipu" -> "https://open.bigmodel.cn/api/paas/v4";
-                case "baichuan" -> "https://api.baichuan-ai.com/v1";
-                case "minimax" -> "https://api.minimax.chat/v1";
-                default -> "https://api.deepseek.com";
-            };
-        }
-        var builder = OpenAiStreamingChatModel.builder()
-                .baseUrl(baseUrl)
-                .apiKey(cfg.apiKey())
-                .modelName(cfg.model());
-        if (cfg.thinkingEnabled()) {
-            // 深度思考（思维链）开启：returnThinking 解析响应中的 reasoning_content，
-            // sendThinking 在后续轮次（含工具调用）自动回传思维链——满足 DeepSeek 思考模式
-            // 「工具调用轮必须回传 reasoning_content」的协议要求，由框架原生处理。
-            // 无 reasoning_content 的服务商（通义/Kimi 等未开启思考时）该字段为 null，
-            // 不会序列化进请求体，互不影响。
-            builder.returnThinking(true).sendThinking(true);
-        } else {
-            // 深度思考关闭：DeepSeek V3.1+/V4 默认开启思考且无法通过缺省参数关闭，
-            // 需装饰 HTTP 客户端在请求体注入 thinking:disabled；其他厂商默认即不思考，
-            // 装饰器只改写 DeepSeek 模型请求，不影响其他渠道。
-            builder.httpClientBuilder(new DeepSeekThinkingDisableHttpClient.Builder());
-        }
-        OpenAiStreamingChatModel model = builder
-                // 模型调用超时：避免长时间无响应卡死 SSE（参考 langchain4j-examples）
-                .timeout(Duration.ofSeconds(MODEL_TIMEOUT_SECONDS))
-                // 请求/响应日志：便于排查调用失败、token 用量等问题（app.ai.log-* 配置，生产建议关闭）
-                .logRequests(logRequestsEnabled)
-                .logResponses(logResponsesEnabled)
-                .build();
-        modelCache.put(hash, model);
-        return model;
-    }
-
-    /**
-     * 将用户填写的接口地址规范化为 baseUrl。
-     * 用户可能填写完整 chat/completions URL，需去掉后缀；LangChain4j 会自动追加 /chat/completions。
-     */
-    private String normalizeBaseUrl(String endpoint) {
-        if (endpoint == null || endpoint.isBlank()) {
-            return "";
-        }
-        String url = endpoint.trim();
-        int idx = url.indexOf("/chat/completions");
-        if (idx > 0) {
-            return url.substring(0, idx);
-        }
-        idx = url.indexOf("/chatcompletion");
-        if (idx > 0) {
-            return url.substring(0, idx);
-        }
-        return url;
-    }
+    /** 渠道冷却表与候选排序已迁至 {@link AiModelFactory}。 */
 
     private String str(Object o, String def) {
         return o == null || o.toString().isBlank() ? def : o.toString();
     }
+
 
     // 建议追问（意图识别）
 
@@ -2256,22 +1857,22 @@ public class AiService {
         }
 
         // 逐渠道尝试（与主对话同一候选顺序），全部失败静默返回空数组
-        List<AiConfig> candidates = orderedCandidates();
+        List<AiConfig> candidates = aiModelFactory.orderedCandidates();
         boolean anyChannel = false;
         for (AiConfig cfg : candidates) {
             if (cfg.apiKey() == null || cfg.apiKey().isBlank()) continue;
             anyChannel = true;
             try {
-                String answer = getOrBuildSyncModel(cfg).chat(FOLLOW_UP_PROMPT.formatted(historyText.toString()));
+                String answer = aiModelFactory.getOrBuildSyncModel(cfg).chat(FOLLOW_UP_PROMPT.formatted(historyText.toString()));
                 List<String> result = parseFollowUps(answer);
                 if (!result.isEmpty()) {
-                    log.info("[AI] 建议追问生成成功：{} 条，渠道={}", result.size(), channelLabel(cfg));
+                    log.info("[AI] 建议追问生成成功：{} 条，渠道={}", result.size(), aiModelFactory.channelLabel(cfg));
                     return result;
                 }
                 // 输出解析为空：换下一个渠道再试，全部失败才静默返回空数组
-                log.info("[AI] 建议追问输出解析为空，换渠道重试，当前渠道={}", channelLabel(cfg));
+                log.info("[AI] 建议追问输出解析为空，换渠道重试，当前渠道={}", aiModelFactory.channelLabel(cfg));
             } catch (Exception e) {
-                log.warn("[AI] 建议追问生成失败，渠道={}：{}", channelLabel(cfg), truncateAttempt(e));
+                log.warn("[AI] 建议追问生成失败，渠道={}：{}", aiModelFactory.channelLabel(cfg), aiModelFactory.truncateAttempt(e));
             }
         }
         if (!anyChannel) {
@@ -2330,152 +1931,12 @@ public class AiService {
             }
             return result;
         } catch (Exception e) {
-            log.info("[AI] 建议追问输出解析失败：{}", truncateAttempt(e));
+            log.info("[AI] 建议追问输出解析失败：{}", aiModelFactory.truncateAttempt(e));
             return List.of();
         }
     }
 
     /** 非流式模型构建（建议追问等辅助任务），配置 hash 缓存复用 */
-    private OpenAiChatModel getOrBuildSyncModel(AiConfig cfg) {
-        String hash = cfg.provider() + "|" + cfg.apiKey() + "|" + cfg.model() + "|" + cfg.endpoint()
-                + "|sync|log=" + logRequestsEnabled + "," + logResponsesEnabled;
-        OpenAiChatModel cached = syncModelCache.get(hash);
-        if (cached != null) {
-            return cached;
-        }
-        String baseUrl = normalizeBaseUrl(cfg.endpoint());
-        if (baseUrl == null || baseUrl.isBlank()) {
-            String provider = cfg.provider() == null ? "deepseek" : cfg.provider();
-            baseUrl = switch (provider) {
-                case "openai" -> "https://api.openai.com/v1";
-                case "deepseek" -> "https://api.deepseek.com";
-                case "qwen" -> "https://dashscope.aliyuncs.com/compatible-mode/v1";
-                case "moonshot" -> "https://api.moonshot.cn/v1";
-                case "zhipu" -> "https://open.bigmodel.cn/api/paas/v4";
-                case "baichuan" -> "https://api.baichuan-ai.com/v1";
-                case "minimax" -> "https://api.minimax.chat/v1";
-                default -> "https://api.deepseek.com";
-            };
-        }
-        OpenAiChatModel model = OpenAiChatModel.builder()
-                .baseUrl(baseUrl)
-                .apiKey(cfg.apiKey())
-                .modelName(cfg.model())
-                // 辅助任务关思考：即使渠道开了深度思考，这里也注入 thinking:disabled，
-                // 思维链只在用户对话的主流式请求里展开（两模型实例互不影响）。
-                // 装饰器只改写 DeepSeek 协议请求体，其他厂商不序列化该字段，互不干扰
-                .httpClientBuilder(new DeepSeekThinkingDisableHttpClient.Builder())
-                // 限制输出长度：3 条短句 + JSON 语法的上限（留余量防截断），避免生成冗长输出拖慢返回
-                .maxTokens(200)
-                .timeout(Duration.ofSeconds(FOLLOW_UP_TIMEOUT_SECONDS))
-                .logRequests(logRequestsEnabled)
-                .logResponses(logResponsesEnabled)
-                .build();
-        syncModelCache.put(hash, model);
-        return model;
-    }
-
-    // 模型列表动态拉取
-
-    /**
-     * 从 AI 服务商 API 动态拉取可用模型列表。
-     * <p>
-     * 各厂商均兼容 OpenAI GET /models 格式，响应为：
-     * <pre>{ "object": "list", "data": [{ "id": "...", "owned_by": "..." }] }</pre>
-     *
-     * @param provider 服务商（可选，空则用已保存配置）
-     * @param apiKey  API Key（可选，空则用已保存配置）
-     * @param endpoint 接口地址（可选，空则用已保存配置）
-     */
-    public List<Map<String, String>> fetchAvailableModels(String provider, String apiKey, String endpoint) {
-        AiConfig cfg = loadConfig();
-        String p = (provider != null && !provider.isBlank()) ? provider : cfg.provider();
-        String key = (apiKey != null && !apiKey.isBlank()) ? apiKey : cfg.apiKey();
-        String ep = (endpoint != null && !endpoint.isBlank()) ? endpoint : cfg.endpoint();
-
-        if (key == null || key.isBlank()) {
-            throw new BusinessException(400, "请先配置 API Key");
-        }
-
-        String modelsUrl = deriveModelsUrl(p, ep);
-        if (modelsUrl == null) {
-            throw new BusinessException(400, "无法确定模型列表接口地址，请检查接口地址配置");
-        }
-
-        try {
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(10))
-                    .build();
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(modelsUrl))
-                    .header("Authorization", "Bearer " + key)
-                    .header("Accept", "application/json")
-                    .timeout(Duration.ofSeconds(15))
-                    .GET()
-                    .build();
-            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-
-            if (response.statusCode() != 200) {
-                throw new BusinessException(400, "服务商返回错误（HTTP " + response.statusCode() + "）");
-            }
-
-            JsonNode root = objectMapper.readTree(response.body());
-            JsonNode data = root.get("data");
-            if (data == null || !data.isArray()) {
-                throw new BusinessException(500, "模型列表格式异常，无法解析");
-            }
-
-            List<Map<String, String>> models = new ArrayList<>();
-            for (JsonNode m : data) {
-                String id = m.has("id") ? m.get("id").asText() : null;
-                if (id != null && !id.isBlank()) {
-                    models.add(Map.of("id", id, "name", id));
-                }
-            }
-            models.sort(Comparator.comparing(m -> m.get("id")));
-            if (models.isEmpty()) {
-                throw new BusinessException(404, "服务商未返回任何可用模型");
-            }
-            return models;
-        } catch (BusinessException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new BusinessException(500, "拉取模型列表失败：" + e.getMessage());
-        }
-    }
-
-    /**
-     * 根据服务商和接口地址推导模型列表 API URL。
-     * 各 OpenAI 兼容服务商的模型列表路径一般为 baseUrl + /models。
-     */
-    private String deriveModelsUrl(String provider, String endpoint) {
-        // 优先从接口地址推导：去掉 /chat/completions 后缀，追加 /models
-        if (endpoint != null && !endpoint.isBlank()) {
-            String base = endpoint;
-            int idx = base.indexOf("/chat/completions");
-            if (idx > 0) {
-                return base.substring(0, idx) + "/models";
-            }
-            idx = base.indexOf("/chatcompletion");
-            if (idx > 0) {
-                return base.substring(0, idx) + "/models";
-            }
-        }
-        // 回退到服务商默认地址
-        if (provider == null) {
-            return null;
-        }
-        return switch (provider) {
-            case "openai" -> "https://api.openai.com/v1/models";
-            case "deepseek" -> "https://api.deepseek.com/models";
-            case "qwen" -> "https://dashscope.aliyuncs.com/compatible-mode/v1/models";
-            case "moonshot" -> "https://api.moonshot.cn/v1/models";
-            case "zhipu" -> "https://open.bigmodel.cn/api/paas/v4/models";
-            case "baichuan" -> "https://api.baichuan-ai.com/v1/models";
-            case "minimax" -> "https://api.minimax.chat/v1/models";
-            default -> null;
-        };
-    }
 
     /**
      * 正文流中的思维链标签过滤器（有状态，单次回复生命周期）。
@@ -2596,3 +2057,5 @@ public class AiService {
     private static final java.util.regex.Pattern THINK_CLOSE_TAG =
             java.util.regex.Pattern.compile("</(?:think|thinking|reason|reasoning|thought)>");
 }
+
+

@@ -16,6 +16,7 @@ import com.library.mapper.MailConfigMapper;
 import com.library.mapper.NotificationLogMapper;
 import com.library.mapper.UserMapper;
 import com.library.security.CurrentUser;
+import com.library.service.AiModelFactory;
 import com.library.service.AiService;
 import com.library.service.AsrService;
 import com.library.service.LibraryConfigService;
@@ -57,6 +58,9 @@ public class SystemSettingController {
 
     @Autowired
     private AiService aiService;
+
+    @Autowired
+    private AiModelFactory aiModelFactory;
 
     @Autowired
     private AsrService asrService;
@@ -224,7 +228,7 @@ public class SystemSettingController {
         } else {
             throw new BusinessException(400, "请提供渠道信息");
         }
-        List<Map<String, String>> models = aiService.fetchAvailableModels(provider, apiKey, endpoint);
+        List<Map<String, String>> models = aiModelFactory.fetchAvailableModels(provider, apiKey, endpoint);
         Map<String, Object> data = new HashMap<>();
         data.put("list", models);
         data.put("total", models.size());
