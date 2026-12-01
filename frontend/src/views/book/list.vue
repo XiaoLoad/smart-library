@@ -145,6 +145,24 @@
       </aside>
 
       <main class="shelf-area" ref="stageRef" @pointermove="onStageMove" @pointerleave="onStageLeave">
+        <!-- 管理员：上架状态筛选（默认全部，能看到已下架图书才能重新上架） -->
+        <div class="shelf-bar status-bar" v-if="userStore.isAdmin">
+          <span class="shelf-bar-label">上架状态</span>
+          <div class="status-tabs" ref="statusTabsRef">
+            <!-- 滑块：位置/宽度由按钮实测得出，切换时 transform 平滑过渡 -->
+            <span class="status-thumb" :style="statusThumbStyle" aria-hidden="true"></span>
+            <button
+              v-for="opt in statusOptions"
+              :key="String(opt.value)"
+              :ref="(el) => setStatusTabRef(el, opt.value)"
+              type="button"
+              class="status-tab"
+              :class="{ active: statusFilter === opt.value }"
+              @click="onStatusFilter(opt.value)"
+            >{{ opt.label }}</button>
+          </div>
+        </div>
+
         <div class="shelf-bar" v-if="selectedCategory">
           <span class="shelf-bar-label">分类筛选</span>
           <span class="filter-tag">
@@ -171,16 +189,23 @@
               </span>
               <span class="cover-spine"></span>
               <span class="cover-avail" :class="stockClass(row)">
-                {{ row.availableCount === 0 ? '已借完' : `可借 ${row.availableCount}` }}
+                {{ row.status === 0 ? '已下架' : (row.availableCount === 0 ? '已借完' : `可借 ${row.availableCount}`) }}
               </span>
               <div class="cover-actions">
                 <button type="button" class="cover-btn" @click.stop="openDetail(row, $event)">详情</button>
-                <button
-                  v-if="userStore.isAdmin"
-                  type="button"
-                  class="cover-btn"
-                  @click.stop="openBookDialog('edit', row)"
-                >编辑</button>
+                <template v-if="userStore.isAdmin">
+                  <button
+                    type="button"
+                    class="cover-btn"
+                    @click.stop="openBookDialog('edit', row)"
+                  >编辑</button>
+                  <button
+                    type="button"
+                    class="cover-btn"
+                    :disabled="row._statusLoading"
+                    @click.stop="onToggleStatus(row)"
+                  >{{ row._statusLoading ? '处理中…' : (row.status === 0 ? '上架' : '下架') }}</button>
+                </template>
                 <button
                   v-else
                   type="button"
@@ -300,6 +325,50 @@ const selectedCategory = ref(null);
 const brokenCovers = reactive(new Set());
 const loadingMore = ref(false);
 const showTopBtn = ref(false);
+
+// 管理员上架状态筛选：null=全部（含已下架），1=在架，0=已下架；读者恒为在架
+const statusFilter = ref(null);
+const statusOptions = [
+  { label: "全部", value: null },
+  { label: "在架", value: 1 },
+  { label: "已下架", value: 0 },
+];
+
+// 分段滑块的几何（相对 .status-tabs 内容区，单位 px）：按钮宽度随文字不同，需实测
+const statusTabsRef = ref(null);
+const statusTabEls = new Map();
+const statusThumb = reactive({ x: 0, y: 0, width: 0, height: 0, ready: false });
+
+const setStatusTabRef = (el, value) => {
+  if (el) statusTabEls.set(value, el);
+  else statusTabEls.delete(value);
+};
+
+/** 依据当前选中项实测按钮位置，更新滑块几何 */
+const syncStatusThumb = () => {
+  const active = statusTabEls.get(statusFilter.value);
+  const wrap = statusTabsRef.value;
+  if (!active || !wrap) return;
+  statusThumb.x = active.offsetLeft;
+  statusThumb.y = active.offsetTop;
+  statusThumb.width = active.offsetWidth;
+  statusThumb.height = active.offsetHeight;
+  statusThumb.ready = true;
+};
+
+const statusThumbStyle = computed(() =>
+  statusThumb.ready
+    ? {
+        width: `${statusThumb.width}px`,
+        height: `${statusThumb.height}px`,
+        transform: `translate(${statusThumb.x}px, ${statusThumb.y}px)`,
+      }
+    : { opacity: 0 },
+);
+
+// 切换筛选时重新测量滑块位置（首屏测量统一放在主 onMounted 里）
+watch(statusFilter, () => nextTick(syncStatusThumb));
+watch(() => userStore.isAdmin, () => nextTick(syncStatusThumb));
 
 // 借阅额度
 const quota = ref(null);
@@ -430,6 +499,8 @@ const fetchSnapshot = async () => {
       size: size * page.value,
       keyword: search.value,
       categoryId: selectedCategory.value,
+      // 仅管理员传 status：读者端不传，后端按身份强制只返回在架图书
+      ...(userStore.isAdmin && statusFilter.value !== null ? { status: statusFilter.value } : {}),
     }),
     bookApi.categoryTree(),
     // 额度取失败时回落为当前值，避免一次抖动把展示的额度抹成 null、顺带禁用借阅按钮
@@ -487,6 +558,7 @@ const loadMore = async () => {
       size,
       keyword: search.value,
       categoryId: selectedCategory.value,
+      ...(userStore.isAdmin && statusFilter.value !== null ? { status: statusFilter.value } : {}),
     });
     const seen = new Set(books.value.map((b) => b.id));
     const added = (data.list || []).filter((b) => !seen.has(b.id));
@@ -542,6 +614,46 @@ const askAi = (text) => {
 const clearKeyword = async () => {
   search.value = "";
   await runSearch();
+};
+
+// 上架状态筛选切换：回到第 1 批重新加载
+const onStatusFilter = async (value) => {
+  if (statusFilter.value === value) return;
+  statusFilter.value = value;
+  page.value = 1;
+  await loadBooks();
+  scrollToShelf();
+};
+
+// 上下架切换（仅管理员）：下架前二次确认，避免误触把在借图书下架
+const onToggleStatus = async (row) => {
+  const next = row.status === 0 ? 1 : 0;
+  if (next === 0) {
+    try {
+      await ElMessageBox.confirm(
+        `确认下架《${row.title}》？\n下架后读者将无法检索与借阅，可随时重新上架。`,
+        "下架确认",
+        { type: "warning", confirmButtonText: "确认下架", cancelButtonText: "取消" },
+      );
+    } catch {
+      return;
+    }
+  }
+  row._statusLoading = true;
+  try {
+    const res = await bookApi.changeStatus({ id: row.id, status: next });
+    ElMessage.success(res.message || (next === 1 ? "已上架" : "已下架"));
+    // 当前筛选为「在架/已下架」时，切换后该书不再属于当前视图，整墙重载；「全部」时只更新行状态
+    if (statusFilter.value === null) {
+      row.status = next;
+    } else {
+      await loadBooks();
+    }
+  } catch {
+    // 错误提示已由请求拦截器统一处理（如「仍有 N 本未归还」）
+  } finally {
+    row._statusLoading = false;
+  }
 };
 
 const onBorrow = async (row) => {
@@ -601,6 +713,8 @@ const stockPercent = (row) => {
 };
 
 const stockClass = (row) => {
+  // 已下架图书统一置灰，不与「可借/已借完」的库存色混淆
+  if (row.status === 0) return "off";
   const p = stockPercent(row);
   if (p === 0) return "danger";
   if (p < 30) return "warning";
@@ -788,6 +902,7 @@ onActivated(async () => {
 onMounted(async () => {
   playIntro();
   window.addEventListener("scroll", onWindowScroll, { passive: true });
+  window.addEventListener("resize", syncStatusThumb);
   await loadBooks();
   // 若 AI 检索结果在进入本页之前已产生（如在 AI 助手页聊完再切过来），直接应用
   if (aiSearchStore.result) {
@@ -796,6 +911,7 @@ onMounted(async () => {
     page.value = 1;
   }
   nextTick(updateTreeScroll);
+  nextTick(syncStatusThumb);
 });
 
 onBeforeUnmount(() => {
@@ -803,6 +919,7 @@ onBeforeUnmount(() => {
   totalTween?.kill();
   gsap.killTweensOf(".volume-cover");
   window.removeEventListener("scroll", onWindowScroll);
+  window.removeEventListener("resize", syncStatusThumb);
 });
 </script>
 
@@ -1394,6 +1511,66 @@ onBeforeUnmount(() => {
   letter-spacing: 0.18em;
 }
 
+/* 管理员上架状态筛选：分段胶囊切换 */
+.status-bar {
+  margin-bottom: var(--space-3);
+}
+
+.status-tabs {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  /* 3px：滑块与容器边框四周留出等距呼吸感，2px 时上下会显得贴边 */
+  padding: 3px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+}
+
+/* 滑块：盖在按钮下方，位置/宽度由 JS 实测后以 transform 平移，切换时平滑滑动。
+   注意 top/left 必须为 0：translate 里已经带上了按钮相对容器边框的实测偏移
+   （offsetLeft/offsetTop 已包含容器 padding），若再写 top/left: 2px 会重复叠加，
+   滑块会向下溢出贴住容器底边框。 */
+.status-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-primary);
+  transition: transform 0.26s cubic-bezier(0.4, 0, 0.2, 1), width 0.26s cubic-bezier(0.4, 0, 0.2, 1);
+  will-change: transform, width;
+}
+
+.status-tab {
+  position: relative;
+  z-index: 1;
+  border: none;
+  background: none;
+  padding: 3px 12px;
+  border-radius: var(--radius-pill);
+  color: var(--color-text-tertiary);
+  font-size: var(--fs-caption);
+  cursor: pointer;
+  transition: color 0.18s ease;
+}
+
+.status-tab:hover {
+  color: var(--color-text-secondary);
+}
+
+/* 选中态文字转白，背景由滑块承担（不再给按钮上底色，否则会盖住滑块动画） */
+.status-tab.active {
+  color: #fff;
+}
+
+/* 尊重系统「减少动态效果」偏好：直接跳位不做滑动 */
+@media (prefers-reduced-motion: reduce) {
+  .status-thumb {
+    transition: none;
+  }
+}
+
 .filter-tag {
   display: inline-flex;
   align-items: center;
@@ -1512,6 +1689,8 @@ onBeforeUnmount(() => {
 
 .cover-avail.warning { color: var(--color-warning); }
 .cover-avail.danger { color: var(--color-danger); }
+/* 已下架：置灰并降低存在感，与在架库存状态区分 */
+.cover-avail.off { color: var(--color-text-tertiary); }
 
 .cover-fallback {
   position: absolute;
@@ -1693,6 +1872,7 @@ onBeforeUnmount(() => {
 
 .stock-track i.warning { background: var(--color-warning); }
 .stock-track i.danger { background: var(--color-danger); }
+.stock-track i.off { background: var(--color-border); }
 
 .foot-stock em {
   font-style: normal;

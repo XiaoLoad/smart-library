@@ -27,6 +27,9 @@ public class BookService {
     @Autowired
     private BookEmbeddingService bookEmbeddingService;
 
+    @Autowired
+    private com.library.mapper.BorrowMapper borrowMapper;
+
     /**
      * 图书详情
      */
@@ -36,16 +39,26 @@ public class BookService {
 
     /**
      * 图书列表（支持分类递归过滤）
+     *
+     * @param status 管理端上架状态过滤：1=仅在架 0=仅下架 null=全部。
+     *               读者视角恒传 1（只能看到在架图书）。
      */
-    public PageResult<Book> list(int page, int size, String keyword, Long categoryId) {
+    public PageResult<Book> list(int page, int size, String keyword, Long categoryId, Integer status) {
         List<Long> categoryIds = null;
         if (categoryId != null && categoryId > 0) {
             categoryIds = categoryService.collectDescendantIds(categoryId);
         }
         PageHelper.startPage(PageClamp.page(page), PageClamp.size(size));
-        List<Book> list = bookMapper.selectList(keyword, categoryIds);
+        List<Book> list = bookMapper.selectForAdmin(keyword, categoryIds, status);
         PageInfo<Book> info = new PageInfo<>(list);
         return new PageResult<>(info.getList(), info.getTotal());
+    }
+
+    /**
+     * 读者视角图书列表：恒只返回在架图书。
+     */
+    public PageResult<Book> list(int page, int size, String keyword, Long categoryId) {
+        return list(page, size, keyword, categoryId, 1);
     }
 
     /**
@@ -108,5 +121,44 @@ public class BookService {
         } catch (Exception ignored) {
         }
         return bookMapper.selectById(book.getId());
+    }
+
+    /**
+     * 图书上下架（1上架 / 0下架）。
+     * <p>
+     * 下架不删数据：图书记录与历史借阅关联全部保留，可随时重新上架。
+     * 之所以不做物理删除——borrows 对 books 有物理外键（V2 迁移），
+     * 只要有借阅历史引用就无法删除；下架同样能让图书从读者列表与 AI 检索中消失，
+     * 且保留了「重新上架」的可能。
+     * <p>
+     * 下架前校验：仍有图书在读者手上（待取书/借阅中/已逾期/待确认归还）时拒绝，
+     * 需先把所有书收回再下架，避免出现「书已下架但还在流通」的账实不符。
+     */
+    public Book changeStatus(Long id, Integer status) {
+        Book exist = bookMapper.selectById(id);
+        if (exist == null) {
+            throw new BusinessException("图书不存在");
+        }
+        if (status == null || (status != 0 && status != 1)) {
+            throw new BusinessException("状态参数不合法");
+        }
+        if (exist.getStatus() != null && exist.getStatus().equals(status)) {
+            return exist;
+        }
+        // 下架前拦截在借图书
+        if (status == 0) {
+            int active = borrowMapper.countActiveByBook(id);
+            if (active > 0) {
+                throw new BusinessException("《" + exist.getTitle() + "》仍有 " + active
+                        + " 本未归还，请全部收回后再下架");
+            }
+        }
+        bookMapper.updateStatus(id, status);
+        // 下架时 indexBook 会自动把该书移出向量索引；上架时重新建索引
+        try {
+            bookEmbeddingService.indexBook(id);
+        } catch (Exception ignored) {
+        }
+        return bookMapper.selectById(id);
     }
 }

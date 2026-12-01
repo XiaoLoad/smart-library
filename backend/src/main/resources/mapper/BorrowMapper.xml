@@ -62,6 +62,13 @@
         <foreach collection="statuses" item="s" open="(" separator="," close=")">#{s}</foreach>
     </select>
 
+    <!-- 图书下架前校验：该书仍未归还的在借记录数（待取书/借阅中/已逾期/待确认归还） -->
+    <select id="countActiveByBook" resultType="int">
+        SELECT COUNT(*) FROM borrows
+        WHERE book_id = #{bookId}
+        AND status IN (0, 1, 3, 5)
+    </select>
+
     <!-- 有效的逾期未还（拦截借阅/续借的口径）：
          · status=3 已逾期，书仍在借阅人手上；
          · status=5 仅当逾期之后才申请归还（return_request_time > due_time，罚款已注定且未结算）。

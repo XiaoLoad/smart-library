@@ -26,6 +26,8 @@ export const bookApi = {
   categoryTree: () => get('/book/category/tree'),
   add: (data) => post('/book/add', data),
   update: (data) => post('/book/update', data),
+  // 上下架（仅管理员）：status 1=上架 0=下架。下架不删数据，可随时重新上架
+  changeStatus: (data) => post('/book/status', data),
   addCategory: (data) => post('/category/add', data),
   updateCategory: (data) => post('/category/update', data),
   updateCategoryStatus: (data) => post('/category/status', data),

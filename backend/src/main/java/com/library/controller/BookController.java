@@ -3,6 +3,7 @@ package com.library.controller;
 import com.library.common.PageResult;
 import com.library.common.Result;
 import com.library.dto.BookAddRequest;
+import com.library.dto.BookStatusRequest;
 import com.library.dto.BookUpdateRequest;
 import com.library.entity.Book;
 import com.library.mapper.BookMapper;
@@ -36,8 +37,14 @@ public class BookController {
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(required = false) String keyword,
-            @RequestParam(required = false) Long categoryId) {
-        return Result.success(bookService.list(page, size, keyword, categoryId));
+            @RequestParam(required = false) Long categoryId,
+            @RequestParam(required = false) Integer status) {
+        // 管理员：status 传 1/0 精确过滤，不传则看全部（含已下架，否则下架后无法重新上架）；
+        // 读者：无论传什么都只能在架图书（恒 1），避免越权看到下架馆藏。
+        // 注意：两分支必须同为 Integer——若写成 `... ? status : 1`，三元表达式会做数值提升
+        // 把 Integer 分支拆箱成 int，管理端不传 status 时对 null 拆箱即 NPE。
+        Integer effectiveStatus = CurrentUser.get().getUserType() == 3 ? status : Integer.valueOf(1);
+        return Result.success(bookService.list(page, size, keyword, categoryId, effectiveStatus));
     }
 
     /**
@@ -96,5 +103,22 @@ public class BookController {
         book.setDescription(req.getDescription());
         book.setTotalCount(req.getTotalCount());
         return Result.success("修改成功", bookService.update(book));
+    }
+
+    /**
+     * 图书上下架（1上架 / 0下架）。
+     * <p>
+     * 下架而非删除：历史借阅记录对图书有外键引用，物理删除不可行；
+     * 下架后图书从读者列表与 AI 检索中消失，且可随时重新上架。
+     * 仍有图书在读者手上时下架会被拒绝（需先全部收回）。
+     */
+    @PostMapping("/book/status")
+    public Result<Book> changeStatus(@Valid @RequestBody BookStatusRequest req) {
+        CurrentUser cu = CurrentUser.get();
+        if (cu.getUserType() != 3) {
+            return Result.error(403, "仅管理员可上下架图书");
+        }
+        Book book = bookService.changeStatus(req.getId(), req.getStatus());
+        return Result.success(req.getStatus() == 1 ? "已上架" : "已下架", book);
     }
 }

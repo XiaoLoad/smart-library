@@ -38,6 +38,27 @@
         ORDER BY create_time DESC, id DESC
     </select>
 
+    <!-- 管理端列表：可按上架状态过滤，能看到已下架图书（否则下架后无法重新上架） -->
+    <select id="selectForAdmin" resultMap="bookMap">
+        SELECT * FROM books
+        <where>
+            <if test="status != null">
+                status = #{status}
+            </if>
+            <if test="keyword != null and keyword != ''">
+                AND (title LIKE CONCAT('%', #{keyword}, '%')
+                  OR author LIKE CONCAT('%', #{keyword}, '%')
+                  OR isbn LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+            <if test="categoryIds != null and categoryIds.size() > 0">
+                AND category_id IN
+                <foreach collection="categoryIds" item="cid" open="(" separator="," close=")">#{cid}</foreach>
+            </if>
+        </where>
+        <!-- id 作兜底键：批量导入的图书 create_time 常同秒，排序键不唯一时 LIMIT/OFFSET 无稳定全序，跨页会重复与漏行 -->
+        ORDER BY create_time DESC, id DESC
+    </select>
+
     <select id="selectById" resultMap="bookMap">
         SELECT * FROM books WHERE id = #{id}
     </select>
@@ -75,6 +96,11 @@
             total_count = #{totalCount},
             available_count = #{availableCount}
         WHERE id = #{id}
+    </update>
+
+    <!-- 上下架：只改 status，不动库存与其余字段 -->
+    <update id="updateStatus">
+        UPDATE books SET status = #{status} WHERE id = #{id}
     </update>
 
     <!-- 原子扣减：仅当库存充足时生效，返回影响行数；行数为 0 即无库存，避免并发超借 -->

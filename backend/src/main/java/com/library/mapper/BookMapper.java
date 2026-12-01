@@ -10,7 +10,16 @@ import java.util.Map;
 @Mapper
 public interface BookMapper {
 
+    /** 读者可见的图书列表（恒为在架 status=1） */
     List<Book> selectList(@Param("keyword") String keyword, @Param("categoryIds") List<Long> categoryIds);
+
+    /**
+     * 管理端图书列表：可按上架状态过滤，能看到已下架图书（否则下架后无法重新上架）。
+     *
+     * @param status 1=仅在架 0=仅下架 null=全部
+     */
+    List<Book> selectForAdmin(@Param("keyword") String keyword, @Param("categoryIds") List<Long> categoryIds,
+                              @Param("status") Integer status);
 
     Book selectById(@Param("id") Long id);
 
@@ -25,6 +34,9 @@ public interface BookMapper {
     void insert(Book book);
 
     void update(Book book);
+
+    /** 更新上架状态（1上架 0下架），供管理端上下架使用 */
+    void updateStatus(@Param("id") Long id, @Param("status") Integer status);
 
     /** 原子扣减库存，仅当 available_count >= count 时生效；返回影响行数（0 表示库存不足） */
     int decreaseAvailable(@Param("id") Long id, @Param("count") int count);

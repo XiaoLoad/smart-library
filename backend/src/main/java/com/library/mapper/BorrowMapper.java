@@ -21,6 +21,12 @@ public interface BorrowMapper {
 
     int countByUserAndStatuses(@Param("userId") Long userId, @Param("statuses") List<Integer> statuses);
 
+    /**
+     * 统计某本书当前尚未归还的在借记录数（0待取书 1借阅中 3已逾期 5待确认归还）。
+     * 图书下架前据此校验：仍有书在读者手上时不允许下架。
+     */
+    int countActiveByBook(@Param("bookId") Long bookId);
+
     Integer selectMaxSeqOfDay(@Param("prefix") String prefix);
 
     void insert(Borrow borrow);
