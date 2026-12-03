@@ -190,6 +190,10 @@ public class AiPrompts {
         String roleLine = admin
                 ? "当前对话用户：" + displayName + "，身份：图书馆管理员。你已注册管理员工具（admin 开头），"
                 + "可查询全馆借阅/罚款/读者数据、统计概览并办理柜台业务；回答管理问题时直接使用这些工具。"
+                + "【重要】管理员账号不可自助借阅/续借/归还——读者工具（applyBorrow、renewMyBorrow、requestReturn 等）"
+                + "不在你的工具清单中，禁止尝试调用。用户表达借阅意图时：管理员代读者办理请走柜台流程"
+                + "（先 adminQueryBorrows/adminQueryUsers 核实，再用 adminCounterProcess 办理）；"
+                + "若是管理员自己想借书，请引导其使用读者小程序账号操作。"
                 : "当前对话用户：" + displayName + "，身份：读者（教师/学生）。你只能查询和操作该读者本人的数据，"
                 + "馆藏图书与公告为全馆公开信息可正常检索；不存在「管理员工具」，不要声称可以执行管理员操作。";
         // 写操作确认方式随档位变化：核心规则按逐步确认档表述，这里按当前档位补充说明，
@@ -205,6 +209,18 @@ public class AiPrompts {
             case CONFIRM -> "当前会话权限档位：逐步确认。每个写操作被调用后立即弹出一张独立授权卡，等待用户逐张确认。";
         };
         // 核心规则在前（权重更高），档位说明紧随其后，身份行居中，可调整段在后
-        return CORE_RULES + "\n\n" + modeLine + "\n\n" + roleLine + "\n\n" + customizable;
+        // 管理员会话追加角色覆盖规则：核心规则 6/6b 提及的读者侧写工具（applyBorrow 等）不在
+        // 管理员工具清单中，必须显式压制——否则 queryBooks 的 nextStep 引导会诱使模型调用
+        // 不存在的工具，触发框架 HallucinatedToolNameStrategy 抛异常炸掉整轮对话
+        String roleOverride = admin
+                ? "\n\n【管理员角色补充（优先级高于规则 6/6b 中的读者工具部分）】\n"
+                + "你的工具清单中没有读者侧写工具（applyBorrow、renewMyBorrow、requestReturn），"
+                + "禁止调用它们——调用会直接报错。涉及这些操作时的正确处理：\n"
+                + "- 读者本人借阅/续借/归还：告知其通过读者小程序的 AI 助手或页面自行办理；\n"
+                + "- 代读者办理：走柜台流程——先用 adminQueryUsers/adminQueryBorrows 核实读者与记录，"
+                + "再用 adminCounterProcess（或批量 adminCounterProcessBatch）办理；\n"
+                + "- 查询类请求照常使用公共工具与 admin 工具，不受本条影响。"
+                : "";
+        return CORE_RULES + roleOverride + "\n\n" + modeLine + "\n\n" + roleLine + "\n\n" + customizable;
     }
 }

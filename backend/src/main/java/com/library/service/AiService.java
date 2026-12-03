@@ -543,6 +543,15 @@ public class AiService {
                         .chatMemory(roundMemory)
                         // 按角色注册工具：管理员工具（admin 开头）不会出现在读者的模型上下文中
                         .tools(commonTools, roleTools)
+                        // 幻觉工具名兜底：模型调用了当前角色工具清单中不存在的工具时（典型：管理员被
+                        // 读者向 nextStep 引导去调 applyBorrow），不炸整轮对话，而是把「工具不存在」
+                        // 作为规范 tool 结果回传，模型自我纠正后向用户解释——对齐 OpenAI Agents SDK
+                        // 的 return_error_to_model 模式与 Camel 官方示例
+                        .hallucinatedToolNameStrategy(request ->
+                                dev.langchain4j.data.message.ToolExecutionResultMessage.from(request,
+                                        "错误：工具 '" + request.name() + "' 不存在或对当前角色不可用。"
+                                                + "请从你的可用工具中选择合适的工具；若当前角色不支持该操作，"
+                                                + "请向用户如实说明并给出替代建议，不要再尝试调用该工具。"))
                         // 工具循环上限：防止模型陷入死循环无限消耗 token，超限由 onError 转优雅降级。
                         // 用 maxToolCallingRoundTrips（1.15.0 起的新名）；maxSequentialToolsInvocations 已废弃。
                         .maxToolCallingRoundTrips(MAX_TOOL_ROUNDS)

@@ -112,8 +112,14 @@ public class CommonTools extends BaseLibraryTools {
             Map<String, Object> r = result(filtered.size(), items);
             // 下一步引导：用户若表达借阅意图，模型此刻应接着调用 applyBorrow，
             // 而不是查到书就停下自问自答。工具结果是模型可见的信息，用它显式交代下一步。
-            r.put("nextStep", "若用户想借阅其中某本，请立即调用 applyBorrow 并传入该书的 title 与 isbn"
-                    + "（系统会弹出授权卡由用户确认）；若用户只是想了解书目信息，则直接回答即可。");
+            // 按角色分版：管理员工具清单中没有 applyBorrow（读者工具），照搬读者引导会诱导模型
+            // 调用不存在的工具（触发框架幻觉工具名异常）；管理员代办理走柜台流程
+            r.put("nextStep", isAdmin()
+                    ? "管理员账号不可直接发起借阅。若读者想借阅其中某本，请告知其通过读者小程序办理；"
+                      + "如需代读者办理，先用 adminQueryUsers/adminQueryBorrows 核实后再调用 adminCounterProcess；"
+                      + "若用户只是想了解书目信息，直接回答即可。"
+                    : "若用户想借阅其中某本，请立即调用 applyBorrow 并传入该书的 title 与 isbn"
+                      + "（系统会弹出授权卡由用户确认）；若用户只是想了解书目信息，则直接回答即可。");
             return r;
         });
     }
