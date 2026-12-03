@@ -149,6 +149,7 @@ public class AiService {
     @Autowired private com.library.ai.confirm.AiConfirmationExecutor aiConfirmationExecutor;
     @Autowired private AiFollowUpService aiFollowUpService;
     @Autowired private com.library.ai.tools.AiToolGateway aiToolGateway;
+    @Autowired private AiBranchService aiBranchService;
     @Autowired private RagIndexService ragIndexService;
     @Autowired private AiConfirmService aiConfirmService;
     @Autowired private AiBatchConfirmService aiBatchConfirmService;
@@ -1020,30 +1021,7 @@ public class AiService {
      * @return 兄弟 user 消息列表（按 id 升序）+ 当前激活的 user 消息 id
      */
     public Map<String, Object> branchSiblings(Long conversationId, Long userId, Long messageId) {
-        AiConversation conv = conversationMapper.selectById(conversationId);
-        if (conv == null) {
-            throw new BusinessException(404, "会话不存在");
-        }
-        if (!conv.getUserId().equals(userId)) {
-            throw new BusinessException(403, "无权操作该会话");
-        }
-        com.library.ai.chat.entity.AiMessage msg = messageMapper.selectById(messageId);
-        if (msg == null || !msg.getConversationId().equals(conversationId)
-                || !"user".equalsIgnoreCase(msg.getRole())) {
-            throw new BusinessException(404, "消息不存在或不是用户消息");
-        }
-        String groupKey = ensureBranchGroup(conversationId, msg);
-        List<com.library.ai.chat.entity.AiMessage> siblings = messageMapper.selectSiblings(conversationId, groupKey);
-        List<Map<String, Object>> items = new ArrayList<>();
-        for (com.library.ai.chat.entity.AiMessage s : siblings) {
-            Map<String, Object> item = new java.util.LinkedHashMap<>();
-            item.put("id", s.getId());
-            item.put("content", s.getContent());
-            item.put("active", s.getActive() != null && s.getActive() == 1);
-            item.put("createTime", s.getCreateTime());
-            items.add(item);
-        }
-        return Map.of("groupKey", groupKey, "list", items);
+        return aiBranchService.branchSiblings(conversationId, userId, messageId);
     }
 
     /**
@@ -1054,73 +1032,7 @@ public class AiService {
      * 都按 active=1 过滤，切换即同时生效于两侧。
      */
     public void switchBranch(Long conversationId, Long userId, String groupKey, Long targetUserMsgId) {
-        AiConversation conv = conversationMapper.selectById(conversationId);
-        if (conv == null) {
-            throw new BusinessException(404, "会话不存在");
-        }
-        if (!conv.getUserId().equals(userId)) {
-            throw new BusinessException(403, "无权操作该会话");
-        }
-        com.library.ai.chat.entity.AiMessage target = messageMapper.selectById(targetUserMsgId);
-        if (target == null || !target.getConversationId().equals(conversationId)
-                || !"user".equalsIgnoreCase(target.getRole())
-                || target.getGroupKey() == null || !target.getGroupKey().equals(groupKey)) {
-            throw new BusinessException(404, "目标分支不存在");
-        }
-        // 激活链：目标 user 消息 id 起到组内下一个兄弟 user 消息（或会话末尾）之前的全部消息。
-        // 一轮 = user 消息 + 其 assistant 回复（含 hidden 回执），全部属于同组同链
-        List<com.library.ai.chat.entity.AiMessage> group = messageMapper.selectGroupMessages(conversationId, groupKey);
-        List<Long> chainIds = new ArrayList<>();
-        boolean inChain = false;
-        for (com.library.ai.chat.entity.AiMessage m : group) {
-            if (m.getId().equals(targetUserMsgId)) {
-                inChain = true;
-            } else if (inChain && "user".equalsIgnoreCase(m.getRole())
-                    && "visible".equalsIgnoreCase(m.getVisibility())) {
-                // 下一条可见 user 消息 = 兄弟分支起点，链结束
-                break;
-            }
-            if (inChain) {
-                chainIds.add(m.getId());
-            }
-        }
-        if (chainIds.isEmpty()) {
-            throw new BusinessException(404, "目标分支链为空");
-        }
-        messageMapper.deactivateGroup(conversationId, groupKey);
-        messageMapper.activateMessages(conversationId, chainIds);
-        evictMemory(conversationId);
-    }
-
-    /**
-     * A2：为无分组的历史消息补建分支组（懒初始化）。
-     * 以消息 id 字符串为 key 回填：该 user 消息与其后的 assistant 回复同链同组。
-     * 已有 group_key 的消息原样返回——幂等，重复调用无副作用。
-     */
-    private String ensureBranchGroup(Long conversationId, com.library.ai.chat.entity.AiMessage userMsg) {
-        if (userMsg.getGroupKey() != null && !userMsg.getGroupKey().isBlank()) {
-            return userMsg.getGroupKey();
-        }
-        String key = "g" + userMsg.getId();
-        // 激活链 = 该 user 消息到下一条 user 消息之前的全部行（含 hidden 回执与 assistant 回复）
-        List<com.library.ai.chat.entity.AiMessage> all = messageMapper.selectByConversationId(conversationId);
-        List<Long> chainIds = new ArrayList<>();
-        boolean inChain = false;
-        for (com.library.ai.chat.entity.AiMessage m : all) {
-            if (m.getId().equals(userMsg.getId())) {
-                inChain = true;
-            } else if (inChain && "user".equalsIgnoreCase(m.getRole())) {
-                break;
-            }
-            if (inChain) {
-                chainIds.add(m.getId());
-            }
-        }
-        if (!chainIds.isEmpty()) {
-            messageMapper.assignGroupKey(conversationId, chainIds, key);
-            evictMemory(conversationId);
-        }
-        return key;
+        aiBranchService.switchBranch(conversationId, userId, groupKey, targetUserMsgId);
     }
 
     /**
