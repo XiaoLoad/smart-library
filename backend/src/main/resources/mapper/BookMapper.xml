@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.library.mapper.BookMapper">
+<mapper namespace="com.library.book.mapper.BookMapper">
 
-    <resultMap id="bookMap" type="com.library.entity.Book">
+    <resultMap id="bookMap" type="com.library.book.entity.Book">
         <id property="id" column="id"/>
         <result property="title" column="title"/>
         <result property="author" column="author"/>
@@ -75,14 +75,14 @@
         ORDER BY CHAR_LENGTH(title), create_time DESC
     </select>
 
-    <insert id="insert" parameterType="com.library.entity.Book" useGeneratedKeys="true" keyProperty="id">
+    <insert id="insert" parameterType="com.library.book.entity.Book" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO books (title, author, publisher, isbn, category_id, location, price, publish_date,
                           cover_url, description, total_count, available_count, status, create_time)
         VALUES (#{title}, #{author}, #{publisher}, #{isbn}, #{categoryId}, #{location}, #{price}, #{publishDate},
                 #{coverUrl}, #{description}, #{totalCount}, #{availableCount}, #{status}, NOW())
     </insert>
 
-    <update id="update" parameterType="com.library.entity.Book">
+    <update id="update" parameterType="com.library.book.entity.Book">
         UPDATE books
         SET title = #{title},
             author = #{author},

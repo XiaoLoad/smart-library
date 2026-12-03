@@ -1,0 +1,1453 @@
+package com.library.ai.chat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.library.common.exception.BusinessException;
+import com.library.ai.chat.entity.AiConversation;
+import com.library.ai.chat.mapper.AiConversationMapper;
+import com.library.ai.chat.mapper.AiMessageMapper;
+import com.library.ops.entity.SystemSetting;
+import com.library.user.entity.User;
+import com.library.security.CurrentUser;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.data.segment.TextSegment;
+import dev.langchain4j.memory.ChatMemory;
+import dev.langchain4j.memory.chat.MessageWindowChatMemory;
+import dev.langchain4j.model.openai.OpenAiChatModel;
+import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
+import dev.langchain4j.rag.DefaultRetrievalAugmentor;
+import dev.langchain4j.rag.RetrievalAugmentor;
+import dev.langchain4j.rag.content.Content;
+import dev.langchain4j.rag.content.retriever.ContentRetriever;
+import dev.langchain4j.rag.content.retriever.EmbeddingStoreContentRetriever;
+import dev.langchain4j.store.embedding.filter.Filter;
+import dev.langchain4j.service.AiServices;
+import dev.langchain4j.service.TokenStream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
+import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
+import com.library.recommend.service.RecommendService;
+import com.library.notify.mapper.NotificationMapper;
+import com.library.notify.service.NotificationService;
+import com.library.ops.service.LibraryConfigService;
+import com.library.ops.service.StatsService;
+import com.library.user.mapper.UserMapper;
+import com.library.book.mapper.AnnouncementMapper;
+import com.library.book.mapper.BookMapper;
+import com.library.book.mapper.CategoryMapper;
+import com.library.book.service.CategoryService;
+import com.library.borrow.mapper.BorrowLimitMapper;
+import com.library.borrow.mapper.BorrowMapper;
+import com.library.borrow.mapper.FineMapper;
+import com.library.borrow.service.BorrowService;
+import com.library.ai.confirm.AiBatchConfirmService;
+import com.library.ai.confirm.AiConfirmService;
+import com.library.ai.confirm.AiSessionAllowService;
+import com.library.ai.model.AiConfig;
+import com.library.ai.model.AiModelFactory;
+import com.library.ai.prompt.AiPrompts;
+import com.library.ai.rag.RagContentInjector;
+import com.library.ai.rag.RagIndexService;
+import com.library.ai.tools.AdminTools;
+import com.library.ai.tools.AiToolContext;
+import com.library.ai.tools.BaseLibraryTools;
+import com.library.ai.tools.CommonTools;
+import com.library.ai.tools.PermissionMode;
+import com.library.ai.tools.ReaderTools;
+
+/**
+ * AI 对话服务：基于 LangChain4j 1.20 + OpenAI 兼容接口（DeepSeek/OpenAI 等），
+ * 支持深度思考模式（reasoning_content 解析与回传由框架原生处理）。
+ * <p>
+ * 提供：会话增删、SSE 流式对话（含历史记忆 + 工具调用 + 首条消息自动生成标题）。
+ * <p>
+ * 记忆管理：历史「用户提问 + AI 最终回答」以纯文本持久化到 MySQL，每请求加载进窗口记忆；
+ * 工具调用的中间消息（tool_calls / tool 结果）仅存在于请求内内存记忆，不落库，
+ * 以保证多轮工具调用上下文完整且不会污染历史（详见 {@link #chat} 注释）。
+ */
+@Service
+public class AiService {
+
+    private static final Logger log = LoggerFactory.getLogger(AiService.class);
+
+    /** 单会话保留的最大历史消息条数（窗口记忆） */
+    private static final int MAX_MEMORY_MESSAGES = 40;
+    /**
+     * M8：单次任务链允许的最大连续续跑轮数。
+     * <p>
+     * 确认成功后前端自动发起续跑，模型可能再次弹卡等待确认、确认后再次续跑——
+     * 不设上限会形成「确认→续跑→确认」循环。3 轮覆盖常规多步任务链
+     * （如查书→借书→续借→归还），超限后用户手动发消息即重置。
+     */
+    private static final int MAX_CONTINUATION_ROUNDS = 3;
+    /** M8：续跑引导消息的落库前缀（连续续跑计数的识别标记） */
+    private static final String CONTINUATION_PREFIX = "[系统续跑] ";
+    /**
+     * 单次对话允许的最大工具循环轮次（模型返回「含工具调用的响应」的次数）。
+     * <p>
+     * 不设置时 LangChain4j 默认允许 100 轮，模型若陷入「查了没结果→再查」的死循环
+     * 会持续消耗 token 与时间直到框架抛异常。设上限后超限走优雅降级（见 {@link #isToolRoundLimitExceeded}）。
+     * <p>
+     * 取值 8 的依据：覆盖省赛演示主线的最大轮数（查额度→检索图书→确认→办理→推荐→汇总）。
+     */
+    private static final int MAX_TOOL_ROUNDS = 8;
+    /** SSE 超时时间（毫秒） */
+    private static final long SSE_TIMEOUT_MS = 300_000L;
+    /** 首条消息生成标题的最大字符数 */
+    private static final int TITLE_MAX_LEN = 20;
+    /** RAG 来源回传给前端的单个片段摘要最大字符数 */
+    private static final int RAG_SNIPPET_MAX_LEN = 120;
+    /** 建议追问：参考的历史消息条数（对齐 Open WebUI 的 MESSAGES:END:6） */
+    private static final int FOLLOW_UP_HISTORY_MESSAGES = 6;
+    /** 建议追问：最多返回条数 */
+    private static final int FOLLOW_UP_MAX_COUNT = 3;
+    /** 建议追问：单条最大字符数（过长说明模型没按「短句」要求输出，宁可丢弃） */
+    private static final int FOLLOW_UP_MAX_LEN = 60;
+
+    @Autowired private AiConversationMapper conversationMapper;
+    @Autowired private AiMessageMapper messageMapper;
+    @Autowired private ObjectMapper objectMapper;
+    @Autowired private BorrowMapper borrowMapper;
+    @Autowired private BookMapper bookMapper;
+    @Autowired private FineMapper fineMapper;
+    @Autowired private AnnouncementMapper announcementMapper;
+    @Autowired private BorrowLimitMapper borrowLimitMapper;
+    @Autowired private UserMapper userMapper;
+    @Autowired private CategoryMapper categoryMapper;
+    @Autowired private NotificationMapper notificationMapper;
+    @Autowired private CategoryService categoryService;
+    @Autowired private BorrowService borrowService;
+    @Autowired private StatsService statsService;
+    @Autowired private CacheManager cacheManager;
+    @Autowired private LibraryConfigService libraryConfigService;
+
+    // 拆分后的内聚组件（门面委托目标）
+    @Autowired private AiSessionService aiSessionService;
+    @Autowired private com.library.ai.confirm.AiConfirmationExecutor aiConfirmationExecutor;
+    @Autowired private AiFollowUpService aiFollowUpService;
+    @Autowired private com.library.ai.tools.AiToolGateway aiToolGateway;
+    @Autowired private AiBranchService aiBranchService;
+    @Autowired private RagIndexService ragIndexService;
+    @Autowired private AiConfirmService aiConfirmService;
+    @Autowired private AiBatchConfirmService aiBatchConfirmService;
+    @Autowired private AiSessionAllowService aiSessionAllowService;
+    @Autowired private NotificationService notificationService;
+    @Autowired private RecommendService recommendService;
+    @Autowired private AiAgentTraceService traceService;
+
+    /**
+     * 核心行为规则与系统提示词构建已迁至 {@link AiPrompts}
+     * （纯提示词文本与组装逻辑，无业务状态）。
+     */
+    @Autowired private AiPrompts aiPrompts;
+
+
+    /**
+     * AI 服务接口（流式返回 TokenStream）。
+     * 单 String 参数由 LangChain4j 自动识别为用户消息。
+     */
+    public interface LibraryAssistant {
+        TokenStream chat(String userMessage);
+    }
+
+    // 会话管理（委托 AiSessionService）
+
+    /** @see AiSessionService#setPermissionMode */
+    public void setPermissionMode(Long conversationId, Long userId, Integer userType, String mode) {
+        aiSessionService.setPermissionMode(conversationId, userId, userType, mode);
+    }
+
+    /** @see AiSessionService#createConversation */
+    public AiConversation createConversation() {
+        return aiSessionService.createConversation();
+    }
+
+    /**
+     * 删除会话（含消息）。仅本人可删。
+     */
+    public void deleteConversation(Long id) {
+        aiSessionService.deleteConversation(id);
+        // M8：会话删除时清空其「始终允许」白名单
+        aiSessionAllowService.clearConversation(id);
+    }
+
+    // 流式对话
+
+    /**
+     * 流式对话：返回 SseEmitter。
+     * <p>
+     * 事件流：
+     * <ul>
+     *   <li>{@code delta} —— 增量文本片段</li>
+     *   <li>{@code rag}   —— 本轮检索注入的知识库来源（JSON 数组：[{sourceNo, docTitle, snippet}]，早于 delta；
+     *       sourceNo 与回答正文中的 [资料 N] 引用编号一一对应）</li>
+     *   <li>{@code tool}  —— 工具调用过程（JSON：{name, phase, detail}）</li>
+     *   <li>{@code done}  —— "[DONE]"，表示本轮结束</li>
+     *   <li>{@code error} —— 错误消息</li>
+     *   <li>{@code followups} —— 建议追问（JSON 字符串数组）：done 之后后台线程生成
+     *       （关思考+限长的非流式调用，1-2s），完成经同一连接推送，之后才 emitter.complete()；
+     *       前端渲染为最新回答下方的可点击 chips（点击即发送）</li>
+     * </ul>
+     * <p>
+     * 记忆策略：每请求从 DB 加载历史「纯文本」消息（用户提问 + AI 最终回答）构建窗口记忆；
+     * 工具调用的中间消息（带 tool_calls 的 AiMessage、ToolExecutionResultMessage）只存在于
+     * 本次请求的内存记忆中，<b>不落库</b>。
+     * <p>
+     * 原因：OpenAI/DeepSeek 协议要求多轮工具调用必须原样回传 assistant 的 tool_calls 与
+     * 对应 tool 结果；而 ai_messages 表只存文本。若把工具轮的过渡语（如「我来查询」）落库、
+     * 却丢失 tool_calls/tool 结果，下一轮模型会看到一堆孤立的过渡语、看不到工具调用记录，
+     * 从而反复重复调用工具。因此 DB 只保存完整的用户提问与最终回答，请求内由 LangChain4j
+     * 自动维护完整的工具调用上下文。
+     */
+    public SseEmitter chat(Long conversationId, String content) {
+        return chat(conversationId, content, false, null);
+    }
+
+    /**
+     * A2：带分支上下文的流式对话。
+     *
+     * @param branchGroupKey 分支分组标识：普通轮为 null（首轮）；编辑重发/重新生成产生的
+     *                       分支轮传入原轮的 group_key，user/assistant 消息都落库到该组，
+     *                       与兄弟分支共用分支导航
+     */
+    public SseEmitter chat(Long conversationId, String content, boolean continuation, String branchGroupKey) {
+        CurrentUser cu = CurrentUser.get();
+        AiConversation conv = conversationMapper.selectById(conversationId);
+        if (conv == null) {
+            throw new BusinessException(404, "会话不存在");
+        }
+        if (!conv.getUserId().equals(cu.getUserId())) {
+            throw new BusinessException(403, "无权操作该会话");
+        }
+        // M8 续跑循环防护：统计历史里最近的连续续跑引导消息数，达到上限拒绝本轮续跑
+        if (continuation) {
+            long recentContinuations = countTrailingContinuations(conversationId);
+            if (recentContinuations >= MAX_CONTINUATION_ROUNDS) {
+                throw new BusinessException(429, "续跑次数已达上限，请直接输入消息继续");
+            }
+        }
+
+        // 渠道故障转移候选：健康渠道按 sort 优先，冷却中的垫底兜底
+        List<AiConfig> candidates = aiModelFactory.orderedCandidates();
+        if (candidates.isEmpty() || candidates.get(0).apiKey() == null || candidates.get(0).apiKey().isBlank()) {
+            throw new BusinessException(400, "AI 助手未启用：请管理员在「系统设置 · AI 渠道」中添加并启用渠道");
+        }
+
+        // 1. 加载历史纯文本消息（优先读缓存；工具中间态不入 DB）。
+        // 每轮渠道尝试由 RoundStarter 用 buildMemory(history) 重建记忆：失败的尝试可能已把 user 消息写入旧 memory
+        List<com.library.ai.chat.entity.AiMessage> history = loadHistory(conversationId);
+
+        // 2. 落库用户消息并使缓存失效（下次请求重新加载完整历史）
+        // M8：续跑轮的引导语加前缀落库——模型历史可见其上下文意图；
+        // countTrailingContinuations 靠该前缀统计连续续跑次数
+        // A2：分支轮的 user 消息带原轮 group_key（与兄弟分支同组，激活态默认 1）
+        com.library.ai.chat.entity.AiMessage userMsg = new com.library.ai.chat.entity.AiMessage();
+        userMsg.setConversationId(conversationId);
+        userMsg.setRole("user");
+        userMsg.setContent(continuation ? CONTINUATION_PREFIX + content : content);
+        // M10：续跑引导语是内部机制消息，对 UI 隐藏（模型历史仍可见）
+        if (continuation) {
+            userMsg.setVisibility("hidden");
+        }
+        if (branchGroupKey != null && !branchGroupKey.isBlank()) {
+            userMsg.setGroupKey(branchGroupKey);
+        }
+        userMsg.setCreateTime(LocalDateTime.now());
+        messageMapper.insert(userMsg);
+        evictMemory(conversationId);
+
+        // M6a：本次对话的轨迹收集器（工具序列、决策旁白、门禁/降级标记、耗时、token）
+        AiAgentTraceService.Collector trace = traceService.newCollector(
+                conversationId, cu.getUserId(), cu.getUserType(), content);
+
+        // B2：授权审计回调绑定到当轮轨迹（asked/decided 事件对）。
+        // asked 在流内触发（写内存收集器，随轨迹统一落库）；
+        // decided 多发生在流结束、轨迹已落库之后（用户点授权卡）——按 turnId 直接补录到 DB 行，
+        // 双通道保证 asked/decided 成对，不出现悬空审计
+        AiConfirmService.ApprovalAuditListener confirmAudit = new AiConfirmService.ApprovalAuditListener() {
+            @Override
+            public void onAsked(String token, String toolName) {
+                trace.recordApprovalAsked(toolName);
+            }
+
+            @Override
+            public void onDecided(String token, String toolName, String outcome) {
+                trace.recordApprovalDecided(toolName, outcome);
+                traceService.appendAuditEvent(trace.getTurnId(), "decided:" + toolName + ":" + outcome);
+            }
+        };
+        // 多会话并行支持：审计监听器按会话登记（内部 ConcurrentHashMap），同会话新一轮覆盖旧轮；
+        // 流结束时 clearAuditListener 清理，避免监听器集合随会话累积泄漏
+        aiConfirmService.setAuditListener(conversationId, confirmAudit);
+        aiBatchConfirmService.setAuditListener(conversationId, new AiBatchConfirmService.BatchApprovalAuditListener() {
+            @Override
+            public void onAsked(String token, int itemCount) {
+                trace.recordApprovalAsked("batch(" + itemCount + ")");
+            }
+
+            @Override
+            public void onDecided(String token, String outcome) {
+                trace.recordApprovalDecided("batch", outcome);
+                traceService.appendAuditEvent(trace.getTurnId(), "decided:batch:" + outcome);
+            }
+        });
+
+        // 3. 构建每请求独立的工具实例（烘焙 userId/userType，规避异步线程丢失 CurrentUser）
+        AiToolContext toolCtx = aiToolGateway.buildToolContext();
+        boolean admin = cu.getUserType() != null && cu.getUserType() == 3;
+        // M7：会话权限档位。auto 仅管理员（动的是用户本人资产，读者端不开放自动执行）；
+        // confirm/batch 两种确认档全员可用，未配置时回退 confirm
+        PermissionMode requested = PermissionMode.of(conv.getPermissionMode());
+        final PermissionMode mode = (requested == PermissionMode.AUTO && !admin)
+                ? PermissionMode.CONFIRM
+                : requested;
+        CommonTools commonTools = new CommonTools(cu.getUserId(), cu.getUserType(), toolCtx);
+        BaseLibraryTools roleTools = admin
+                ? new AdminTools(cu.getUserId(), cu.getUserType(), toolCtx)
+                : new ReaderTools(cu.getUserId(), cu.getUserType(), toolCtx);
+
+        // 称呼优先使用真实姓名（real_name），无姓名时兜底登录账号，再兜底"用户"
+        User me = userMapper.selectById(cu.getUserId());
+        String displayName = (me != null && me.getRealName() != null && !me.getRealName().isBlank())
+                ? me.getRealName()
+                : (cu.getUsername() != null && !cu.getUsername().isBlank() ? cu.getUsername() : "用户");
+        boolean needsTitle = conv.getTitle() == null || conv.getTitle().isBlank()
+                || "新对话".equals(conv.getTitle());
+
+        SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
+        // M10：登记会话级通道，确认执行后可按会话推送 tool_result（授权卡原地更新）
+        AiSseSessionRegistry.register(conversationId, emitter);
+        // 流结束/超时/出错时注销，避免推送到已关闭的通道。
+        // A6 补 onError：客户端中途断网/刷新时容器走 error 回调（不触发 completion），
+        // 缺它会让 registry 残留死通道，下一次 tool_result 推送靠 ping 探测才发现失败
+        Runnable unregister = () -> {
+            AiSseSessionRegistry.unregister(conversationId, emitter);
+            // 多会话并行支持：同时清理本会话的审计监听器（随流生命周期，不随会话累积）
+            aiConfirmService.clearAuditListener(conversationId);
+            aiBatchConfirmService.clearAuditListener(conversationId);
+        };
+        emitter.onCompletion(unregister);
+        emitter.onTimeout(() -> {
+            unregister.run();
+            // 诊断：记录超时原因，区分「5 分钟流超时」与「客户端断开」（后者走 onError/onCompletion）
+            log.info("[AI] SSE 连接超时关闭 conversationId={}（流总时长超过 {}s）", conversationId, SSE_TIMEOUT_MS / 1000);
+        });
+        emitter.onError(t -> {
+            unregister.run();
+            // 客户端已断开：模型流仍在跑，但所有 emitter.send 会静默失败，
+            // 最终回答照常落库（onCompleteResponse 不依赖连接存活）——用户重新打开页面
+            // 能从历史消息看到完整回答，符合「断连不丢答案」语义
+            log.info("[AI] SSE 客户端连接中断 conversationId={}，回答将继续生成并落库", conversationId);
+        });
+
+        // <think> 标签兜底过滤器：部分本地模型/中转网关不返回 reasoning_content 字段，
+        // 而是把思维链以 <think>...</think> 包裹在正文流中输出。此过滤器把标签内
+        // 内容改道为 thinking 事件（与字段路径归一），正文只保留最终回答。
+        ThinkTagStreamFilter thinkFilter = new ThinkTagStreamFilter(emitter);
+
+        // 本次回复实际执行完成的工具调用（按顺序记录工具名），随助手消息落库为摘要
+        java.util.List<String> toolCalls = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        // 本轮产生可视化卡片的工具快照（[{tool,type,data,createTime}]），随助手消息落库，
+        // 前端加载历史消息时据此重建内联生成式卡片。快照是查询时点数据，历史卡片由前端标注生成时间。
+        java.util.List<Map<String, Object>> toolSnapshots = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        // 本轮工具循环轮次：与框架的计数口径严格一致。
+        // <p>
+        // 框架（LangChain4j 1.22）在每次「模型返回含工具调用的响应」时递减计数，
+        // 且该递减点与 {@code onIntermediateResponse} 回调一一对应（两者在同一个响应处理点触发）。
+        // 因此这里用 onIntermediateResponse 计数，而不是数工具调用次数——
+        // 一轮模型往返可能并发调用多个工具，按工具数计数会低估轮次，导致熔断阈值失真。
+        java.util.concurrent.atomic.AtomicInteger toolRounds = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        // M4：工具轮的过渡语缓冲。
+        // <p>
+        // 模型在调用工具前常会说一段过渡语（「我先查一下馆藏…」），这些文本原本随 reset 被清空丢弃，
+        // 导致用户/评委看不到 Agent 的决策链。此处把过渡语累积起来，在下一个工具开始时
+        // 改道为 thought 事件发出，由前端渲染成步骤时间线。
+        // <p>
+        // 用 StringBuilder 而非并发容器：写入端（onPartialResponse）与读取端（工具事件回调）
+        // 都跑在同一条对话的流式线程上，且此处不做跨请求共享，无需额外同步。
+        StringBuilder thoughtBuffer = new StringBuilder();
+
+        // 工具事件发射器：将工具调用过程通过 SSE 推送给前端
+        // 结构化输出：end 阶段携带 data 字段（工具返回的精简 JSON 快照）
+        BaseLibraryTools.ToolEventEmitter emitterCb = (toolName, phase, detail, data) -> {
+            try {
+                // 工具开始执行标志着一轮工具调用开始。
+                // M7 缺字修复：不再发送 reset 清空正文。此前工具开始时清空正文、
+                // 工具返回后模型从「它认为自己已说到哪」的断点续写，导致气泡开头
+                // 缺一段（被抹掉的字只以截断旁白留在时间线 thought 节点里）。
+                // 改为保留正文原样：模型续写后自然拼成完整句子；过渡语摘要仍改道
+                // thought 事件供时间线展示（截短避免与正文重复刷屏）。
+                if ("start".equals(phase)) {
+                    emitPendingThought(emitter, thoughtBuffer, trace);
+                }
+                // end 阶段计入摘要（成功执行完的工具；error 阶段不计）
+                if ("end".equals(phase)) {
+                    toolCalls.add(toolName);
+                    // M6a：工具序列记入轨迹
+                    trace.recordTool(toolName);
+                    // 快照带可视化 type 时收集落库（历史消息重建内联卡片用）
+                    if (data != null && data.contains("\"type\"")) {
+                        try {
+                            Map<?, ?> snap = objectMapper.readValue(data, Map.class);
+                            if (snap.get("type") instanceof String genType && !genType.isBlank()) {
+                                Map<String, Object> rec = new java.util.LinkedHashMap<>();
+                                rec.put("tool", toolName);
+                                rec.put("type", genType);
+                                rec.put("data", snap);
+                                rec.put("createTime", LocalDateTime.now().toString());
+                                toolSnapshots.add(rec);
+                            }
+                        } catch (Exception e) {
+                            log.warn("[AI] 快照解析失败 tool={}: {}", toolName, e.getMessage());
+                        }
+                    }
+                }
+                Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("name", toolName);
+                payload.put("phase", phase);
+                payload.put("detail", detail == null ? "" : detail);
+                if (data != null) {
+                    payload.put("data", data);
+                }
+                sendQuietly(emitter, SseEmitter.event().name("tool")
+                        .data(objectMapper.writeValueAsString(payload)));
+            } catch (IOException e) {
+                // 客户端已断开，忽略
+            } catch (Exception e) {
+                log.warn("[AI] 工具事件序列化失败: {}", e.getMessage());
+            }
+        };
+        commonTools.setEventEmitter(emitterCb);
+        roleTools.setEventEmitter(emitterCb);
+
+        // 写操作授权回调：写工具被门禁拦截时（不执行），改为向用户发起授权请求。
+        // 令牌在服务端登记，客户端只拿到不透明 token，确认时回传 token 而非参数——参数无法被篡改。
+        BaseLibraryTools.ConfirmRequestHandler confirmCb = (toolName, title, rows, args) -> {
+            // 令牌先在 try 外登记占位：推送失败时 catch 中可拿到它并作废，
+            // 避免「前端没收到授权卡、令牌却在服务端存活 60 秒」的悬挂状态
+            String token = null;
+            try {
+                // M4：授权请求也是工具轮的一部分，先把过渡语发出，再推授权卡，
+                // 保证时间线顺序为「思考 → 授权请求」
+                emitPendingThought(emitter, thoughtBuffer, trace);
+                // M6a：门禁触发记入轨迹（安全事件的量化依据）
+                trace.markGate(toolName);
+                token = aiConfirmService.issue(cu.getUserId(), conversationId, toolName, args, title, rows);
+                Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("token", token);
+                payload.put("tool", toolName);
+                payload.put("title", title);
+                payload.put("rows", rows == null ? List.of() : rows);
+                payload.put("ttlSeconds", 60);
+                // M8：本会话「始终允许」开关，前端渲染为授权卡上的勾选项
+                payload.put("sessionAllow", true);
+                sendQuietly(emitter, SseEmitter.event().name("confirm")
+                        .data(objectMapper.writeValueAsString(payload)));
+            } catch (IOException e) {
+                // 客户端已断开：作废令牌，用户重发消息后需重新发起授权
+                if (token != null) {
+                    aiConfirmService.revoke(token);
+                    log.warn("[AI] 授权卡推送失败，令牌已作废 tool={}", toolName);
+                }
+            } catch (Exception e) {
+                if (token != null) {
+                    aiConfirmService.revoke(token);
+                    log.warn("[AI] 授权卡推送失败，令牌已作废 tool={}: {}", toolName, e.getMessage());
+                }
+            }
+        };
+        commonTools.setConfirmHandler(confirmCb);
+        roleTools.setConfirmHandler(confirmCb);
+
+        // M12：写操作收集回调（confirm 档与 batch 档共用收集器）。
+        // confirm 档：逐项立即签发独立令牌并推送独立授权卡（一轮弹齐、逐张确认）；
+        // batch 档：仅累积，onCompleteResponse 时合并为一张批量卡统一确认
+        java.util.List<AiBatchConfirmService.BatchItem> batchItems =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+        BaseLibraryTools.BatchCollector batchCb = (toolName, title, rows, args) -> {
+            trace.markGate(toolName);
+            AiBatchConfirmService.BatchItem item = new AiBatchConfirmService.BatchItem(toolName, title,
+                    rows == null ? List.of() : rows, args);
+            batchItems.add(item);
+            if (mode == PermissionMode.CONFIRM) {
+                emitSingleConfirm(emitter, conversationId, cu.getUserId(), toolName, title, rows, args);
+            }
+        };
+        commonTools.setBatchCollector(batchCb);
+        roleTools.setBatchCollector(batchCb);
+        commonTools.setPermissionMode(mode);
+        roleTools.setPermissionMode(mode);
+        // M8：会话白名单查询（授权卡「本会话始终允许」的放行依据）
+        BaseLibraryTools.SessionAllowChecker allowCb =
+                (convId, toolName) -> aiSessionAllowService.isAllowed(convId, toolName);
+        commonTools.setSessionAllowChecker(allowCb);
+        roleTools.setSessionAllowChecker(allowCb);
+        commonTools.setConversationId(conversationId);
+        roleTools.setConversationId(conversationId);
+
+        // RAG：知识库启用且索引就绪时挂载检索增强；retriever 每请求构造以携带当前用户的可见范围（与渠道无关，构建一次复用）
+        RetrievalAugmentor augmentor = buildAugmentor(admin);
+
+        // 轮次产物标志：模型一旦有任何输出（正文/思维链/工具响应）就不再切换渠道重跑，
+        // 避免重复输出或重复执行工具副作用。50609 限流发生在请求发起阶段、零输出，可安全切换
+        java.util.concurrent.atomic.AtomicBoolean produced = new java.util.concurrent.atomic.AtomicBoolean(false);
+        // 参考资料只推一次：渠道切换重跑时 onRetrieved 会再次触发，避免前端重复展示
+        java.util.concurrent.atomic.AtomicBoolean ragEmitted = new java.util.concurrent.atomic.AtomicBoolean(false);
+        // 当前尝试的候选下标（onError 回调里据此取下一个候选）
+        java.util.concurrent.atomic.AtomicInteger candidateIdx = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        // 一轮对话尝试：构建 assistant 并发起流式调用；失败且可切换时自动降级到下一个候选渠道。
+        // 局部类直接复用外围上下文（emitter/工具/轨迹/收集器），避免长参数列表
+        class RoundStarter {
+            void start(int idx) {
+                AiConfig cfg = candidates.get(idx);
+                candidateIdx.set(idx);
+                // B4：渠道尝试留痕（try 事件，随轨迹落库）
+                trace.recordAttempt("try:" + idx + ":" + aiModelFactory.channelLabel(cfg));
+                OpenAiStreamingChatModel model = aiModelFactory.getOrBuildModel(cfg);
+                // 请求级记忆：持有完整工具调用上下文（含 tool_calls/tool 结果），不落库；
+                // 渠道切换重跑时重建，失败的尝试可能已把 user 消息写入旧 memory
+                ChatMemory roundMemory = buildMemory(history);
+                AiServices<LibraryAssistant> serviceBuilder = AiServices.builder(LibraryAssistant.class)
+                        .streamingChatModel(model)
+                        .chatMemory(roundMemory)
+                        // 按角色注册工具：管理员工具（admin 开头）不会出现在读者的模型上下文中
+                        .tools(commonTools, roleTools)
+                        // 幻觉工具名兜底：模型调用了当前角色工具清单中不存在的工具时（典型：管理员被
+                        // 读者向 nextStep 引导去调 applyBorrow），不炸整轮对话，而是把「工具不存在」
+                        // 作为规范 tool 结果回传，模型自我纠正后向用户解释——对齐 OpenAI Agents SDK
+                        // 的 return_error_to_model 模式与 Camel 官方示例
+                        .hallucinatedToolNameStrategy(request ->
+                                dev.langchain4j.data.message.ToolExecutionResultMessage.from(request,
+                                        "错误：工具 '" + request.name() + "' 不存在或对当前角色不可用。"
+                                                + "请从你的可用工具中选择合适的工具；若当前角色不支持该操作，"
+                                                + "请向用户如实说明并给出替代建议，不要再尝试调用该工具。"))
+                        // 工具循环上限：防止模型陷入死循环无限消耗 token，超限由 onError 转优雅降级。
+                        // 用 maxToolCallingRoundTrips（1.15.0 起的新名）；maxSequentialToolsInvocations 已废弃。
+                        .maxToolCallingRoundTrips(MAX_TOOL_ROUNDS)
+                        .systemMessageProvider(memoryId -> buildSystemPrompt(displayName, cu.getUserType(), mode));
+                if (augmentor != null) {
+                    serviceBuilder.retrievalAugmentor(augmentor);
+                }
+                LibraryAssistant assistant = serviceBuilder.build();
+
+                try {
+                    assistant.chat(content)
+                            // 知识库来源回传：在调用 LLM 之前触发（早于 delta），前端据此展示「参考资料」；
+                            // 渠道切换重跑时跳过，避免重复推送
+                            .onRetrieved(contents -> {
+                                if (ragEmitted.compareAndSet(false, true)) {
+                                    emitRagSources(emitter, contents);
+                                }
+                            })
+                            .onIntermediateResponse(response -> {
+                                // 模型已有输出（工具调用响应）：此后失败不再切换渠道重跑
+                                produced.set(true);
+                                // 工具循环轮次自增：与框架的计数递减点严格对应
+                                // （框架在同一次「模型返回含工具调用的响应」时递减 maxToolCallingRoundTrips）
+                                toolRounds.incrementAndGet();
+                                // M6a：轮次同步写回轨迹收集器，落库取真实轮次而非按工具数估算
+                                trace.setToolRounds(toolRounds.get());
+                            })
+                            .onPartialThinking(partial -> {
+                                produced.set(true);
+                                // 深度思考思维链增量（reasoning_content）：独立 thinking 事件推给前端展示，
+                                // 不落库、不计入回答正文（与工具中间态一致，避免污染历史）
+                                String t = partial.text();
+                                if (t != null && !t.isEmpty()) {
+                                    sendQuietly(emitter, SseEmitter.event().name("thinking").data(t));
+                                }
+                            })
+                            .onPartialResponse(partial -> {
+                                produced.set(true);
+                                // 经 <think> 标签过滤器分流：标签内 → thinking 事件，标签外 → delta
+                                String routed = thinkFilter.feed(partial);
+                                if (routed != null && !routed.isEmpty()) {
+                                    // M4：同时累积到过渡语缓冲，等工具开始时改道为 thought 事件。
+                                    // 缓冲内容若最终未被发出（模型直接给最终答案），在 onCompleteResponse 清空即可。
+                                    thoughtBuffer.append(routed);
+                                    sendQuietly(emitter, SseEmitter.event().name("delta").data(routed));
+                                }
+                            })
+                    .onCompleteResponse(response -> {
+                        // M4：最终回答完成，缓冲里剩余的文本是最终答案的一部分（不是过渡语），
+                        // 直接丢弃，避免它在下一次工具调用时被误当作旁白发出。
+                        thoughtBuffer.setLength(0);
+                        // 冲刷 <think> 过滤器缓冲：pending 中滞留的末尾正文增量补发为 delta，
+                        // 否则回答结尾会缺字（残片滞留缓冲从未被发出）
+                        String tail = thinkFilter.flush();
+                        if (tail != null && !tail.isEmpty()) {
+                            sendQuietly(emitter, SseEmitter.event().name("delta").data(tail));
+                        }
+                        // 落库最终 AI 回答：取最终一轮模型响应的文本（不含工具轮过渡语），
+                        // 并剔除模型误输出到正文的工具调用代码块/函数调用片段
+                        AiMessage finalAi = response.aiMessage();
+                        String answer = finalAi == null ? null : finalAi.text();
+                        String sanitized = stripToolCallArtifacts(answer);
+                        if (sanitized != null && !sanitized.isBlank()) {
+                            // 正文被消毒过：推送 final 事件替换前端已流式拼接的内容
+                            if (answer != null && !sanitized.equals(answer)) {
+                                sendQuietly(emitter, SseEmitter.event().name("final").data(sanitized));
+                            }
+                            com.library.ai.chat.entity.AiMessage aiMsg = new com.library.ai.chat.entity.AiMessage();
+                            aiMsg.setConversationId(conversationId);
+                            aiMsg.setRole("assistant");
+                            aiMsg.setContent(sanitized);
+                            // A2：回复与同轮 user 消息共用分支组（分支导航聚合到同一轮）
+                            aiMsg.setGroupKey(userMsg.getGroupKey());
+                            aiMsg.setCreateTime(LocalDateTime.now());
+                            // 工具调用摘要（JSON 数组、按调用顺序记录工具名），供前端徽章行持久展示
+                            if (!toolCalls.isEmpty()) {
+                                StringBuilder ts = new StringBuilder("[");
+                                for (int i = 0; i < toolCalls.size(); i++) {
+                                    if (i > 0) ts.append(',');
+                                    ts.append('"').append(toolCalls.get(i)).append('"');
+                                }
+                                ts.append(']');
+                                aiMsg.setToolSummary(ts.toString());
+                            }
+                            // 工具快照数组落库：前端加载历史消息时重建内联生成式卡片
+                            if (!toolSnapshots.isEmpty()) {
+                                try {
+                                    aiMsg.setToolSnapshots(objectMapper.writeValueAsString(toolSnapshots));
+                                } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                                    log.warn("[AI] 工具快照序列化失败: {}", e.getMessage());
+                                }
+                            }
+                            messageMapper.insert(aiMsg);
+                            evictMemory(conversationId);
+                        }
+                        // 首条消息自动生成标题
+                        if (needsTitle) {
+                            String title = content.length() > TITLE_MAX_LEN
+                                    ? content.substring(0, TITLE_MAX_LEN) + "…"
+                                    : content;
+                            conversationMapper.updateTitle(conversationId, title);
+                        }
+                        // M6a：记录 token 用量并落库轨迹
+                        recordTokenUsage(trace, response);
+                        traceService.save(trace);
+                        // M7：batch 档——本轮收集到的写操作在 done 前合并成一张批量卡统一请求确认。
+                        // confirm 档已在收集时逐项推卡（emitSingleConfirm），此处跳过
+                        if (!batchItems.isEmpty() && mode == PermissionMode.BATCH) {
+                            emitBatchConfirm(emitter, conversationId, cu.getUserId(), batchItems);
+                        }
+                        try {
+                            // A2：done 事件回传本轮 user 消息的落库 id——前端本地消息是
+                            // Date.now() 临时 id，凭它查分支必 404；拿到真实 id 后前端
+                            // 才能正确拉分支导航/编辑重发/重新生成
+                            sendQuietly(emitter, SseEmitter.event().name("done")
+                                    .data(objectMapper.writeValueAsString(Map.of("userMessageId", userMsg.getId()))));
+                        } catch (IOException e) {
+                            // 忽略
+                        }
+                        // 建议追问（方案 A）：主回答已落库，后台线程立即生成（关思考+限长，1-2s），
+                        // 完成后经同一 SSE 连接推 followups 事件再收尾——省掉前端 REST 往返，
+                        // chips 出现更快。用户已关页时 sendQuietly 静默、complete 安全收尾
+                        final SseEmitter followUpEmitter = emitter;
+                        final Long followUpConversationId = conversationId;
+                        CompletableFuture.runAsync(() -> {
+                            try {
+                                List<String> followUps = generateFollowUpsInternal(followUpConversationId);
+                                if (!followUps.isEmpty()) {
+                                    sendQuietly(followUpEmitter, SseEmitter.event().name("followups")
+                                            .data(objectMapper.writeValueAsString(followUps)));
+                                }
+                            } catch (Exception e) {
+                                // 生成/推送失败静默收尾，不影响本轮已完成的回答
+                                log.info("[AI] 建议追问后台生成/推送失败：{}", aiModelFactory.truncateAttempt(e));
+                            } finally {
+                                try {
+                                    followUpEmitter.complete();
+                                } catch (Exception ignored) {
+                                    // emitter 已完成/已超时
+                                }
+                            }
+                        });
+                    })
+                    .onError(err -> onRoundError(err))
+                            .start();
+                } catch (RuntimeException e) {
+                    // 构建/发起阶段失败（如渠道配置异常）：走同一故障转移路径
+                    onRoundError(e);
+                }
+            }
+
+            void onRoundError(Throwable err) {
+                // 客户端断开导致的「流错误」：emitter 已完成，上游流的后续推送被框架误认为错误回调。
+                // 属正常事件（关页面/刷新/网络抖动），静默结束——不打错误日志、不污染失败轨迹。
+                if (isEmitterDead(err)) {
+                    log.info("[AI] 客户端已断开，对话流静默结束 conversationId={}，渠道={}", conversationId,
+                            candidates.get(candidateIdx.get()) == null ? "-" : aiModelFactory.channelLabel(candidates.get(candidateIdx.get())));
+                    return;
+                }
+                // 工具循环超限：转优雅降级（degrade 事件），而非红色报错。
+                // 已完成的动作仍然有效，未完成部分提示用户再说一次。
+                if (isToolRoundLimitExceeded(err, toolRounds.get())) {
+                    handleToolRoundDegrade(emitter, conversationId, toolRounds.get());
+                    // M6a：降级轨迹
+                    trace.markDegraded();
+                    traceService.save(trace);
+                    return;
+                }
+                // 零输出且属可切换错误（限流/过载/超时/连接失败）：冷却当前渠道，降级到下一个候选重跑
+                if (!produced.get() && aiModelFactory.isSwitchableError(err) && candidateIdx.get() + 1 < candidates.size()) {
+                    AiConfig failed = candidates.get(candidateIdx.get());
+                    AiConfig next = candidates.get(candidateIdx.get() + 1);
+                    aiModelFactory.markCooldown(failed.channelId());
+                    log.warn("[AI] 渠道「{}」请求被上游拒绝，自动切换到「{}」重试", aiModelFactory.channelLabel(failed), aiModelFactory.channelLabel(next));
+                    // B4：失败与切换决策留痕（fail/switched 事件，随轨迹落库）
+                    trace.recordAttempt("fail:" + candidateIdx.get() + ":" + aiModelFactory.channelLabel(failed)
+                            + ":" + aiModelFactory.truncateAttempt(err));
+                    trace.recordAttempt("switched:" + candidateIdx.get() + "->" + (candidateIdx.get() + 1)
+                            + ":" + aiModelFactory.channelLabel(next));
+                    try {
+                        sendQuietly(emitter, SseEmitter.event().name("notice")
+                                .data("「" + aiModelFactory.channelLabel(failed) + "」渠道繁忙，已自动切换到「" + aiModelFactory.channelLabel(next) + "」"));
+                    } catch (Exception ignored) {
+                        // 推送失败不影响切换
+                    }
+                    start(candidateIdx.get() + 1);
+                    return;
+                }
+                // 提取可读错误信息：LangChain4j 异常 message 常为空，需取 cause
+                String msg = err.getMessage();
+                if (msg == null || msg.isBlank()) {
+                    Throwable cause = err.getCause();
+                    if (cause != null) {
+                        msg = cause.getMessage();
+                    }
+                }
+                if (msg == null || msg.isBlank()) {
+                    msg = err.getClass().getSimpleName();
+                }
+                // 完整原文进日志与轨迹（排查用），前端只收净化后的文案
+                log.warn("[AI] 对话流异常 conversationId={}，渠道={}：{}", conversationId,
+                        candidates.get(candidateIdx.get()) == null ? "-" : aiModelFactory.channelLabel(candidates.get(candidateIdx.get())),
+                        msg, err);
+                // B4：最终失败留痕（final-error 事件——走到这里说明候选耗尽或不可切换）
+                trace.recordAttempt("final-error:" + aiModelFactory.truncateAttempt(err));
+                sendQuietly(emitter, SseEmitter.event().name("error").data(aiModelFactory.friendlyModelError(msg)));
+                // M6a：异常轨迹（记原文，管理员在轨迹页可见完整错误）
+                trace.markError(msg);
+                traceService.save(trace);
+                // 注意：不能用 completeWithError，否则 Spring 异常处理器会尝试用 JSON Result 写入 SSE 响应，触发 HttpMessageNotWritableException
+                emitter.complete();
+            }
+        }
+
+        // 从首个候选渠道发起；onError 回调内自动完成后续渠道的降级重试
+        new RoundStarter().start(0);
+
+        // 超时收尾先补发 done 再 complete：前端 SSE 解析以事件驱动，只 complete 不发终止事件时，
+        // 部分场景（如容器异步超时但连接仍在）前端会一直停在生成态；done 与正常结束同形，UI 才能闭环。
+        emitter.onTimeout(() -> {
+            try {
+                sendQuietly(emitter, SseEmitter.event().name("done").data("[DONE]"));
+            } catch (Exception ignored) {
+                // 连接已断，直接收尾
+            }
+            emitter.complete();
+        });
+        // 客户端断开时响应已废，绝不能在 onError 里调 complete()——会抛 AsyncRequestNotUsableException
+        // 并被全局异常处理器按 JSON Result 收尾，因 Content-Type 已是 text/event-stream 而级联报错。
+        // Spring 会自行终结已出错的异步请求；回答照常落库（onCompleteResponse 不依赖连接存活）。
+        emitter.onError(t -> log.info("[AI] SSE 客户端连接中断 conversationId={}，回答将继续生成并落库", conversationId));
+
+        return emitter;
+    }
+
+    // 内部方法
+
+    /**
+     * M6a：从最终响应中提取 token 用量记入轨迹。
+     * <p>
+     * 取不到时保持 null，不影响轨迹落库。
+     */
+    private void recordTokenUsage(AiAgentTraceService.Collector trace,
+                                  dev.langchain4j.model.chat.response.ChatResponse response) {
+        try {
+            if (response == null || response.metadata() == null) {
+                return;
+            }
+            var usage = response.metadata().tokenUsage();
+            if (usage == null) {
+                return;
+            }
+            trace.setTokenUsage(usage.inputTokenCount(), usage.outputTokenCount());
+        } catch (Exception e) {
+            // token 用量取不到不影响主流程
+        }
+    }
+
+    /**
+     * M4：把缓冲的过渡语作为 thought 事件发出，并清空缓冲。
+     * <p>
+     * 过渡语是模型在调用工具前的旁白（「我先查一下馆藏…」），把它独立于正文推送后，
+     * 前端可将其渲染成步骤时间线节点，与工具卡片交替出现，形成 Agent 的决策链视图。
+     * <p>
+     * 清洗规则：
+     * <ul>
+     *   <li>去掉首尾空白与 markdown 装饰残留；</li>
+     *   <li>剔除工具调用代码块（模型偶尔会把函数调用写进正文）；</li>
+     *   <li>过长则截断（旁白不应喧宾夺主）。</li>
+     * </ul>
+     *
+     * @param emitter SSE 发射器
+     * @param buffer  过渡语缓冲
+     * @param traceCollector 轨迹收集器（可为 null）
+     */
+    /**
+     * SSE 静默发送：emitter 已完成（客户端断开/超时）时 Spring 抛 IllegalStateException，
+     * 客户端断开后底层写失败抛 IOException——两者都是连接层的正常事件。
+     * 流式回调里不能让它们穿透到 LangChain4j 的 onError，否则会被当成「流错误」
+     * 再次尝试往同一 dead emitter 发错误事件，形成日志套娃（2026-11-16 实测）。
+     */
+    private static void sendQuietly(SseEmitter emitter, SseEmitter.SseEventBuilder event) {
+        try {
+            emitter.send(event);
+        } catch (IOException | IllegalStateException ignored) {
+            // 连接已断开，静默
+        }
+    }
+
+    /**
+     * 判断异常是否为「SSE 通道已完成」：客户端断开/超时后上游继续推流，
+     * Spring 在 send 时抛出的标志性错误（沿 cause 链查找，兼容框架包装）。
+     */
+    private static boolean isEmitterDead(Throwable t) {
+        while (t != null) {
+            if (t instanceof IllegalStateException ise
+                    && ise.getMessage() != null
+                    && ise.getMessage().contains("ResponseBodyEmitter has already completed")) {
+                return true;
+            }
+            t = t.getCause();
+        }
+        return false;
+    }
+
+    private void emitPendingThought(SseEmitter emitter, StringBuilder buffer,
+                                    AiAgentTraceService.Collector traceCollector) {
+        if (buffer == null || buffer.length() == 0) {
+            return;
+        }
+        String raw = buffer.toString();
+        buffer.setLength(0);
+        String text = stripToolCallArtifacts(raw);
+        if (text == null) {
+            return;
+        }
+        text = text.trim();
+        if (text.isEmpty()) {
+            return;
+        }
+        // 旁白原文完整保留（对齐 deepseek-ai/harness：数据全量、展示靠前端折叠控制）——
+        // 曾在此处做 firstClause 首句截断与 60 字上限，用户看到的思考链只剩一句话的零头；
+        // 现只保留防御性清洗：剔除工具调用产物与未闭合书名号，长度控制交给前端折叠态。
+        // M4 视觉修正：截断处的未闭合书名号会让旁白显示成「我来帮您查一下《三」，
+        // 观感像渲染错误。此处剔除未闭合的《… 片段，只保留完整语义。
+        if (text.indexOf('》') < 0) {
+            int open = text.lastIndexOf('《');
+            if (open >= 0) {
+                text = text.substring(0, open).trim();
+            }
+        }
+        if (text.isEmpty()) {
+            return;
+        }
+        // 模型在工具调用前会边流式输出边调用工具，缓冲里的旁白往往停在半句
+        // （如「我先帮您查一下这」）。此时补一个省略号，既如实表达「进行中」，
+        // 也避免时间线上出现像被截断的残句。
+        if (!isTerminalPunct(text.charAt(text.length() - 1))) {
+            text = text + "…";
+        }
+        sendQuietly(emitter, SseEmitter.event().name("thought").data(text));
+        // M6a：决策旁白记入轨迹（Agent 规划轨迹的可视化证据）
+        if (traceCollector != null) {
+            traceCollector.recordThought(text);
+        }
+    }
+
+    /**
+     * M4：判断字符是否为句末标点（用于判断旁白是否为完整句子）。
+     */
+    private boolean isTerminalPunct(char c) {
+        return c == '。' || c == '！' || c == '？' || c == '…'
+                || c == ')' || c == '）'
+                || c == '"' || c == '"'
+                || c == '\'' || c == '\'';
+    }
+
+    /**
+     * 执行用户已确认的写操作（授权卡「确认办理」按钮的回调入口）。
+     * <p>
+     * 流程：消费令牌（一次性、校验过期/用户/摘要）→ 按令牌中保存的原始参数执行工具
+     * → 把工具真实结果回填给模型，由模型基于真实返回生成最终回答。
+     * <p>
+     * 关键安全点：<b>客户端只回传令牌，不回传参数</b>。参数始终取自服务端保存的副本，
+     * 因此不存在「用户改一下参数就借了别的书」的可能。
+     *
+     * @param token    授权令牌
+     * @param userId   当前登录用户
+     * @param toolName 待执行的工具名
+     * @param conversationId 当前会话 ID（令牌签发时绑定；null 跳过会话校验，兼容旧客户端）
+     * @return 工具执行结果；令牌无效时抛出业务异常（前端提示原因）
+     */
+    /** @see AiConfirmationExecutor#confirmWrite */
+    public Map<String, Object> confirmWrite(String token, Long userId, String toolName, Long conversationId) {
+        return aiConfirmationExecutor.confirmWrite(token, userId, toolName, conversationId);
+    }
+
+    /**
+     * 执行用户已确认的写操作（支持「本会话始终允许」）。
+     *
+     * @param alwaysAllow M8：true 时确认成功后把该工具登记进会话白名单，
+     *                    本会话后续同类写操作由门禁直接放行
+     */
+    public Map<String, Object> confirmWrite(String token, Long userId, String toolName,
+                                            Long conversationId, boolean alwaysAllow) {
+        return aiConfirmationExecutor.confirmWrite(token, userId, toolName, conversationId, alwaysAllow);
+    }
+
+    /**
+     * M12：confirm 档单项授权卡立即推送。
+     * <p>
+     * 收集器回调时逐项调用：每项写操作签发独立令牌并推一张独立授权卡
+     * （confirm 事件），一轮内多本借阅等场景全部卡同时出现，用户逐张确认。
+     * 推送失败时作废令牌，避免「前端没收到卡、令牌却在服务端存活」的悬挂状态。
+     */
+    private void emitSingleConfirm(SseEmitter emitter, Long conversationId, Long userId,
+                                   String toolName, String title,
+                                   List<Map<String, String>> rows, Map<String, Object> args) {
+        String token = null;
+        try {
+            token = aiConfirmService.issue(userId, conversationId, toolName, args, title, rows);
+            Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("token", token);
+            payload.put("tool", toolName);
+            payload.put("title", title);
+            payload.put("rows", rows == null ? List.of() : rows);
+            payload.put("ttlSeconds", 60);
+            payload.put("sessionAllow", true);
+            sendQuietly(emitter, SseEmitter.event().name("confirm")
+                    .data(objectMapper.writeValueAsString(payload)));
+        } catch (IOException e) {
+            if (token != null) {
+                aiConfirmService.revoke(token);
+                log.warn("[AI] 授权卡推送失败，令牌已作废 tool={}", toolName);
+            }
+        } catch (Exception e) {
+            if (token != null) {
+                aiConfirmService.revoke(token);
+            }
+            log.warn("[AI] 授权卡序列化失败 tool={}: {}", toolName, e.getMessage());
+        }
+    }
+
+    /**
+     * M7：批量授权卡 SSE 推送（batch 档位）。
+     * <p>
+     * 把本轮收集到的全部写操作合并为一张批量卡：rows 汇总各项明细，客户端只拿
+     * 一个批次令牌；确认时服务端按顺序执行全部操作并逐项回报结果。
+     * 推送失败时作废批次，避免「前端没收到卡、批次却在服务端存活」的悬挂状态。
+     */
+    private void emitBatchConfirm(SseEmitter emitter, Long conversationId, Long userId,
+                                  List<AiBatchConfirmService.BatchItem> items) {
+        String token = null;
+        try {
+            token = aiBatchConfirmService.issue(userId, conversationId, items);
+            Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("token", token);
+            payload.put("batch", true);
+            payload.put("count", items.size());
+            payload.put("title", "批量授权（" + items.size() + " 项操作）");
+            payload.put("rows", AiBatchConfirmService.mergeRows(items));
+            payload.put("ttlSeconds", 120);
+            sendQuietly(emitter, SseEmitter.event().name("batch_confirm")
+                    .data(objectMapper.writeValueAsString(payload)));
+        } catch (IOException e) {
+            if (token != null) {
+                aiBatchConfirmService.revoke(token);
+                log.warn("[AI] 批量授权卡推送失败，批次已作废");
+            }
+        } catch (Exception e) {
+            if (token != null) {
+                aiBatchConfirmService.revoke(token);
+            }
+            log.warn("[AI] 批量授权卡序列化失败: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 执行已确认的批量授权：按批次内顺序逐项执行，逐项回报结果。
+     * <p>
+     * 各项独立 try-catch：某项业务失败（如该书已借出）不影响其余项，
+     * 汇总结构对齐 BorrowService.batchProcess 的 PickResultVo 风格，前端可统一渲染。
+     */
+    /** @see AiConfirmationExecutor#confirmBatchWrite */
+    public Map<String, Object> confirmBatchWrite(String token, Long userId, Long conversationId) {
+        return aiConfirmationExecutor.confirmBatchWrite(token, userId, conversationId);
+    }
+
+    /** @see AiSessionService#countTrailingContinuations */
+    private long countTrailingContinuations(Long conversationId) {
+        return aiSessionService.countTrailingContinuations(conversationId);
+    }
+
+    /**
+     * A2：查询一轮对话的全部兄弟分支（编辑重发/重新生成的历史版本）。
+     * <p>
+     * 消息无 group_key（历史首轮或旧数据）时现场补建分组：把该消息 id 作为 key
+     * 回填到它自身与其后的 assistant 回复上——此后该轮即可产生分支，且无需迁移脚本。
+     *
+     * @return 兄弟 user 消息列表（按 id 升序）+ 当前激活的 user 消息 id
+     */
+    public Map<String, Object> branchSiblings(Long conversationId, Long userId, Long messageId) {
+        return aiBranchService.branchSiblings(conversationId, userId, messageId);
+    }
+
+    /**
+     * A2：切换一轮对话的激活分支。
+     * <p>
+     * 切换按「激活链」操作：旧分支组内消息全部置 0，目标分支的 user 消息与其后的
+     * assistant 回复（直至下一个分支组 user 消息）置 1。模型上下文与前端历史接口
+     * 都按 active=1 过滤，切换即同时生效于两侧。
+     */
+    public void switchBranch(Long conversationId, Long userId, String groupKey, Long targetUserMsgId) {
+        aiBranchService.switchBranch(conversationId, userId, groupKey, targetUserMsgId);
+    }
+
+    /**
+     * M9：把授权卡的决策态存入会话最新一条助手消息的快照通道，
+     * 历史消息据此重建只读授权卡。pending 态不落库（刷新即失效是安全语义），
+     * 仅记录已成事实的决策：confirmed / cancelled / expired / failed。
+     * <p>
+     * 追加到最后一条助手消息而非新建消息：卡片属于产生它的那轮回复的上下文。
+     * 找不到助手消息（如首条消息授权且流未落库）时静默放弃——决策结果仍有
+     * 系统回执文字记录，不丢事实。
+     */
+    /** @see AiConfirmationExecutor#recordCardDecision */
+    public void recordCardDecision(Long conversationId, Long userId, String decision,
+                                   String tool, String title, List<Map<String, String>> rows,
+                                   boolean batch, String token) {
+        aiConfirmationExecutor.recordCardDecision(conversationId, userId, decision, tool, title, rows, batch, token);
+    }
+
+    /** @see AiToolGateway#executeConfirmed */
+    private Object executeConfirmed(Long userId, String toolName, Map<String, Object> args) {
+        return aiToolGateway.executeConfirmed(userId, toolName, args);
+    }
+
+    /** 当前登录用户的类型（3=管理员） */
+    private Integer currentUserType() {
+        CurrentUser cu = CurrentUser.get();
+        return cu == null ? null : cu.getUserType();
+    }
+
+    /**
+     * 判断异常是否为「工具循环超限」。
+     * <p>
+     * 判定顺序：先沿异常链匹配框架的消息特征，再以轮次计数是否已达上限兜底。
+     * <p>
+     * 框架在超限时抛出的消息形如：
+     * {@code "Something is wrong, exceeded 8 tool calling round trips (maxToolCallingRoundTrips)"}，
+     * 属于 IllegalStateException（{@code runtime(...)} 包装）。
+     * <p>
+     * 兜底的理由：框架的异常消息文案可能随版本变化，仅靠字符串匹配会漏判；
+     * 而漏判的后果是用户看到红色报错而非优雅降级。轮次已达上限时，任何异常都按超限处理，
+     * 此时把「真实故障」误判为「超限」的代价也只是降级提示，不会掩盖严重问题。
+     *
+     * @param err        框架抛出的异常
+     * @param toolRounds 本轮已执行的工具循环轮次
+     */
+    private boolean isToolRoundLimitExceeded(Throwable err, int toolRounds) {
+        Throwable t = err;
+        while (t != null) {
+            String msg = t.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase();
+                if (lower.contains("tool calling round trips")
+                        || lower.contains("maxtoolcallingroundtrips")
+                        || lower.contains("toolcallingroundtrips")) {
+                    return true;
+                }
+            }
+            t = t.getCause();
+        }
+        // 兜底：轮次已达上限
+        return toolRounds >= MAX_TOOL_ROUNDS;
+    }
+
+    /**
+     * 工具循环超限的降级处理：推送 degrade 事件 + 降级文案落库 + 正常结束本轮。
+     * <p>
+     * 落库原因：超限时模型未产出最终回答（{@code onCompleteResponse} 不触发），
+     * 若不落库，会话历史里会留下「有提问无回答」，导致下一轮上下文断裂、模型重复已完成的操作。
+     * <p>
+     * 文案原则：只陈述已完成的部分，绝不承诺未完成的结果（与 CORE_RULES 规则 2/7 一致）。
+     */
+    private void handleToolRoundDegrade(SseEmitter emitter, Long conversationId, int rounds) {
+        // 不写「已完成的操作仍然有效」：超限时工具可能只执行了一半，断言"已完成"会误导用户；
+        // 改为中性陈述，请用户以查询结果为准核对
+        String text = "这个任务涉及的步骤较多，我执行 " + rounds
+                + " 轮查询后停了下来。已查到的结果仍然可用，办理类操作是否生效请以页面显示为准，"
+                + "未完成的部分可以再说一次。";
+        try {
+            Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("rounds", rounds);
+            payload.put("message", text);
+            sendQuietly(emitter, SseEmitter.event().name("degrade")
+                    .data(objectMapper.writeValueAsString(payload)));
+        } catch (IOException e) {
+            // 客户端已断开，忽略
+        } catch (Exception e) {
+            log.warn("[AI] 降级事件序列化失败: {}", e.getMessage());
+        }
+
+        // 降级文案落库，保证会话历史完整（用户提问有对应回答），下次提问上下文连续
+        try {
+            com.library.ai.chat.entity.AiMessage aiMsg = new com.library.ai.chat.entity.AiMessage();
+            aiMsg.setConversationId(conversationId);
+            aiMsg.setRole("assistant");
+            aiMsg.setContent(text);
+            aiMsg.setCreateTime(LocalDateTime.now());
+            messageMapper.insert(aiMsg);
+            evictMemory(conversationId);
+        } catch (Exception e) {
+            log.warn("[AI] 降级文案落库失败: {}", e.getMessage());
+        }
+
+        sendQuietly(emitter, SseEmitter.event().name("done").data("[DONE]"));
+        // 建议追问（方案 A）：降级轮同样生成（与正常完成同一异步推送逻辑，完成后收尾连接）
+        final SseEmitter degradeEmitter = emitter;
+        final Long degradeConversationId = conversationId;
+        CompletableFuture.runAsync(() -> {
+            try {
+                List<String> followUps = generateFollowUpsInternal(degradeConversationId);
+                if (!followUps.isEmpty()) {
+                    sendQuietly(degradeEmitter, SseEmitter.event().name("followups")
+                            .data(objectMapper.writeValueAsString(followUps)));
+                }
+            } catch (Exception e) {
+                log.info("[AI] 建议追问后台生成/推送失败：{}", aiModelFactory.truncateAttempt(e));
+            } finally {
+                try {
+                    degradeEmitter.complete();
+                } catch (Exception ignored) {
+                    // emitter 已完成/已超时
+                }
+            }
+        });
+    }
+
+    /**
+     * 构造 RAG 检索增强器；知识库关闭或索引未就绪时返回 null（调用方跳过挂载，行为与接入前一致）。
+     * <p>
+     * 检索器每请求构造：{@code LibraryAssistant#chat} 没有 {@code @MemoryId}，
+     * dynamicFilter 拿不到用户身份，而 AiServices 本就每请求构建，
+     * 因此直接用<b>静态 filter</b> 按 scope 做权限隔离，比 ThreadLocal 方案更直接且无泄漏风险。
+     * <ul>
+     *   <li>管理员：{@code scope in (public, admin)}，可见全部资料</li>
+     *   <li>读者：{@code scope = public}，admin 类内部规章不会进入其检索结果</li>
+     * </ul>
+     */
+    private RetrievalAugmentor buildAugmentor(boolean admin) {
+        if (!ragIndexService.isReady()) {
+            return null;
+        }
+        LibraryConfigService.RagConfig cfg = libraryConfigService.getRagConfig();
+        if (!Boolean.TRUE.equals(cfg.getEnabled())) {
+            return null;
+        }
+        Filter scopeFilter = admin
+                ? metadataKey("scope").isIn(RagIndexService.SCOPE_PUBLIC, RagIndexService.SCOPE_ADMIN)
+                : metadataKey("scope").isEqualTo(RagIndexService.SCOPE_PUBLIC);
+        ContentRetriever retriever = EmbeddingStoreContentRetriever.builder()
+                .embeddingStore(ragIndexService.getStore())
+                .embeddingModel(ragIndexService.getEmbeddingModel())
+                .maxResults(cfg.getMaxResults())
+                .minScore(cfg.getMinScore())
+                .filter(scopeFilter)
+                .build();
+        return DefaultRetrievalAugmentor.builder()
+                .contentRetriever(retriever)
+                // 自定义中文注入模板（默认模板是英文且无来源标注/免责约束）
+                .contentInjector(RagContentInjector.get())
+                .build();
+    }
+
+    /**
+     * 把本轮检索到的知识库来源通过 SSE {@code rag} 事件回传（早于 delta）。
+     * <p>
+     * 引用编号（A4）：按检索命中顺序从 1 编号，与注入 prompt 的「[资料 N]」一一对应，
+     * 前端据此把回答正文中的 [资料 N] 渲染为可点击角标。
+     * 检索结果为空时不推送——不注入内容就没有来源可展示。
+     */
+    private void emitRagSources(SseEmitter emitter, List<Content> contents) {
+        if (contents == null || contents.isEmpty()) {
+            return;
+        }
+        try {
+            List<Map<String, Object>> sources = new ArrayList<>();
+            int no = 0;
+            for (Content c : contents) {
+                TextSegment segment = c.textSegment();
+                if (segment == null) {
+                    continue;
+                }
+                String title = segment.metadata() == null ? null : segment.metadata().getString("docTitle");
+                Map<String, Object> src = new java.util.LinkedHashMap<>();
+                src.put("sourceNo", ++no);
+                src.put("docTitle", title == null || title.isBlank() ? "未命名文档" : title);
+                src.put("snippet", truncate(segment.text(), RAG_SNIPPET_MAX_LEN));
+                sources.add(src);
+            }
+            if (sources.isEmpty()) {
+                return;
+            }
+            sendQuietly(emitter, SseEmitter.event().name("rag")
+                    .data(objectMapper.writeValueAsString(sources)));
+        } catch (IOException e) {
+            // 客户端已断开，忽略
+        } catch (Exception e) {
+            log.warn("[AI] 知识库来源序列化失败: {}", e.getMessage());
+        }
+    }
+
+    /** 截断文本（超长时加省略号），用于来源摘要 */
+    private static String truncate(String text, int maxLen) {
+        if (text == null) {
+            return "";
+        }
+        String flat = text.replaceAll("\\s+", " ").trim();
+        return flat.length() <= maxLen ? flat : flat.substring(0, maxLen) + "…";
+    }
+
+    /** @see ModelOutputSanitizer#stripToolCallArtifacts */
+    private String stripToolCallArtifacts(String text) {
+        return com.library.ai.chat.support.ModelOutputSanitizer.stripToolCallArtifacts(text);
+    }
+
+    /** 思维链标签（部分本地模型/网关把思维链以 <think> 包裹输出在正文流中），兼容常见变体（ThinkTagStreamFilter 用） */
+    private static final java.util.regex.Pattern THINK_OPEN_TAG =
+            java.util.regex.Pattern.compile("<(think|thinking|reason|reasoning|thought)>");
+
+    /**
+     * 构建系统 Prompt（委托 {@link AiPrompts}）。
+     *
+     * @param displayName 当前用户称呼（真实姓名，兜底登录账号；替换 {username}/{name} 占位符）
+     * @param userType    当前用户类型（3=管理员，其余=读者），用于角色感知
+     */
+    private String buildSystemPrompt(String displayName, Integer userType, PermissionMode mode) {
+        return aiPrompts.buildSystemPrompt(displayName, userType, mode);
+    }
+
+    // 对话记忆缓存
+
+    private static final String MEMORY_CACHE_NAME = "chatMemory";
+
+    /**
+     * 加载会话历史消息（优先读缓存，避免每次请求都查 DB）。
+     * 缓存在用户消息/AI 消息落库后通过 {@link #evictMemory} 失效。
+     */
+    @SuppressWarnings("unchecked")
+    private List<com.library.ai.chat.entity.AiMessage> loadHistory(Long conversationId) {
+        return aiSessionService.loadHistory(conversationId);
+    }
+
+    /**
+     * 使指定会话的记忆缓存失效（消息落库/会话删除后调用）。
+     */
+    private void evictMemory(Long conversationId) {
+        aiSessionService.evictMemory(conversationId);
+    }
+
+    /**
+     * AI 配置与模型管理已迁至 {@link AiModelFactory}（配置加载/渠道容灾/模型构建缓存/模型列表拉取），
+     * AiConfig record 提升为顶层类型供两处共用。
+     */
+    @Autowired private AiModelFactory aiModelFactory;
+
+    /** 从 DB 历史消息构建窗口记忆（仅纯文本 user/assistant）。渠道切换重跑时每轮重建。 */
+    private ChatMemory buildMemory(List<com.library.ai.chat.entity.AiMessage> history) {
+        return aiSessionService.buildMemory(history);
+    }
+
+    /** 渠道冷却表与候选排序已迁至 {@link AiModelFactory}。 */
+
+    private String str(Object o, String def) {
+        return o == null || o.toString().isBlank() ? def : o.toString();
+    }
+
+
+    // 建议追问（委托 AiFollowUpService）
+
+    /**
+     * 建议追问生成：基于会话最近的历史消息，站在用户视角推测 3 条最可能的下一步提问。
+     * <p>
+     * 实现对齐 Open WebUI 的 Follow-Up Prompts，并针对速度做了三件事（方案 A）：
+     * <ul>
+     *   <li>关思考：渠道即使开启深度思考，辅助任务也注入 thinking:disabled——
+     *       思维链只在主对话展开，这里省掉整段推理耗时（5s→1-2s 的大头）；</li>
+     *   <li>限制输出长度：maxTokens 200（3 条短句 + JSON 语法的上限，留余量防截断）；</li>
+     *   <li>渠道逐个尝试，全部失败静默返回空数组，永不影响主对话。</li>
+     * </ul>
+     * <p>
+     * 无鉴权：仅供主对话 done 后的后台线程调用（会话归属已在 chat() 入口校验）。
+     *
+     * @return 最多 3 条追问文本；无可生成条件（会话为空/最后一条不是 AI 回答/全部渠道失败）时返回空数组
+     */
+    private List<String> generateFollowUpsInternal(Long conversationId) {
+        return aiFollowUpService.generateFollowUps(conversationId);
+    }
+
+    /** 非流式模型构建（建议追问等辅助任务），配置 hash 缓存复用 */
+
+    /**
+     * 正文流中的思维链标签过滤器（有状态，单次回复生命周期）。
+     * 流式增量可能把 "<think>"、"</think>" 拆在任意两个分片里，因此跨分片缓冲：
+     * 常态直通；遇到可能是标签开头的尾部残片时暂存，等下一分片拼接后判定；
+     * 进入标签后把内容作为 thinking 事件发出，直到遇到闭合标签。
+     */
+    private static class ThinkTagStreamFilter {
+        private final org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter;
+        /** true = 当前处于标签内（思维链），false = 正文直通 */
+        private boolean inThink = false;
+        /** 跨分片缓冲：可能是未完标签开头的尾部字符 */
+        private String pending = "";
+
+        ThinkTagStreamFilter(org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter) {
+            this.emitter = emitter;
+        }
+
+        /** 喂入一个正文增量，返回应作为正文（delta）发出的部分；思维链部分直接以 thinking 事件转发 */
+        String feed(String chunk) {
+            if (chunk == null || chunk.isEmpty()) {
+                return "";
+            }
+            StringBuilder out = new StringBuilder();
+            String buf = pending + chunk;
+            pending = "";
+            int i = 0;
+            while (i < buf.length()) {
+                if (inThink) {
+                    int close = findTag(buf, i, true);
+                    if (close >= 0) {
+                        emitThinking(buf.substring(i, close));
+                        i = close + endTagLen(buf, close);
+                        inThink = false;
+                    } else {
+                        // 标签未闭合：尾部可能是 "</thi" 残片，留待下个分片
+                        int hold = holdbackLen(buf, i, true);
+                        int emitUpTo = Math.max(i, buf.length() - hold);
+                        if (emitUpTo > i) {
+                            emitThinking(buf.substring(i, emitUpTo));
+                        }
+                        pending = buf.substring(emitUpTo);
+                        i = buf.length();
+                    }
+                } else {
+                    int open = findTag(buf, i, false);
+                    if (open >= 0) {
+                        out.append(buf, i, open);
+                        i = open + openTagLen(buf, open);
+                        inThink = true;
+                    } else {
+                        // 尾部可能是 "<thi" 残片，留待下个分片判定
+                        int hold = holdbackLen(buf, i, false);
+                        int emitUpTo = Math.max(i, buf.length() - hold);
+                        out.append(buf, i, emitUpTo);
+                        pending = buf.substring(emitUpTo);
+                        i = buf.length();
+                    }
+                }
+            }
+            return out.toString();
+        }
+
+        /**
+         * 流结束时冲刷缓冲：把 pending 中残留的正文增量返回（此时不可能再有标签开头，
+         * 残片是普通文本），或标签内残留以 thinking 事件发出。必须在 onCompleteResponse 调用，
+         * 否则末尾 1~4 个字符会滞留在缓冲中丢失。
+         */
+        String flush() {
+            if (pending.isEmpty()) {
+                return "";
+            }
+            String rest = pending;
+            pending = "";
+            if (inThink) {
+                emitThinking(rest);
+                return "";
+            }
+            return rest;
+        }
+
+        /** 从 from 开始查找下一个思维链开/闭标签，返回下标或 -1（跳过 pending 逻辑由调用方保证 buf 完整性） */
+        private int findTag(String s, int from, boolean closing) {
+            java.util.regex.Matcher m = (closing ? THINK_CLOSE_TAG : THINK_OPEN_TAG)
+                    .matcher(s).region(from, s.length());
+            return m.find() ? m.start() : -1;
+        }
+
+        private int openTagLen(String s, int at) {
+            java.util.regex.Matcher m = THINK_OPEN_TAG.matcher(s).region(at, s.length());
+            return m.find() && m.start() == at ? m.group().length() : 0;
+        }
+
+        private int endTagLen(String s, int at) {
+            java.util.regex.Matcher m = THINK_CLOSE_TAG.matcher(s).region(at, s.length());
+            return m.find() && m.start() == at ? m.group().length() : 0;
+        }
+
+        /** 需要暂存等待下一分片的最大尾部长度（按开/闭标签族里最长的字面长度取，防止跨包截断泄漏） */
+        private int holdbackLen(String s, int from, boolean closing) {
+            // 闭标签族最长是 </reasoning>（12），比 "</thinking>"（11）还长 1，固定取 11 会导致
+            // 分片恰好断在 "</reasoni" 时把半个闭合标签当正文发出，这里显式写最长的
+            int maxTag = closing ? "</reasoning>".length() : "<reasoning>".length();
+            return Math.min(maxTag - 1, s.length() - from);
+        }
+
+        private void emitThinking(String text) {
+            if (text == null || text.isEmpty()) {
+                return;
+            }
+            // 复用外层静默发送：emitter 已完成时 IllegalStateException 不穿透（同 sendQuietly 注释）
+            sendQuietly(emitter, org.springframework.web.servlet.mvc.method.annotation.SseEmitter
+                    .event().name("thinking").data(text));
+        }
+    }
+
+    /** 思维链闭合标签 */
+    private static final java.util.regex.Pattern THINK_CLOSE_TAG =
+            java.util.regex.Pattern.compile("</(?:think|thinking|reason|reasoning|thought)>");
+}
+
+

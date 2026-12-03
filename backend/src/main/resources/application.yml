@@ -48,7 +48,8 @@ spring:
 
 mybatis:
   mapper-locations: classpath:mapper/*.xml
-  type-aliases-package: com.library.entity
+  # 实体已按模块分包（Package-by-Feature 重构），别名根路径提升到 com.library
+  type-aliases-package: com.library
   configuration:
     map-underscore-to-camel-case: true
     cache-enabled: false

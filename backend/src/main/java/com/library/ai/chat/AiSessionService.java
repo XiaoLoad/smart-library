@@ -1,0 +1,186 @@
+package com.library.ai.chat;
+
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.memory.ChatMemory;
+import dev.langchain4j.memory.chat.MessageWindowChatMemory;
+import com.library.ai.chat.entity.AiConversation;
+import com.library.ai.chat.entity.AiMessage;
+import com.library.ai.chat.mapper.AiConversationMapper;
+import com.library.ai.chat.mapper.AiMessageMapper;
+import com.library.ai.model.AiConfig;
+import com.library.ai.model.AiModelFactory;
+import com.library.ai.tools.PermissionMode;
+import com.library.common.exception.BusinessException;
+import com.library.security.CurrentUser;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * AI 会话与记忆服务（从 AiService 迁出）。
+ * <p>
+ * 职责域：会话 CRUD 与权限档位、历史消息加载（带缓存）、窗口记忆构建。
+ * 只依赖会话/消息两个 Mapper 与 CacheManager，是 AI 域内依赖最少的组件。
+ */
+@Service
+public class AiSessionService {
+
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AiSessionService.class);
+
+    /** 单会话保留的最大历史消息条数（窗口记忆） */
+    public static final int MAX_MEMORY_MESSAGES = 40;
+    /**
+     * M8：单次任务链允许的最大连续续跑轮数。
+     * <p>
+     * 确认成功后前端自动发起续跑，模型可能再次弹卡等待确认、确认后再次续跑——
+     * 不设上限会形成「确认→续跑→确认」循环。3 轮覆盖常规多步任务链
+     * （如查书→借书→续借→归还），超限后用户手动发消息即重置。
+     */
+    public static final int MAX_CONTINUATION_ROUNDS = 3;
+    /** M8：续跑引导消息的落库前缀（连续续跑计数的识别标记） */
+    public static final String CONTINUATION_PREFIX = "[系统续跑] ";
+
+    private static final String MEMORY_CACHE_NAME = "chatMemory";
+
+    @Autowired private AiConversationMapper conversationMapper;
+    @Autowired private AiMessageMapper messageMapper;
+    @Autowired private CacheManager cacheManager;
+    @Autowired private AiModelFactory aiModelFactory;
+
+    /**
+     * 设置会话写操作权限档位（M7）。
+     * <p>
+     * 规则：仅会话本人可改；auto 档仅管理员可设置（读者端强制逐笔确认）；
+     * 非法档位名直接拒绝而非静默回退，避免用户以为切成功实际没切。
+     */
+    public void setPermissionMode(Long conversationId, Long userId, Integer userType, String mode) {
+        AiConversation conv = conversationMapper.selectById(conversationId);
+        if (conv == null) {
+            throw new BusinessException(404, "会话不存在");
+        }
+        if (!conv.getUserId().equals(userId)) {
+            throw new BusinessException(403, "无权操作该会话");
+        }
+        PermissionMode target = PermissionMode.of(mode);
+        if (!target.code().equalsIgnoreCase(mode == null ? "" : mode.trim())) {
+            throw new BusinessException(400, "未知权限档位：" + mode + "（可选 confirm/batch/auto）");
+        }
+        if (target == PermissionMode.AUTO && (userType == null || userType != 3)) {
+            throw new BusinessException(403, "自动执行档仅管理员可用");
+        }
+        conversationMapper.updatePermissionMode(conversationId, target.code());
+    }
+
+    /**
+     * 创建新会话。标题暂为「新对话」，首条消息后自动更新。
+     */
+    public AiConversation createConversation() {
+        CurrentUser cu = CurrentUser.get();
+        AiConfig cfg = aiModelFactory.loadConfig();
+        AiConversation c = new AiConversation();
+        c.setUserId(cu.getUserId());
+        c.setTitle("新对话");
+        c.setModel(cfg.model());
+        c.setStatus(1);
+        c.setCreateTime(LocalDateTime.now());
+        conversationMapper.insert(c);
+        return c;
+    }
+
+    /**
+     * 删除会话（含消息）。仅本人可删。
+     */
+    public void deleteConversation(Long id) {
+        CurrentUser cu = CurrentUser.get();
+        AiConversation c = conversationMapper.selectById(id);
+        if (c == null) {
+            return;
+        }
+        if (!c.getUserId().equals(cu.getUserId())) {
+            throw new BusinessException(403, "无权删除该会话");
+        }
+        messageMapper.deleteByConversationId(id);
+        conversationMapper.deleteById(id);
+        evictMemory(id);
+        // M8：会话删除时清空其「始终允许」白名单
+    }
+
+    /**
+     * 加载会话历史消息（优先读缓存，避免每次请求都查 DB）。
+     * 缓存在用户消息/AI 消息落库后通过 {@link #evictMemory} 失效。
+     */
+    @SuppressWarnings("unchecked")
+    public List<AiMessage> loadHistory(Long conversationId) {
+        Cache cache = cacheManager.getCache(MEMORY_CACHE_NAME);
+        if (cache != null) {
+            Cache.ValueWrapper wrapper = cache.get(conversationId);
+            if (wrapper != null && wrapper.get() != null) {
+                return (List<AiMessage>) wrapper.get();
+            }
+        }
+        List<AiMessage> history = messageMapper.selectByConversationId(conversationId);
+        if (cache != null) {
+            cache.put(conversationId, history);
+        }
+        return history;
+    }
+
+    /**
+     * 使指定会话的记忆缓存失效（消息落库/会话删除后调用）。
+     */
+    public void evictMemory(Long conversationId) {
+        Cache cache = cacheManager.getCache(MEMORY_CACHE_NAME);
+        if (cache != null) {
+            cache.evict(conversationId);
+        }
+    }
+
+    /** 从 DB 历史消息构建窗口记忆（仅纯文本 user/assistant）。渠道切换重跑时每轮重建。 */
+    public ChatMemory buildMemory(List<AiMessage> history) {
+        ChatMemory memory = MessageWindowChatMemory.withMaxMessages(MAX_MEMORY_MESSAGES);
+        for (AiMessage m : history) {
+            if (m.getContent() == null || m.getContent().isBlank()) {
+                continue;
+            }
+            if ("user".equalsIgnoreCase(m.getRole())) {
+                memory.add(UserMessage.from(m.getContent()));
+            } else if ("assistant".equalsIgnoreCase(m.getRole())) {
+                memory.add(dev.langchain4j.data.message.AiMessage.from(m.getContent()));
+            }
+        }
+        return memory;
+    }
+
+    /**
+     * 查询会话归属用户 ID；会话不存在时返回 null。
+     */
+    public Long ownerUserId(Long conversationId) {
+        AiConversation conv = conversationMapper.selectById(conversationId);
+        return conv == null ? null : conv.getUserId();
+    }
+
+    /**
+     * M8：统计会话末尾连续的续跑引导消息数（按落库前缀识别）。
+     * 用户一旦亲自发言（无前缀的 user 消息），计数即被打断归零重新开始。
+     */
+    public long countTrailingContinuations(Long conversationId) {
+        List<AiMessage> history = messageMapper.selectByConversationId(conversationId);
+        long count = 0;
+        for (int i = history.size() - 1; i >= 0; i--) {
+            AiMessage m = history.get(i);
+            if (!"user".equalsIgnoreCase(m.getRole())) {
+                continue;
+            }
+            if (m.getContent() != null && m.getContent().startsWith(CONTINUATION_PREFIX)) {
+                count++;
+            } else {
+                break;
+            }
+        }
+        return count;
+    }
+}

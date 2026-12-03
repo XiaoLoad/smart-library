@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.library.mapper.AiMessageMapper">
+<mapper namespace="com.library.ai.chat.mapper.AiMessageMapper">
 
-    <resultMap id="msgMap" type="com.library.entity.AiMessage">
+    <resultMap id="msgMap" type="com.library.ai.chat.entity.AiMessage">
         <id property="id" column="id"/>
         <result property="conversationId" column="conversation_id"/>
         <result property="role" column="role"/>
@@ -58,7 +58,7 @@
         SELECT COUNT(*) FROM ai_messages WHERE conversation_id = #{conversationId}
     </select>
 
-    <insert id="insert" parameterType="com.library.entity.AiMessage" useGeneratedKeys="true" keyProperty="id">
+    <insert id="insert" parameterType="com.library.ai.chat.entity.AiMessage" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO ai_messages (conversation_id, role, content, tool_summary, tool_snapshots, visibility, group_key, active, create_time)
         VALUES (#{conversationId}, #{role}, #{content}, #{toolSummary}, #{toolSnapshots},
                 COALESCE(#{visibility, javaType=string, jdbcType=VARCHAR}, 'visible'),

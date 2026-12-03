@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.library.mapper.NotificationLogMapper">
+<mapper namespace="com.library.notify.mapper.NotificationLogMapper">
 
-    <resultMap id="logMap" type="com.library.entity.NotificationLog">
+    <resultMap id="logMap" type="com.library.notify.entity.NotificationLog">
         <id property="id" column="id"/>
         <result property="borrowNo" column="borrow_no"/>
         <result property="userId" column="user_id"/>

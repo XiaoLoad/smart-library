@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.library.mapper.UserMapper">
+<mapper namespace="com.library.user.mapper.UserMapper">
 
-    <select id="selectById" resultType="com.library.entity.User">
+    <select id="selectById" resultType="com.library.user.entity.User">
         SELECT * FROM users WHERE id = #{id}
     </select>
 
-    <select id="selectByUsername" resultType="com.library.entity.User">
+    <select id="selectByUsername" resultType="com.library.user.entity.User">
         SELECT * FROM users WHERE username = #{username}
     </select>
 
-    <select id="selectList" resultType="com.library.entity.User">
+    <select id="selectList" resultType="com.library.user.entity.User">
         SELECT * FROM users
         <where>
             <if test="keyword != null and keyword != ''">
@@ -21,7 +21,7 @@
         ORDER BY create_time DESC
     </select>
 
-    <select id="selectAll" resultType="com.library.entity.User">
+    <select id="selectAll" resultType="com.library.user.entity.User">
         SELECT * FROM users
     </select>
 
@@ -29,14 +29,14 @@
         UPDATE users SET password = #{password} WHERE id = #{id}
     </update>
 
-    <insert id="insert" parameterType="com.library.entity.User" useGeneratedKeys="true" keyProperty="id">
+    <insert id="insert" parameterType="com.library.user.entity.User" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO users (username, password, real_name, user_type, role_name, email, phone, status, create_time,
                           avatar, teacher_no, department, title, student_no, class_name, grade, major)
         VALUES (#{username}, #{password}, #{realName}, #{userType}, #{roleName}, #{email}, #{phone}, #{status}, NOW(),
                 #{avatar}, #{teacherNo}, #{department}, #{title}, #{studentNo}, #{className}, #{grade}, #{major})
     </insert>
 
-    <update id="update" parameterType="com.library.entity.User">
+    <update id="update" parameterType="com.library.user.entity.User">
         UPDATE users
         <set>
             <if test="realName != null">real_name = #{realName},</if>

@@ -58,6 +58,38 @@ PR 要求：
 2. CI 全绿（按改动路径自动运行对应 job：`backend/**`→后端构建、`frontend/**`→前端构建、`miniprogram/**`→语法检查）；
 3. 不要提交 `backend/uploads/`、`spider/data/`、`*.pyc` 等运行时/生成数据（卫生检查会拒绝）。
 
+## 后端包结构与模块依赖规则（Package-by-Feature）
+
+后端按业务模块分包（2026-12 重构），每个模块内按 controller/service/mapper/entity/dto 分层：
+
+| 模块 | 职责 |
+|---|---|
+| `user` | 登录/JWT/微信登录/账号资料 |
+| `book` | 图书、分类、公告、文件素材 |
+| `borrow` | 借阅状态机、罚款、取书码 |
+| `recommend` | 推荐引擎、图书向量（BookEmbeddingService 归此） |
+| `notify` | 站内信、邮件、调度推送 |
+| `ops` | 统计看板、系统设置、数据初始化 |
+| `ai` | LLM/ASR/RAG/工具调用，内部按域组织（chat/confirm/tools/model/rag/prompt） |
+| `common` / `config` / `security` | 跨模块横切，被所有模块依赖 |
+
+**新增类的归属规则**：类属于哪个模块看它服务的业务；属于哪一层看它的角色（实体归所有权模块——谁负责写它归谁）。
+
+**模块间依赖约束（新代码必须遵守）**：
+
+1. 允许：`ai → book/borrow/user/...`（AI 工具查业务数据）；`recommend → book/borrow`；任意模块 → `common/config/security`；
+2. 禁止：业务模块反向 import `ai.*`——AI 只能被 Controller 层触发，业务 Service 不感知 AI 存在；
+3. 禁止：跨模块 import 别人的 `mapper/`——跨模块取数一律走对方 Service 公开方法；
+4. 允许：跨模块 import `entity/`——实体是共享数据契约；
+5. 跨模块共享的服务组件归主要消费方，次要方经接口引用（先例：BookEmbeddingService 归 recommend，rag 经接口引用）。
+
+AI 域内部已按内聚组件拆分：`AiSessionService`（会话/记忆）、`AiFollowUpService`（建议追问）、
+`AiConfirmationExecutor`（授权执行）、`AiToolGateway`（工具门面，业务依赖收敛点）、
+`AiBranchService`（分支）、`support/ModelOutputSanitizer`（输出消毒）。
+`AiService` 仅为门面 + chat() 编排主体，新功能不要往里加——会话/授权/追问/分支各有其位。
+
+详见 `docs/后端模块化重构方案.md`。
+
 ## 数据库变更
 
 - 只能新增 Flyway 迁移脚本 `backend/src/main/resources/db/migration/V{N}__desc.sql`，**禁止修改已发布的迁移**；
