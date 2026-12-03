@@ -1,7 +1,7 @@
 package com.library.security;
 
-import com.library.entity.User;
-import com.library.mapper.UserMapper;
+import com.library.user.entity.User;
+import com.library.user.mapper.UserMapper;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;

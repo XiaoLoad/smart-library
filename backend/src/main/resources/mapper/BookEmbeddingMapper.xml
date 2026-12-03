@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.library.mapper.BookEmbeddingMapper">
+<mapper namespace="com.library.recommend.mapper.BookEmbeddingMapper">
 
-    <resultMap id="map" type="com.library.entity.BookEmbedding">
+    <resultMap id="map" type="com.library.recommend.entity.BookEmbedding">
         <id property="id" column="id"/>
         <result property="bookId" column="book_id"/>
         <result property="content" column="content"/>
@@ -11,7 +11,7 @@
     </resultMap>
 
     <!-- 加载索引用：含 embedding 与书目展示字段（仅启用状态的图书） -->
-    <resultMap id="mapWithEmbedding" type="com.library.entity.BookEmbedding" extends="map">
+    <resultMap id="mapWithEmbedding" type="com.library.recommend.entity.BookEmbedding" extends="map">
         <result property="embedding" column="embedding"/>
         <result property="title" column="title"/>
         <result property="author" column="author"/>
@@ -33,12 +33,12 @@
         WHERE book_id = #{bookId}
     </select>
 
-    <insert id="insert" parameterType="com.library.entity.BookEmbedding" useGeneratedKeys="true" keyProperty="id">
+    <insert id="insert" parameterType="com.library.recommend.entity.BookEmbedding" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO book_embeddings (book_id, content, embedding, create_time, update_time)
         VALUES (#{bookId}, #{content}, #{embedding}, NOW(), NOW())
     </insert>
 
-    <update id="updateByBookId" parameterType="com.library.entity.BookEmbedding">
+    <update id="updateByBookId" parameterType="com.library.recommend.entity.BookEmbedding">
         UPDATE book_embeddings
         SET content = #{content}, embedding = #{embedding}, update_time = NOW()
         WHERE book_id = #{bookId}

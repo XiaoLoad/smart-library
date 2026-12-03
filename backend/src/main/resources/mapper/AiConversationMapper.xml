@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.library.mapper.AiConversationMapper">
+<mapper namespace="com.library.ai.chat.mapper.AiConversationMapper">
 
-    <resultMap id="convMap" type="com.library.entity.AiConversation">
+    <resultMap id="convMap" type="com.library.ai.chat.entity.AiConversation">
         <id property="id" column="id"/>
         <result property="userId" column="user_id"/>
         <result property="title" column="title"/>
@@ -22,7 +22,7 @@
         SELECT * FROM ai_conversations WHERE id = #{id}
     </select>
 
-    <insert id="insert" parameterType="com.library.entity.AiConversation" useGeneratedKeys="true" keyProperty="id">
+    <insert id="insert" parameterType="com.library.ai.chat.entity.AiConversation" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO ai_conversations (user_id, title, model, status, create_time)
         VALUES (#{userId}, #{title}, #{model}, #{status}, #{createTime})
     </insert>

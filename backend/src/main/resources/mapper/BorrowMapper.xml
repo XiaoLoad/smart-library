@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.library.mapper.BorrowMapper">
+<mapper namespace="com.library.borrow.mapper.BorrowMapper">
 
-    <resultMap id="borrowMap" type="com.library.entity.Borrow">
+    <resultMap id="borrowMap" type="com.library.borrow.entity.Borrow">
         <id property="id" column="id"/>
         <result property="borrowNo" column="borrow_no"/>
         <result property="userId" column="user_id"/>
@@ -99,7 +99,7 @@
         WHERE borrow_no LIKE CONCAT(#{prefix}, '%')
     </select>
 
-    <insert id="insert" parameterType="com.library.entity.Borrow" useGeneratedKeys="true" keyProperty="id">
+    <insert id="insert" parameterType="com.library.borrow.entity.Borrow" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO borrows (borrow_no, user_id, user_name, book_id, book_title, apply_time,
                             borrow_time, due_time, return_time, renew_count, renew_max_count,
                             pickup_deadline, return_request_time, pickup_admin_id, confirm_admin_id,

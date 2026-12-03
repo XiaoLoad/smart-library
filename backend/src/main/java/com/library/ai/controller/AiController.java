@@ -1,0 +1,227 @@
+package com.library.ai.controller;
+
+import com.library.common.Result;
+import com.library.common.exception.BusinessException;
+import com.library.ai.dto.AiBatchConfirmRequest;
+import com.library.ai.dto.AiCardDecisionRequest;
+import com.library.ai.dto.AiChatRequest;
+import com.library.ai.dto.AiConfirmRequest;
+import com.library.ai.chat.entity.AiConversation;
+import com.library.ai.chat.entity.AiMessage;
+import com.library.ai.chat.mapper.AiConversationMapper;
+import com.library.ai.chat.mapper.AiMessageMapper;
+import com.library.security.CurrentUser;
+import com.library.ai.chat.AiService;
+import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.List;
+import java.util.Map;
+import com.library.ai.confirm.AiConfirmService;
+
+/**
+ * AI 对话控制器
+ */
+@RestController
+@RequestMapping("/ai")
+public class AiController {
+
+    @Autowired
+    private AiConversationMapper conversationMapper;
+
+    @Autowired
+    private AiMessageMapper messageMapper;
+
+    @Autowired
+    private AiService aiService;
+
+    /**
+     * 会话列表
+     */
+    @GetMapping("/conversation/list")
+    public Result<Map<String, Object>> conversationList() {
+        CurrentUser cu = CurrentUser.get();
+        List<AiConversation> list = conversationMapper.selectByUserId(cu.getUserId());
+        return Result.success(Map.of("list", list, "total", list.size()));
+    }
+
+    /**
+     * 消息列表（窗口分页：按 id 游标向后翻页，先取最新一页，向上滚动加载更早）
+     *
+     * @param conversationId 会话 ID
+     * @param beforeId      游标：传最老已加载消息的 id 返回更早一页；为空则取最新一页
+     * @param pageSize      每页条数，默认 20
+     */
+    @GetMapping("/message/list")
+    public Result<Map<String, Object>> messageList(
+            @RequestParam Long conversationId,
+            @RequestParam(required = false) Long beforeId,
+            @RequestParam(defaultValue = "20") int pageSize) {
+        // 归属校验：会话不存在或非本人会话一律拒绝（管理员亦只读自己的会话，与全站无跨用户读入口保持一致）
+        AiConversation conv = conversationMapper.selectById(conversationId);
+        if (conv == null) {
+            throw new BusinessException(404, "会话不存在");
+        }
+        CurrentUser cu = CurrentUser.get();
+        if (conv.getUserId() == null || !conv.getUserId().equals(cu.getUserId())) {
+            throw new BusinessException(403, "无权查看该会话消息");
+        }
+        // 分页钳制：防止一次拉取过大分页拖垮查询
+        pageSize = Math.max(1, Math.min(pageSize, 100));
+        // M10：过滤 hidden 机制消息（[系统回执]/[系统续跑]），对齐 ZCode 的 internal 不进 UI
+        List<AiMessage> list = messageMapper.selectVisibleHistoryPage(conversationId, beforeId, pageSize);
+        int total = messageMapper.countVisibleByConversationId(conversationId);
+        // hasMore：本页满页即可能还有更早消息；前端亦可用 loadedCount < total 判定
+        return Result.success(Map.of("list", list, "total", total, "hasMore", list.size() == pageSize));
+    }
+
+    /**
+     * 创建新会话
+     */
+    @PostMapping("/conversation/create")
+    public Result<AiConversation> createConversation() {
+        return Result.success(aiService.createConversation());
+    }
+
+    /**
+     * 删除会话（含消息）
+     */
+    @DeleteMapping("/conversation/{id}")
+    public Result<Void> deleteConversation(@PathVariable Long id) {
+        aiService.deleteConversation(id);
+        return Result.success("已删除", null);
+    }
+
+    /**
+     * 流式对话（SSE）
+     * <p>
+     * 事件流（完整列表）：reset（工具开始前清空正文）/ tool（工具调用状态）/
+     * confirm（写操作授权卡）/ batch_confirm（批量授权卡，batch 档位）/
+     * rag（知识库参考资料，含 sourceNo 引用编号）/ thinking（深度思考思维链增量）/
+     * delta（增量正文）/ final（消毒后最终正文替换）/ thought（工具轮决策旁白）/
+     * degrade（工具循环超限降级提示）/ done（"[DONE]"，本轮结束）/ error（错误消息）/
+     * followups（建议追问：done 后后台生成，JSON 字符串数组，最新回答下方的可点击 chips）
+     * <p>
+     * 以上事件与前端 SSE 解析逻辑一一对应，新增事件类型需同步前端处理。
+     */
+    @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter chat(@Valid @RequestBody AiChatRequest req) {
+        return aiService.chat(req.getConversationId(), req.getContent(),
+                Boolean.TRUE.equals(req.getContinuation()), req.getBranchGroupKey());
+    }
+
+    /**
+     * A2：查询一轮对话的兄弟分支列表（编辑重发/重新生成的历史版本）。
+     * 消息无分组时现场补建（懒初始化），前端据此渲染分支导航 « 2/3 »。
+     */
+    @GetMapping("/message/{id}/branches")
+    public Result<Map<String, Object>> branchSiblings(@PathVariable Long id,
+                                                      @RequestParam Long conversationId) {
+        CurrentUser cu = CurrentUser.get();
+        return Result.success(aiService.branchSiblings(conversationId, cu.getUserId(), id));
+    }
+
+    /**
+     * A2：切换一轮对话的激活分支。目标分支的 user 消息与其 assistant 回复置为激活，
+     * 同组其余分支置为非激活；模型上下文与历史接口都按激活态过滤，切换即全局生效。
+     */
+    @PostMapping("/message/{id}/switch-branch")
+    public Result<Void> switchBranch(@PathVariable Long id,
+                                     @RequestParam Long conversationId,
+                                     @RequestParam String groupKey) {
+        CurrentUser cu = CurrentUser.get();
+        aiService.switchBranch(conversationId, cu.getUserId(), groupKey, id);
+        return Result.success("已切换", null);
+    }
+
+    /**
+     * 确认执行写操作（授权卡「确认办理」按钮的回调）。
+     * <p>
+     * <b>只传令牌不传参数</b>：服务端按令牌中保存的原始参数执行，
+     * 因此客户端无法篡改要执行的写操作内容。令牌一次性、60 秒过期。
+     *
+     * @param req 令牌与目标工具名
+     * @return 工具执行结果
+     */
+    @PostMapping("/confirm")
+    public Result<Map<String, Object>> confirm(@Valid @RequestBody AiConfirmRequest req) {
+        CurrentUser cu = CurrentUser.get();
+        Map<String, Object> result = aiService.confirmWrite(req.getToken(), cu.getUserId(), req.getTool(),
+                req.getConversationId(), Boolean.TRUE.equals(req.getAlwaysAllow()));
+        return Result.success(result);
+    }
+
+    /**
+     * 批量授权确认（batch 档位授权卡的回调）。
+     * <p>
+     * 与单笔 confirm 同一安全模型：只回传批次令牌，服务端按保存的批次顺序逐项执行，
+     * 逐项回报结果（部分失败不影响已成功项）。
+     */
+    @PostMapping("/confirm/batch")
+    public Result<Map<String, Object>> confirmBatch(@Valid @RequestBody AiBatchConfirmRequest req) {
+        CurrentUser cu = CurrentUser.get();
+        return Result.success(aiService.confirmBatchWrite(req.getToken(), cu.getUserId(), req.getConversationId()));
+    }
+
+    /**
+     * 授权卡决策回执（M9）：前端在用户对授权卡做出决策（确认/取消/过期/失败）后回传，
+     * 服务端把决策态存入消息快照通道，历史消息据此重建只读授权卡。
+     * 展示层记录：不执行任何写操作，写操作只能由 /ai/confirm 按令牌执行。
+     */
+    @PostMapping("/card-decision")
+    public Result<Void> recordCardDecision(@Valid @RequestBody AiCardDecisionRequest req) {
+        CurrentUser cu = CurrentUser.get();
+        aiService.recordCardDecision(req.getConversationId(), cu.getUserId(), req.getDecision(),
+                req.getTool(), req.getTitle(), req.getRows(), Boolean.TRUE.equals(req.getBatch()),
+                req.getToken());
+        return Result.success("已记录", null);
+    }
+
+    /**
+     * 会话待确认的授权请求（M10，对齐 ZCode pendingInteractions）。
+     * 前端刷新/切页回来时据此恢复「等待确认」的授权卡。
+     */
+    @Autowired
+    private com.library.ai.confirm.AiConfirmService aiConfirmService;
+
+    @GetMapping("/conversation/{id}/pending")
+    public Result<List<Map<String, Object>>> pendingInteractions(@PathVariable Long id) {
+        AiConversation conv = conversationMapper.selectById(id);
+        if (conv == null) {
+            throw new BusinessException(404, "会话不存在");
+        }
+        CurrentUser cu = CurrentUser.get();
+        if (conv.getUserId() == null || !conv.getUserId().equals(cu.getUserId())) {
+            throw new BusinessException(403, "无权查看该会话");
+        }
+        List<Map<String, Object>> list = new java.util.ArrayList<>();
+        for (com.library.ai.confirm.AiConfirmService.PendingConfirm pc
+                : aiConfirmService.listPending(id, cu.getUserId())) {
+            Map<String, Object> item = new java.util.LinkedHashMap<>();
+            item.put("token", pc.token());
+            item.put("tool", pc.toolName());
+            item.put("title", pc.title());
+            item.put("rows", pc.rows() == null ? List.of() : pc.rows());
+            item.put("ttlSeconds", 60);
+            item.put("createdAt", pc.createdAt());
+            list.add(item);
+        }
+        return Result.success(list);
+    }
+
+    /**
+     * 设置会话的写操作权限档位。
+     * <p>
+     * 仅会话本人可设置；auto（自动执行）档仅管理员可切换到——读者端动的是
+     * 用户本人资产，保持逐笔确认不做放开。降档（任何档位切回 confirm）不受限。
+     */
+    @PostMapping("/conversation/{id}/permission-mode")
+    public Result<Void> setPermissionMode(@PathVariable Long id, @RequestParam String mode) {
+        CurrentUser cu = CurrentUser.get();
+        aiService.setPermissionMode(id, cu.getUserId(), cu.getUserType(), mode);
+        return Result.success("权限档位已更新", null);
+    }
+}

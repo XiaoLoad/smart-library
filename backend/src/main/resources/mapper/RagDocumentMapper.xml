@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.library.mapper.RagDocumentMapper">
+<mapper namespace="com.library.ai.rag.mapper.RagDocumentMapper">
 
-    <resultMap id="docMap" type="com.library.entity.RagDocument">
+    <resultMap id="docMap" type="com.library.ai.rag.entity.RagDocument">
         <id property="id" column="id"/>
         <result property="title" column="title"/>
         <result property="sourceType" column="source_type"/>
@@ -40,7 +40,7 @@
         SELECT <include refid="listColumns"/>, raw_text FROM rag_documents WHERE status = 1 ORDER BY id ASC
     </select>
 
-    <insert id="insert" parameterType="com.library.entity.RagDocument" useGeneratedKeys="true" keyProperty="id">
+    <insert id="insert" parameterType="com.library.ai.rag.entity.RagDocument" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO rag_documents
             (title, source_type, source_ref, scope, status, segment_count, raw_text, create_time, update_time)
         VALUES

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.library.mapper.AnnouncementMapper">
+<mapper namespace="com.library.book.mapper.AnnouncementMapper">
 
-    <resultMap id="announceMap" type="com.library.entity.Announcement">
+    <resultMap id="announceMap" type="com.library.book.entity.Announcement">
         <id property="id" column="id"/>
         <result property="title" column="title"/>
         <result property="content" column="content"/>
@@ -23,7 +23,7 @@
         SELECT * FROM announcements WHERE id = #{id}
     </select>
 
-    <insert id="insert" parameterType="com.library.entity.Announcement" useGeneratedKeys="true" keyProperty="id">
+    <insert id="insert" parameterType="com.library.book.entity.Announcement" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO announcements (title, content, publisher_id, publisher_name, top, status, publish_time)
         VALUES (#{title}, #{content}, #{publisherId}, #{publisherName}, #{top}, #{status}, NOW())
     </insert>

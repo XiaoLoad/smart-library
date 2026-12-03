@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.library.mapper.FineMapper">
+<mapper namespace="com.library.borrow.mapper.FineMapper">
 
-    <resultMap id="fineMap" type="com.library.entity.Fine">
+    <resultMap id="fineMap" type="com.library.borrow.entity.Fine">
         <id property="id" column="id"/>
         <result property="userId" column="user_id"/>
         <result property="userName" column="user_name"/>
@@ -31,7 +31,7 @@
         SELECT * FROM fines WHERE id = #{id}
     </select>
 
-    <insert id="insert" parameterType="com.library.entity.Fine" useGeneratedKeys="true" keyProperty="id">
+    <insert id="insert" parameterType="com.library.borrow.entity.Fine" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO fines (user_id, user_name, borrow_record_id, borrow_no, book_title,
                            amount, days_overdue, reason, status)
         VALUES (#{userId}, #{userName}, #{borrowRecordId}, #{borrowNo}, #{bookTitle},

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.library.mapper.NotificationRuleMapper">
+<mapper namespace="com.library.notify.mapper.NotificationRuleMapper">
 
-    <resultMap id="ruleMap" type="com.library.entity.NotificationRule">
+    <resultMap id="ruleMap" type="com.library.notify.entity.NotificationRule">
         <id property="id" column="id"/>
         <result property="eventType" column="event_type"/>
         <result property="channel" column="channel"/>
