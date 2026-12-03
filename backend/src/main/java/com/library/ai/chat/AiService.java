@@ -143,6 +143,12 @@ public class AiService {
     @Autowired private StatsService statsService;
     @Autowired private CacheManager cacheManager;
     @Autowired private LibraryConfigService libraryConfigService;
+
+    // 拆分后的内聚组件（门面委托目标）
+    @Autowired private AiSessionService aiSessionService;
+    @Autowired private com.library.ai.confirm.AiConfirmationExecutor aiConfirmationExecutor;
+    @Autowired private AiFollowUpService aiFollowUpService;
+    @Autowired private com.library.ai.tools.AiToolGateway aiToolGateway;
     @Autowired private RagIndexService ragIndexService;
     @Autowired private AiConfirmService aiConfirmService;
     @Autowired private AiBatchConfirmService aiBatchConfirmService;
@@ -166,63 +172,23 @@ public class AiService {
         TokenStream chat(String userMessage);
     }
 
-    // 会话管理
+    // 会话管理（委托 AiSessionService）
 
-    /**
-     * 设置会话写操作权限档位（M7）。
-     * <p>
-     * 规则：仅会话本人可改；auto 档仅管理员可设置（读者端强制逐笔确认）；
-     * 非法档位名直接拒绝而非静默回退，避免用户以为切成功实际没切。
-     */
+    /** @see AiSessionService#setPermissionMode */
     public void setPermissionMode(Long conversationId, Long userId, Integer userType, String mode) {
-        AiConversation conv = conversationMapper.selectById(conversationId);
-        if (conv == null) {
-            throw new BusinessException(404, "会话不存在");
-        }
-        if (!conv.getUserId().equals(userId)) {
-            throw new BusinessException(403, "无权操作该会话");
-        }
-        PermissionMode target = PermissionMode.of(mode);
-        if (!target.code().equalsIgnoreCase(mode == null ? "" : mode.trim())) {
-            throw new BusinessException(400, "未知权限档位：" + mode + "（可选 confirm/batch/auto）");
-        }
-        if (target == PermissionMode.AUTO && (userType == null || userType != 3)) {
-            throw new BusinessException(403, "自动执行档仅管理员可用");
-        }
-        conversationMapper.updatePermissionMode(conversationId, target.code());
+        aiSessionService.setPermissionMode(conversationId, userId, userType, mode);
     }
 
-    /**
-     * 创建新会话。标题暂为「新对话」，首条消息后自动更新。
-     */
+    /** @see AiSessionService#createConversation */
     public AiConversation createConversation() {
-        CurrentUser cu = CurrentUser.get();
-        AiConfig cfg = aiModelFactory.loadConfig();
-        AiConversation c = new AiConversation();
-        c.setUserId(cu.getUserId());
-        c.setTitle("新对话");
-        c.setModel(cfg.model());
-        c.setStatus(1);
-        c.setCreateTime(LocalDateTime.now());
-        conversationMapper.insert(c);
-        return c;
+        return aiSessionService.createConversation();
     }
 
     /**
      * 删除会话（含消息）。仅本人可删。
      */
     public void deleteConversation(Long id) {
-        CurrentUser cu = CurrentUser.get();
-        AiConversation c = conversationMapper.selectById(id);
-        if (c == null) {
-            return;
-        }
-        if (!c.getUserId().equals(cu.getUserId())) {
-            throw new BusinessException(403, "无权删除该会话");
-        }
-        messageMapper.deleteByConversationId(id);
-        conversationMapper.deleteById(id);
-        evictMemory(id);
+        aiSessionService.deleteConversation(id);
         // M8：会话删除时清空其「始终允许」白名单
         aiSessionAllowService.clearConversation(id);
     }
@@ -349,7 +315,7 @@ public class AiService {
         });
 
         // 3. 构建每请求独立的工具实例（烘焙 userId/userType，规避异步线程丢失 CurrentUser）
-        AiToolContext toolCtx = buildToolContext();
+        AiToolContext toolCtx = aiToolGateway.buildToolContext();
         boolean admin = cu.getUserType() != null && cu.getUserType() == 3;
         // M7：会话权限档位。auto 仅管理员（动的是用户本人资产，读者端不开放自动执行）；
         // confirm/batch 两种确认档全员可用，未配置时回退 confirm
@@ -944,8 +910,9 @@ public class AiService {
      * @param conversationId 当前会话 ID（令牌签发时绑定；null 跳过会话校验，兼容旧客户端）
      * @return 工具执行结果；令牌无效时抛出业务异常（前端提示原因）
      */
+    /** @see AiConfirmationExecutor#confirmWrite */
     public Map<String, Object> confirmWrite(String token, Long userId, String toolName, Long conversationId) {
-        return confirmWrite(token, userId, toolName, conversationId, false);
+        return aiConfirmationExecutor.confirmWrite(token, userId, toolName, conversationId);
     }
 
     /**
@@ -956,154 +923,7 @@ public class AiService {
      */
     public Map<String, Object> confirmWrite(String token, Long userId, String toolName,
                                             Long conversationId, boolean alwaysAllow) {
-        AiConfirmService.PendingConfirm pc = aiConfirmService.consume(token, userId, toolName, conversationId);
-        if (pc == null) {
-            throw new BusinessException(400, "授权已失效或已被处理，请重新发起该操作");
-        }
-        // 按令牌中保存的原始参数执行，忽略任何外部传入的参数
-        Map<String, Object> args = pc.args();
-        Object result = executeConfirmed(userId, pc.toolName(), args);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> map = (Map<String, Object>) result;
-        // M8：确认成功且用户勾选「始终允许」时登记会话白名单。
-        // 仅在执行成功后登记——失败的写操作不自动放行重试
-        if (alwaysAllow && conversationId != null && Boolean.TRUE.equals(map.get("success"))) {
-            aiSessionAllowService.allow(conversationId, pc.toolName());
-        }
-        // M8 确认续跑：把执行结果落库为助手摘要消息。前端确认成功后以 continuation
-        // 标记发起下一轮对话，模型从历史读到本条结果后继续未完成的任务链
-        if (conversationId != null) {
-            persistConfirmOutcome(conversationId, pc.toolName(), map, pc.token());
-        }
-        return map;
-    }
-
-    /**
-     * M10：工具执行结果 SSE 推送。
-     * <p>
-     * 确认执行完成后把结果摘要以 tool_result 事件推给前端，前端据此把对应授权卡
-     * 原地更新为终态（success/error），结果内联在卡片上，替代旧的回执文字气泡。
-     * <p>
-     * 推送方式：确认接口不在 SSE 流内（独立 POST），SSE 通道此时可能已关闭，
-     * 因此走 AiSseSessionRegistry 的会话级通道；找不到活跃通道时静默放弃——
-     * 确认接口本身的返回值已携带结果，前端兜底用它更新卡片。
-     */
-    private void pushToolResult(Long conversationId, String toolName, boolean success,
-                                Map<String, Object> result, String token) {
-        try {
-            SseEmitter emitter = AiSseSessionRegistry.get(conversationId);
-            if (emitter == null) {
-                return;
-            }
-            Map<String, Object> payload = new java.util.LinkedHashMap<>();
-            // token 用于前端精确匹配是哪一张授权卡（同轮可能有多张同名工具的卡）
-            payload.put("token", token);
-            payload.put("tool", toolName);
-            payload.put("success", success);
-            Object msg = result.get("message");
-            if (msg != null) {
-                payload.put("message", str(msg, ""));
-            }
-            if (result.get("results") instanceof List<?> results) {
-                payload.put("results", results);
-            }
-            if (result.get("successCount") instanceof Integer sc) {
-                payload.put("successCount", sc);
-            }
-            if (result.get("failCount") instanceof Integer fc) {
-                payload.put("failCount", fc);
-            }
-            sendQuietly(emitter, SseEmitter.event().name("tool_result")
-                    .data(objectMapper.writeValueAsString(payload)));
-        } catch (Exception e) {
-            // 推送失败不影响确认返回；前端用 confirm 接口返回值兜底
-            log.debug("[AI] tool_result 推送跳过/失败 conversationId={}: {}",
-                    conversationId, e.getMessage());
-        }
-    }
-
-    /**
-     * M8 确认续跑：把授权执行结果落库为一条助手消息（模型下一轮可见的历史）。
-     * <p>
-     * 落库为 assistant 角色而非伪造 user 消息：避免历史里出现用户没说过的话；
-     * 内容是「系统回执」式的中性陈述（做了什么 + 结果如何），模型据此判断
-     * 任务链剩余步骤，且不会把回执当成用户的新指令。
-     */
-    private void persistConfirmOutcome(Long conversationId, String toolName, Map<String, Object> result,
-                                       String token) {
-        try {
-            boolean success = Boolean.TRUE.equals(result.get("success"));
-            StringBuilder sb = new StringBuilder("[系统回执] 写操作已完成执行。");
-            sb.append("工具：").append(toolName).append("；结果：").append(success ? "成功" : "失败").append("。");
-            Object msg = result.get("message");
-            if (msg != null && !str(msg, "").isBlank()) {
-                sb.append("详情：").append(str(msg, ""));
-            }
-            // 逐项结果（批量办理时每条的成功/失败），供模型核对剩余任务
-            if (result.get("results") instanceof List<?> results && !results.isEmpty()) {
-                sb.append("；逐项：");
-                for (Object r : results) {
-                    if (r instanceof Map<?, ?> item) {
-                        sb.append(item.get("borrowNo") != null ? item.get("borrowNo") : item.get("title"))
-                          .append("=")
-                          .append(Boolean.TRUE.equals(item.get("success")) ? "成功" : "失败")
-                          .append(" ");
-                    }
-                }
-            }
-            sb.append("。请基于此结果继续处理用户任务链中的剩余步骤；若全部完成，请向用户汇总办理结果。");
-            com.library.ai.chat.entity.AiMessage m = new com.library.ai.chat.entity.AiMessage();
-            m.setConversationId(conversationId);
-            m.setRole("assistant");
-            m.setContent(sb.toString());
-            // M10：机制消息对 UI 隐藏（模型历史仍可见，续跑上下文不丢）
-            m.setVisibility("hidden");
-            m.setCreateTime(LocalDateTime.now());
-            messageMapper.insert(m);
-            evictMemory(conversationId);
-            // M10：同步推 tool_result SSE 事件，前端把授权卡原地更新为结果态，
-            // 不再显示回执文字气泡
-            pushToolResult(conversationId, toolName, success, result, token);
-        } catch (Exception e) {
-            // 回执落库失败不影响本次确认返回；续跑时模型少一条上下文，用户可手动追问
-            log.warn("[AI] 确认回执落库失败 conversationId={}: {}", conversationId, e.getMessage());
-        }
-    }
-
-    /** 执行已确认的借阅申请（复用 ReaderTools 的实际办理逻辑） */
-    private Object applyBorrowConfirmed(Long userId, Map<String, Object> args) {
-        AiToolContext toolCtx = buildToolContext();
-        ReaderTools tools = new ReaderTools(userId, currentUserType(), toolCtx);
-        String title = str(args.get("bookTitle"), "");
-        String isbn = str(args.get("isbn"), "");
-        return tools.applyBorrowConfirmed(title, isbn.isBlank() ? null : isbn);
-    }
-
-    /** 执行已确认的续借 */
-    private Object renewConfirmed(Long userId, Map<String, Object> args) {
-        AiToolContext toolCtx = buildToolContext();
-        ReaderTools tools = new ReaderTools(userId, currentUserType(), toolCtx);
-        return tools.renewMyBorrowConfirmed(str(args.get("borrowNo"), ""));
-    }
-
-    /** 执行已确认的归还申请 */
-    private Object returnConfirmed(Long userId, Map<String, Object> args) {
-        AiToolContext toolCtx = buildToolContext();
-        ReaderTools tools = new ReaderTools(userId, currentUserType(), toolCtx);
-        return tools.requestReturnConfirmed(str(args.get("borrowNo"), ""));
-    }
-
-    /** 执行已确认的柜台办理 */
-    private Object counterConfirmed(Long userId, Map<String, Object> args) {
-        // 柜台办理是管理员能力：即便令牌校验通过，也再次校验执行者角色，
-        // 防止管理员发起授权后令牌被同账户其他入口/降权场景复用
-        Integer userType = currentUserType();
-        if (userType == null || userType != 3) {
-            throw new BusinessException(403, "仅管理员可执行柜台办理");
-        }
-        AiToolContext toolCtx = buildToolContext();
-        AdminTools tools = new AdminTools(userId, currentUserType(), toolCtx);
-        return tools.adminCounterProcessConfirmed(str(args.get("borrowNo"), ""));
+        return aiConfirmationExecutor.confirmWrite(token, userId, toolName, conversationId, alwaysAllow);
     }
 
     /**
@@ -1181,64 +1001,14 @@ public class AiService {
      * 各项独立 try-catch：某项业务失败（如该书已借出）不影响其余项，
      * 汇总结构对齐 BorrowService.batchProcess 的 PickResultVo 风格，前端可统一渲染。
      */
+    /** @see AiConfirmationExecutor#confirmBatchWrite */
     public Map<String, Object> confirmBatchWrite(String token, Long userId, Long conversationId) {
-        AiBatchConfirmService.PendingBatch pb = aiBatchConfirmService.consume(token, userId, conversationId);
-        if (pb == null) {
-            throw new BusinessException(400, "批量授权已失效或已被处理，请重新发起该操作");
-        }
-        List<Map<String, Object>> results = new ArrayList<>();
-        int success = 0;
-        for (AiBatchConfirmService.BatchItem item : pb.items()) {
-            Map<String, Object> r = new java.util.LinkedHashMap<>();
-            r.put("tool", item.toolName());
-            r.put("title", item.title());
-            try {
-                Object result = executeConfirmed(userId, item.toolName(), item.args());
-                @SuppressWarnings("unchecked")
-                Map<String, Object> map = (Map<String, Object>) result;
-                r.putAll(map);
-                if (Boolean.TRUE.equals(map.get("success"))) {
-                    success++;
-                }
-            } catch (Exception e) {
-                r.put("success", false);
-                r.put("message", e.getMessage() == null ? "执行失败" : e.getMessage());
-            }
-            results.add(r);
-        }
-        Map<String, Object> summary = new java.util.LinkedHashMap<>();
-        summary.put("success", success == results.size());
-        summary.put("total", results.size());
-        summary.put("successCount", success);
-        summary.put("failCount", results.size() - success);
-        summary.put("results", results);
-        summary.put("message", "批量办理完成：成功 " + success + " 项，失败 " + (results.size() - success) + " 项");
-        // M8 确认续跑：批量结果同样落库为系统回执，前端续跑后模型可核对剩余任务
-        if (conversationId != null) {
-            persistConfirmOutcome(conversationId, "adminCounterProcessBatch", summary, token);
-        }
-        return summary;
+        return aiConfirmationExecutor.confirmBatchWrite(token, userId, conversationId);
     }
 
-    /**
-     * M8：统计会话末尾连续的续跑引导消息数（按落库前缀识别）。
-     * 用户一旦亲自发言（无前缀的 user 消息），计数即被打断归零重新开始。
-     */
+    /** @see AiSessionService#countTrailingContinuations */
     private long countTrailingContinuations(Long conversationId) {
-        List<com.library.ai.chat.entity.AiMessage> history = messageMapper.selectByConversationId(conversationId);
-        long count = 0;
-        for (int i = history.size() - 1; i >= 0; i--) {
-            com.library.ai.chat.entity.AiMessage m = history.get(i);
-            if (!"user".equalsIgnoreCase(m.getRole())) {
-                continue;
-            }
-            if (m.getContent() != null && m.getContent().startsWith(CONTINUATION_PREFIX)) {
-                count++;
-            } else {
-                break;
-            }
-        }
-        return count;
+        return aiSessionService.countTrailingContinuations(conversationId);
     }
 
     /**
@@ -1362,110 +1132,16 @@ public class AiService {
      * 找不到助手消息（如首条消息授权且流未落库）时静默放弃——决策结果仍有
      * 系统回执文字记录，不丢事实。
      */
+    /** @see AiConfirmationExecutor#recordCardDecision */
     public void recordCardDecision(Long conversationId, Long userId, String decision,
                                    String tool, String title, List<Map<String, String>> rows,
                                    boolean batch, String token) {
-        // 取消决策时同步作废服务端令牌：否则令牌存活期内刷新页面，
-        // pendingInteractions 会把已取消的卡恢复成可点击的待确认卡
-        if ("cancelled".equalsIgnoreCase(decision) && token != null && !token.isBlank()) {
-            if (batch) {
-                aiBatchConfirmService.revoke(token);
-            } else {
-                aiConfirmService.revoke(token);
-            }
-        }
-        // 会话归属校验：只能给自己的会话记录
-        AiConversation conv = conversationMapper.selectById(conversationId);
-        if (conv == null || !conv.getUserId().equals(userId)) {
-            return;
-        }
-        List<com.library.ai.chat.entity.AiMessage> history = messageMapper.selectByConversationId(conversationId);
-        com.library.ai.chat.entity.AiMessage target = null;
-        for (int i = history.size() - 1; i >= 0; i--) {
-            com.library.ai.chat.entity.AiMessage m = history.get(i);
-            if ("assistant".equalsIgnoreCase(m.getRole())
-                    // M10：跳过 hidden 的回执消息——它被历史接口过滤，快照挂在它上面
-                    // 会跟着消失；决策卡属于用户可见的上一条正式回复
-                    && !"hidden".equalsIgnoreCase(m.getVisibility())) {
-                target = m;
-                break;
-            }
-        }
-        if (target == null) {
-            return;
-        }
-        try {
-            List<Map<String, Object>> snapshots = new ArrayList<>();
-            if (target.getToolSnapshots() != null && !target.getToolSnapshots().isBlank()) {
-                List<?> existing = objectMapper.readValue(target.getToolSnapshots(), List.class);
-                for (Object o : existing) {
-                    if (o instanceof Map<?, ?> m) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> copy = new java.util.LinkedHashMap<>((Map<String, Object>) m);
-                        snapshots.add(copy);
-                    }
-                }
-            }
-            Map<String, Object> rec = new java.util.LinkedHashMap<>();
-            rec.put("kind", "card_decision");
-            rec.put("state", decision);
-            rec.put("tool", tool);
-            rec.put("title", title == null ? "" : title);
-            rec.put("rows", rows == null ? List.of() : rows);
-            rec.put("batch", batch);
-            rec.put("createTime", LocalDateTime.now().toString());
-            snapshots.add(rec);
-            messageMapper.updateToolSnapshots(target.getId(),
-                    objectMapper.writeValueAsString(snapshots));
-            evictMemory(conversationId);
-        } catch (Exception e) {
-            // 展示层记录失败不影响主流程
-            log.warn("[AI] 授权卡决策记录失败 conversationId={}: {}", conversationId, e.getMessage());
-        }
+        aiConfirmationExecutor.recordCardDecision(conversationId, userId, decision, tool, title, rows, batch, token);
     }
 
-    /** 按工具名分发已确认的写操作执行（批量确认与单笔确认共用） */
+    /** @see AiToolGateway#executeConfirmed */
     private Object executeConfirmed(Long userId, String toolName, Map<String, Object> args) {
-        return switch (toolName) {
-            case "applyBorrow" -> applyBorrowConfirmed(userId, args);
-            case "renewMyBorrow" -> renewConfirmed(userId, args);
-            case "requestReturn" -> returnConfirmed(userId, args);
-            case "adminCounterProcess" -> counterConfirmed(userId, args);
-            case "adminCounterProcessBatch" -> counterBatchConfirmed(userId, args);
-            case "adminUrgeOverdue" -> urgeConfirmed(userId, args);
-            default -> throw new BusinessException(400, "不支持的授权操作：" + toolName);
-        };
-    }
-
-    /** 执行已确认的批量柜台办理（批量授权卡单项或单笔工具卡确认后的入口） */
-    private Object counterBatchConfirmed(Long userId, Map<String, Object> args) {
-        Integer userType = currentUserType();
-        if (userType == null || userType != 3) {
-            throw new BusinessException(403, "仅管理员可执行批量柜台办理");
-        }
-        AiToolContext toolCtx = buildToolContext();
-        AdminTools tools = new AdminTools(userId, currentUserType(), toolCtx);
-        return tools.adminCounterProcessBatchConfirmed(str(args.get("borrowNos"), ""));
-    }
-
-    /** 执行已确认的逾期催还（授权卡确认后的入口；管理员二次校验同柜台办理） */
-    private Object urgeConfirmed(Long userId, Map<String, Object> args) {
-        Integer userType = currentUserType();
-        if (userType == null || userType != 3) {
-            throw new BusinessException(403, "仅管理员可执行催还");
-        }
-        AiToolContext toolCtx = buildToolContext();
-        AdminTools tools = new AdminTools(userId, currentUserType(), toolCtx);
-        return tools.adminUrgeOverdueConfirmed(str(args.get("borrowNos"), ""));
-    }
-
-    /** 构造工具依赖上下文 */
-    private AiToolContext buildToolContext() {
-        return new AiToolContext(
-                borrowMapper, bookMapper, fineMapper, announcementMapper,
-                borrowLimitMapper, userMapper, categoryMapper, notificationMapper,
-                categoryService, borrowService, statsService, notificationService,
-                recommendService, objectMapper);
+        return aiToolGateway.executeConfirmed(userId, toolName, args);
     }
 
     /** 当前登录用户的类型（3=管理员） */
@@ -1786,28 +1462,14 @@ public class AiService {
      */
     @SuppressWarnings("unchecked")
     private List<com.library.ai.chat.entity.AiMessage> loadHistory(Long conversationId) {
-        Cache cache = cacheManager.getCache(MEMORY_CACHE_NAME);
-        if (cache != null) {
-            Cache.ValueWrapper wrapper = cache.get(conversationId);
-            if (wrapper != null && wrapper.get() != null) {
-                return (List<com.library.ai.chat.entity.AiMessage>) wrapper.get();
-            }
-        }
-        List<com.library.ai.chat.entity.AiMessage> history = messageMapper.selectByConversationId(conversationId);
-        if (cache != null) {
-            cache.put(conversationId, history);
-        }
-        return history;
+        return aiSessionService.loadHistory(conversationId);
     }
 
     /**
      * 使指定会话的记忆缓存失效（消息落库/会话删除后调用）。
      */
     private void evictMemory(Long conversationId) {
-        Cache cache = cacheManager.getCache(MEMORY_CACHE_NAME);
-        if (cache != null) {
-            cache.evict(conversationId);
-        }
+        aiSessionService.evictMemory(conversationId);
     }
 
     /**
@@ -1818,18 +1480,7 @@ public class AiService {
 
     /** 从 DB 历史消息构建窗口记忆（仅纯文本 user/assistant）。渠道切换重跑时每轮重建。 */
     private ChatMemory buildMemory(List<com.library.ai.chat.entity.AiMessage> history) {
-        ChatMemory memory = MessageWindowChatMemory.withMaxMessages(MAX_MEMORY_MESSAGES);
-        for (com.library.ai.chat.entity.AiMessage m : history) {
-            if (m.getContent() == null || m.getContent().isBlank()) {
-                continue;
-            }
-            if ("user".equalsIgnoreCase(m.getRole())) {
-                memory.add(UserMessage.from(m.getContent()));
-            } else if ("assistant".equalsIgnoreCase(m.getRole())) {
-                memory.add(AiMessage.from(m.getContent()));
-            }
-        }
-        return memory;
+        return aiSessionService.buildMemory(history);
     }
 
     /** 渠道冷却表与候选排序已迁至 {@link AiModelFactory}。 */
@@ -1839,7 +1490,7 @@ public class AiService {
     }
 
 
-    // 建议追问（意图识别）
+    // 建议追问（委托 AiFollowUpService）
 
     /**
      * 建议追问生成：基于会话最近的历史消息，站在用户视角推测 3 条最可能的下一步提问。
@@ -1857,112 +1508,7 @@ public class AiService {
      * @return 最多 3 条追问文本；无可生成条件（会话为空/最后一条不是 AI 回答/全部渠道失败）时返回空数组
      */
     private List<String> generateFollowUpsInternal(Long conversationId) {
-
-        // 取最近 N 条纯文本消息：过滤机制消息（[系统续跑]/[系统回执] 等带方括号前缀的非用户话语），
-        // 且最后一条必须是 AI 回答——用户刚提问还没回答时没有「下一步追问」可言
-        List<com.library.ai.chat.entity.AiMessage> visible = new ArrayList<>();
-        for (com.library.ai.chat.entity.AiMessage m : loadHistory(conversationId)) {
-            String content = m.getContent();
-            if (content == null || content.isBlank()) continue;
-            if (!"user".equalsIgnoreCase(m.getRole()) && !"assistant".equalsIgnoreCase(m.getRole())) continue;
-            if (content.startsWith(CONTINUATION_PREFIX) || content.startsWith("[系统回执]")) continue;
-            visible.add(m);
-        }
-        if (visible.isEmpty() || !"assistant".equalsIgnoreCase(visible.get(visible.size() - 1).getRole())) {
-            return List.of();
-        }
-        List<com.library.ai.chat.entity.AiMessage> recent = visible.size() > FOLLOW_UP_HISTORY_MESSAGES
-                ? visible.subList(visible.size() - FOLLOW_UP_HISTORY_MESSAGES, visible.size())
-                : visible;
-        StringBuilder historyText = new StringBuilder();
-        for (com.library.ai.chat.entity.AiMessage m : recent) {
-            String content = m.getContent();
-            // 单条超长截断：建议追问只需要主题语境，不必喂全文
-            if (content.length() > 500) {
-                content = content.substring(0, 500) + "…";
-            }
-            historyText.append("user".equalsIgnoreCase(m.getRole()) ? "用户：" : "助手：")
-                    .append(content).append('\n');
-        }
-
-        // 逐渠道尝试（与主对话同一候选顺序），全部失败静默返回空数组
-        List<AiConfig> candidates = aiModelFactory.orderedCandidates();
-        boolean anyChannel = false;
-        for (AiConfig cfg : candidates) {
-            if (cfg.apiKey() == null || cfg.apiKey().isBlank()) continue;
-            anyChannel = true;
-            try {
-                String answer = aiModelFactory.getOrBuildSyncModel(cfg).chat(FOLLOW_UP_PROMPT.formatted(historyText.toString()));
-                List<String> result = parseFollowUps(answer);
-                if (!result.isEmpty()) {
-                    log.info("[AI] 建议追问生成成功：{} 条，渠道={}", result.size(), aiModelFactory.channelLabel(cfg));
-                    return result;
-                }
-                // 输出解析为空：换下一个渠道再试，全部失败才静默返回空数组
-                log.info("[AI] 建议追问输出解析为空，换渠道重试，当前渠道={}", aiModelFactory.channelLabel(cfg));
-            } catch (Exception e) {
-                log.warn("[AI] 建议追问生成失败，渠道={}：{}", aiModelFactory.channelLabel(cfg), aiModelFactory.truncateAttempt(e));
-            }
-        }
-        if (!anyChannel) {
-            log.warn("[AI] 建议跳过追问生成：无可用 AI 渠道");
-        }
-        return List.of();
-    }
-
-    /**
-     * 建议追问 prompt（对齐 Open WebUI Follow-Up Generation Prompt 的中文版）：
-     * 以用户视角生成可直接发送的下一条消息，输出 JSON 字符串数组。
-     * 条数与 FOLLOW_UP_MAX_COUNT 保持一致（3），直接写死——避免双重 formatted
-     * 时残留占位符在类初始化阶段抛 MissingFormatArgumentException。
-     */
-    private static final String FOLLOW_UP_PROMPT = """
-            ### 任务：
-            基于以下对话历史，站在「用户」的视角，推测用户接下来最可能自然提出的 3 个追问或指令。
-
-            ### 要求：
-            - 以用户对助手说话的口吻撰写，可直接作为下一条用户消息发送；
-            - 简洁具体（不超过 20 字），与刚讨论的主题直接相关，不重复已覆盖的内容；
-            - 这是图书馆借阅系统的 AI 助手：优先给出能直接执行的动作类建议（如借阅某本书、续借、查询记录、查罚款），
-              其次才是开放性问题；
-            - 使用与对话一致的语言（默认中文）；
-            - 只输出 JSON 字符串数组本身，不要任何解释、markdown 代码块标记或其他文字。
-
-            ### 输出格式：
-            ["问题1", "问题2", "问题3"]
-
-            ### 对话历史：
-            %s
-            """;
-
-    /** 解析模型返回的 JSON 数组：容忍 ```json 围栏包裹，逐条修剪、去重、限量限长 */
-    private List<String> parseFollowUps(String answer) {
-        if (answer == null || answer.isBlank()) {
-            return List.of();
-        }
-        String text = answer.trim();
-        // 剥掉模型偶尔无视指令加上的 markdown 代码围栏
-        if (text.startsWith("```")) {
-            text = text.replaceFirst("^```(json)?\\s*", "").replaceFirst("```\\s*$", "").trim();
-        }
-        try {
-            JsonNode node = objectMapper.readTree(text);
-            if (!node.isArray()) {
-                return List.of();
-            }
-            List<String> result = new ArrayList<>();
-            for (JsonNode item : node) {
-                String s = item.asText("").trim();
-                if (s.isEmpty() || s.length() > FOLLOW_UP_MAX_LEN) continue;
-                if (result.contains(s)) continue;
-                result.add(s);
-                if (result.size() >= FOLLOW_UP_MAX_COUNT) break;
-            }
-            return result;
-        } catch (Exception e) {
-            log.info("[AI] 建议追问输出解析失败：{}", aiModelFactory.truncateAttempt(e));
-            return List.of();
-        }
+        return aiFollowUpService.generateFollowUps(conversationId);
     }
 
     /** 非流式模型构建（建议追问等辅助任务），配置 hash 缓存复用 */
