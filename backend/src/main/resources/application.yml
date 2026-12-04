@@ -60,6 +60,19 @@ pagehelper:
   support-methods-arguments: true
   params: count=countSql
 
+# OpenAPI 文档（knife4j 中文增强 UI，底层 springdoc 2.3.x 由 knife4j 传递管理）
+# 统一入口：/api/doc.html（knife4j），OpenAPI JSON 在 /api/v3/api-docs。
+# 说明：knife4j 4.x 装配依赖 springdoc 的 swagger-ui 组件，无法单独关闭原生 UI
+# （/swagger-ui.html 仍可访问，与 /doc.html 同源），团队约定只用 /doc.html 即可。
+# 生产部署（非 dev profile）应整体关闭防止接口结构泄露：
+# 将 springdoc.api-docs.enabled 与 knife4j.enable 均置 false（在 application-prod.yml 中覆盖）。
+springdoc:
+  api-docs:
+    enabled: true
+knife4j:
+  enable: true
+# 生产关闭示例：以 prod profile 启动时在 application-prod.yml 中将上述三项均置 false
+
 # 自定义业务配置
 app:
   upload-dir: ./uploads

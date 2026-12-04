@@ -31,6 +31,8 @@ import java.util.List;
 import java.util.Map;
 import com.library.ai.rag.RagSearchResult;
 import com.library.ai.rag.RagSource;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 
 /**
  * RAG 知识库管理控制器（仅管理员）。
@@ -38,6 +40,7 @@ import com.library.ai.rag.RagSource;
  * 首期文档来源仅两类：上传 txt/md（只解析文本入库，不保留原文件，避免任意文件上传与路径穿越）、
  * 粘贴文本录入。书目同步（{@code source_type=book}）为预留。
  */
+@Tag(name = "RAG 知识库", description = "知识库文档管理、切片查看、检索测试与配置（仅管理员）")
 @RestController
 @RequestMapping("/rag")
 public class RagController {
@@ -69,6 +72,7 @@ public class RagController {
     /**
      * 文档列表（分页）。
      */
+    @Operation(summary = "文档列表（管理员）", description = "分页，可按标题关键词与可见范围（public/admin）过滤")
     @GetMapping("/documents")
     public Result<PageResult<RagDocument>> listDocuments(@RequestParam(defaultValue = "1") Integer page,
                                                          @RequestParam(defaultValue = "10") Integer size,
@@ -84,6 +88,8 @@ public class RagController {
     /**
      * 上传 txt/md 文件入库（只解析文本，不保存原文件）。
      */
+    @Operation(summary = "上传文档（管理员）",
+            description = "仅支持 txt/md 文本文件；只解析文本入库，不保存原文件。title 缺省取文件名（去扩展名）。")
     @PostMapping("/documents/upload")
     public Result<RagDocument> uploadDocument(@RequestParam("file") MultipartFile file,
                                               @RequestParam(required = false) String title,
@@ -106,6 +112,7 @@ public class RagController {
     /**
      * 粘贴文本入库。
      */
+    @Operation(summary = "粘贴文本入库（管理员）")
     @PostMapping("/documents/text")
     public Result<RagDocument> createByText(@Valid @RequestBody RagTextRequest req) {
         requireAdmin();
@@ -116,6 +123,7 @@ public class RagController {
     /**
      * 启用 / 停用文档（停用后立即不再被检索命中，片段保留；重新启用按原向量回填索引）。
      */
+    @Operation(summary = "启停文档（管理员）", description = "停用后立即不再被检索命中，片段保留；重新启用按原向量回填索引。status：1 启用 / 0 停用")
     @PutMapping("/documents/{id}/status")
     public Result<Void> updateStatus(@PathVariable Long id, @RequestParam Integer status) {
         requireAdmin();
@@ -127,6 +135,7 @@ public class RagController {
     /**
      * 删除文档（连带片段，并移出内存索引）。
      */
+    @Operation(summary = "删除文档（管理员）", description = "连带删除片段并移出内存索引")
     @DeleteMapping("/documents/{id}")
     public Result<Void> deleteDocument(@PathVariable Long id) {
         requireAdmin();
@@ -137,6 +146,7 @@ public class RagController {
     /**
      * 重建单篇索引（按当前 chunkSize/chunkOverlap 重新切分）。
      */
+    @Operation(summary = "重建单篇索引（管理员）", description = "按当前切分参数重新切分与嵌入，返回片段数；文档须为启用状态且已保存原文")
     @PostMapping("/documents/{id}/reindex")
     public Result<Map<String, Object>> reindexDocument(@PathVariable Long id) {
         requireAdmin();
@@ -149,6 +159,7 @@ public class RagController {
     /**
      * 全量重建索引（切换切分参数或 embedding 模型后使用）。
      */
+    @Operation(summary = "全量重建索引（管理员）", description = "切换切分参数或 embedding 模型后使用，返回总片段数")
     @PostMapping("/rebuild")
     public Result<Map<String, Object>> rebuildAll() {
         requireAdmin();
@@ -161,6 +172,7 @@ public class RagController {
     /**
      * 某文档的片段明细。
      */
+    @Operation(summary = "文档片段明细（管理员）")
     @GetMapping("/documents/{id}/segments")
     public Result<List<RagSegment>> listSegments(@PathVariable Long id) {
         requireAdmin();
@@ -180,6 +192,9 @@ public class RagController {
      *
      * @param scope 传 public 可模拟读者视角（验证 admin 文档不会被读者检索到）；不传表示不过滤
      */
+    @Operation(summary = "检索测试（管理员）",
+            description = "输入 query 返回 Top N 片段与相似度分数（实现暴露分数时），验证切分与阈值调参效果。"
+                    + "scope 传 public 可模拟读者视角，验证 admin 文档不会被读者检索到。")
     @PostMapping("/search-test")
     public Result<List<Map<String, Object>>> searchTest(@RequestParam String query,
                                                         @RequestParam(required = false) Integer maxResults,
@@ -211,6 +226,7 @@ public class RagController {
     /**
      * 读取 RAG 参数（含当前索引状态）。
      */
+    @Operation(summary = "读取 RAG 配置（管理员）", description = "返回检索参数、切分参数与当前索引就绪状态/已索引片段数")
     @GetMapping("/config")
     public Result<Map<String, Object>> getConfig() {
         requireAdmin();
@@ -228,6 +244,9 @@ public class RagController {
      * {@code getRagConfig()} 返回的是共享缓存对象，必须先按 req 值完成全部校验、
      * 任何一项不合法直接抛出，才能把值 set 上去——先改后验会把非法值污染进缓存。
      */
+    @Operation(summary = "更新 RAG 配置（管理员）",
+            description = "保存后立即生效；改切分参数（chunkSize/chunkOverlap）需手动全量重建索引。"
+                    + "约束：maxResults 1~20，minScore 0~1，chunkSize 100~2000，overlap < chunkSize。")
     @PostMapping("/config")
     public Result<LibraryConfigService.RagConfig> saveConfig(@RequestBody RagConfigRequest req) {
         requireAdmin();

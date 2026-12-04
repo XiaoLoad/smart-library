@@ -12,6 +12,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -25,6 +27,7 @@ import java.util.Map;
  * 音频为用户语音（PII），仅在内存中转发：不落盘、不记录内容日志。
  * 所有接口均需登录（JwtInterceptor 全局拦截），无需管理员身份。
  */
+@Tag(name = "AI 语音输入", description = "录音转文字；音频仅在内存中转发，不落盘")
 @RestController
 @RequestMapping("/ai/asr")
 public class AsrController {
@@ -43,6 +46,9 @@ public class AsrController {
      * @param file     音频文件（WAV；≤8MB、≤120s，由 AsrService 按最严服务商标准校验）
      * @param language 语种提示（可空；DeepSeek 自动识别，OpenAI 兼容端点选填 ISO-639-1）
      */
+    @Operation(summary = "语音转文字",
+            description = "multipart 上传 WAV 音频（16kHz 单声道；≤8MB、≤120s），服务端中转云端转写后返回文本。"
+                    + "language 为语种提示（可空，DeepSeek 自动识别）。")
     @PostMapping("/transcribe")
     public Result<Map<String, Object>> transcribe(
             @RequestParam("file") MultipartFile file,
@@ -65,6 +71,7 @@ public class AsrController {
      * 语音功能状态：是否存在启用中的 ASR 渠道。
      * 前端据此控制麦克风按钮显示（未配置时隐藏而非置灰，避免读者误以为故障）。
      */
+    @Operation(summary = "语音功能状态", description = "是否存在启用中的 ASR 渠道；前端据此控制麦克风按钮显示")
     @GetMapping("/status")
     public Result<Map<String, Object>> status() {
         Map<String, Object> data = new HashMap<>();

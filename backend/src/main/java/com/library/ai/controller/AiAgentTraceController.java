@@ -6,6 +6,8 @@ import com.library.common.exception.BusinessException;
 import com.library.ai.chat.entity.AiAgentTrace;
 import com.library.security.CurrentUser;
 import com.library.ai.chat.AiAgentTraceService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -23,6 +25,7 @@ import java.util.Map;
  * 展示 Agent 每次对话的工具序列、决策轮次、授权门禁触发情况与 token 消耗，
  * 既是运维排障入口，也是技术文档里的可量化运行数据来源。
  */
+@Tag(name = "Agent 运行日志", description = "AI Agent 每次对话的工具序列、决策轮次、门禁触发与 token 消耗（仅管理员，敏感运营数据）")
 @RestController
 @RequestMapping("/ai/trace")
 public class AiAgentTraceController {
@@ -41,6 +44,7 @@ public class AiAgentTraceController {
     /**
      * 轨迹列表（分页 + 状态/关键词筛选）
      */
+    @Operation(summary = "轨迹列表（管理员）", description = "分页 + 状态/关键词筛选")
     @GetMapping("/list")
     public Result<Map<String, Object>> list(@RequestParam(defaultValue = "1") int page,
                                             @RequestParam(defaultValue = "20") int size,
@@ -60,6 +64,7 @@ public class AiAgentTraceController {
     /**
      * 轨迹详情（含完整工具序列与决策旁白）
      */
+    @Operation(summary = "轨迹详情（管理员）", description = "含完整工具序列与决策旁白")
     @GetMapping("/{id}")
     public Result<AiAgentTrace> detail(@PathVariable Long id) {
         requireAdmin();
@@ -69,6 +74,7 @@ public class AiAgentTraceController {
     /**
      * 汇总统计：总轮次、总工具调用、门禁触发数、降级数、token 合计、平均耗时
      */
+    @Operation(summary = "轨迹汇总统计（管理员）", description = "总轮次、总工具调用、门禁触发数、降级数、token 合计、平均耗时")
     @GetMapping("/summary")
     public Result<Map<String, Object>> summary() {
         requireAdmin();

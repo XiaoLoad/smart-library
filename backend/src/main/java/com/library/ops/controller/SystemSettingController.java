@@ -47,6 +47,8 @@ import com.library.ai.dto.AsrChannelRequest;
 import com.library.ai.dto.AsrChannelTestRequest;
 import com.library.ai.dto.AsrChannelToggleRequest;
 import com.library.common.IdRequest;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 
 /**
  * 系统设置控制器。
@@ -59,6 +61,7 @@ import com.library.common.IdRequest;
  *   <li>AI 人设：可调整 Prompt 段在线编辑（仅管理员）</li>
  * </ul>
  */
+@Tag(name = "系统设置", description = "账户安全、AI 渠道管理、借阅规则、通知规则与邮件配置；除改密码与规则读取外均需管理员")
 @RestController
 @RequestMapping("/system")
 public class SystemSettingController {
@@ -112,6 +115,7 @@ public class SystemSettingController {
     /**
      * 修改密码
      */
+    @Operation(summary = "修改密码", description = "校验原密码；新密码长度 ≥ 6 位")
     @PostMapping("/change-password")
     public Result<Void> changePassword(@Valid @RequestBody ChangePasswordRequest req) {
         CurrentUser cu = CurrentUser.get();
@@ -135,6 +139,7 @@ public class SystemSettingController {
      * 渠道列表（apiKey 脱敏，仅返回是否已配置）。
      * activeId 为当前生效渠道（排序最前的启用渠道）。
      */
+    @Operation(summary = "AI 渠道列表（管理员）", description = "apiKey 脱敏（仅返回是否已配置）；activeId 为当前生效渠道（排序最前的启用渠道）")
     @GetMapping("/ai-channels")
     public Result<Map<String, Object>> listChannels() {
         requireAdmin();
@@ -165,6 +170,7 @@ public class SystemSettingController {
     /**
      * 新增渠道
      */
+    @Operation(summary = "新增 AI 渠道（管理员）")
     @PostMapping("/ai-channels")
     public Result<Void> addChannel(@Valid @RequestBody AiChannelRequest req) {
         requireAdmin();
@@ -175,6 +181,7 @@ public class SystemSettingController {
     /**
      * 编辑渠道（apiKey 留空表示不变）
      */
+    @Operation(summary = "编辑 AI 渠道（管理员）", description = "apiKey 留空表示保持原值不变")
     @PutMapping("/ai-channels")
     public Result<Void> updateChannel(@Valid @RequestBody AiChannelRequest req) {
         requireAdmin();
@@ -188,6 +195,7 @@ public class SystemSettingController {
     /**
      * 启用/停用渠道
      */
+    @Operation(summary = "启停 AI 渠道（管理员）")
     @PostMapping("/ai-channels/toggle")
     public Result<Void> toggleChannel(@Valid @RequestBody AiChannelToggleRequest req) {
         requireAdmin();
@@ -198,6 +206,7 @@ public class SystemSettingController {
     /**
      * 渠道排序（direction：-1 上移，1 下移）
      */
+    @Operation(summary = "AI 渠道排序（管理员）", description = "direction：-1 上移 / 1 下移；排序最前的启用渠道为当前生效渠道")
     @PostMapping("/ai-channels/move")
     public Result<Void> moveChannel(@Valid @RequestBody AiChannelMoveRequest req) {
         requireAdmin();
@@ -212,6 +221,7 @@ public class SystemSettingController {
     /**
      * 删除渠道
      */
+    @Operation(summary = "删除 AI 渠道（管理员）")
     @PostMapping("/ai-channels/delete")
     public Result<Void> deleteChannel(@Valid @RequestBody IdRequest req) {
         requireAdmin();
@@ -223,6 +233,8 @@ public class SystemSettingController {
      * 测试渠道连通性：实时拉取服务商模型列表。
      * 传 id 测试已保存渠道（Key 用库中存储值）；否则用表单中的 provider/apiKey/endpoint。
      */
+    @Operation(summary = "测试 AI 渠道连通性（管理员）",
+            description = "传 id 测试已保存渠道（Key 用库中存储值）；否则用表单中的 provider/apiKey/endpoint。返回服务商可用模型列表。")
     @PostMapping("/ai-channels/test")
     public Result<Map<String, Object>> testChannel(@RequestBody(required = false) AiChannelTestRequest req) {
         requireAdmin();
@@ -254,6 +266,7 @@ public class SystemSettingController {
      * ASR 渠道列表（apiKey 脱敏，仅返回是否已配置）。
      * activeId 为当前生效渠道（排序最前的启用渠道），语音输入走该渠道。
      */
+    @Operation(summary = "ASR 渠道列表（管理员）", description = "apiKey 脱敏；语音输入走排序最前的启用渠道")
     @GetMapping("/asr-channels")
     public Result<Map<String, Object>> listAsrChannels() {
         requireAdmin();
@@ -282,6 +295,7 @@ public class SystemSettingController {
     /**
      * 新增 ASR 渠道
      */
+    @Operation(summary = "新增 ASR 渠道（管理员）")
     @PostMapping("/asr-channels")
     public Result<Void> addAsrChannel(@Valid @RequestBody AsrChannelRequest req) {
         requireAdmin();
@@ -292,6 +306,7 @@ public class SystemSettingController {
     /**
      * 编辑 ASR 渠道（apiKey 留空表示不变）
      */
+    @Operation(summary = "编辑 ASR 渠道（管理员）", description = "apiKey 留空表示不变")
     @PutMapping("/asr-channels")
     public Result<Void> updateAsrChannel(@Valid @RequestBody AsrChannelRequest req) {
         requireAdmin();
@@ -305,6 +320,7 @@ public class SystemSettingController {
     /**
      * 启用/停用 ASR 渠道
      */
+    @Operation(summary = "启停 ASR 渠道（管理员）")
     @PostMapping("/asr-channels/toggle")
     public Result<Void> toggleAsrChannel(@Valid @RequestBody AsrChannelToggleRequest req) {
         requireAdmin();
@@ -315,6 +331,7 @@ public class SystemSettingController {
     /**
      * ASR 渠道排序（direction：-1 上移，1 下移）
      */
+    @Operation(summary = "ASR 渠道排序（管理员）", description = "direction：-1 上移 / 1 下移")
     @PostMapping("/asr-channels/move")
     public Result<Void> moveAsrChannel(@Valid @RequestBody AsrChannelMoveRequest req) {
         requireAdmin();
@@ -329,6 +346,7 @@ public class SystemSettingController {
     /**
      * 删除 ASR 渠道
      */
+    @Operation(summary = "删除 ASR 渠道（管理员）")
     @PostMapping("/asr-channels/delete")
     public Result<Void> deleteAsrChannel(@Valid @RequestBody IdRequest req) {
         requireAdmin();
@@ -340,6 +358,8 @@ public class SystemSettingController {
      * 测试 ASR 渠道连通性：向上游发送 1 秒静音 WAV 实测完整转写链路。
      * 传 id 测试已保存渠道（Key 用库中存储值）；否则用表单中的 endpoint/apiKey/model。
      */
+    @Operation(summary = "测试 ASR 渠道连通性（管理员）",
+            description = "向上游发送 1 秒静音 WAV 实测完整转写链路；传 id 测已保存渠道，否则用表单参数。")
     @PostMapping("/asr-channels/test")
     public Result<Map<String, Object>> testAsrChannel(@RequestBody(required = false) AsrChannelTestRequest req) {
         requireAdmin();
@@ -364,6 +384,7 @@ public class SystemSettingController {
     /**
      * 各身份借阅额度规则（教师/学生）。仅管理员可查看详情。
      */
+    @Operation(summary = "借阅额度规则（管理员）", description = "教师/学生各身份的额度上限、借期、续借次数与天数、取书期限")
     @GetMapping("/borrow-limits")
     public Result<List<BorrowLimit>> borrowLimits() {
         requireAdmin();
@@ -373,6 +394,7 @@ public class SystemSettingController {
     /**
      * 保存某身份的借阅额度规则（按 user_type upsert）。
      */
+    @Operation(summary = "保存借阅额度规则（管理员）", description = "按 user_type upsert")
     @PostMapping("/borrow-limits")
     public Result<Void> saveBorrowLimit(@Valid @RequestBody BorrowLimitRequest req) {
         requireAdmin();
@@ -390,6 +412,7 @@ public class SystemSettingController {
     /**
      * 馆内规则（逾期罚款费率等）。所有登录用户可读——罚款页需向读者公示费率。
      */
+    @Operation(summary = "馆内规则", description = "逾期罚款费率等；所有登录用户可读（罚款页需向读者公示费率）")
     @GetMapping("/library-rules")
     public Result<Map<String, Object>> libraryRules() {
         BigDecimal rate = configService.getFineRatePerDay();
@@ -401,6 +424,7 @@ public class SystemSettingController {
     /**
      * 保存馆内规则（仅管理员）。
      */
+    @Operation(summary = "保存馆内规则（管理员）")
     @PostMapping("/library-rules")
     public Result<Void> saveLibraryRules(@Valid @RequestBody LibraryRulesRequest req) {
         requireAdmin();
@@ -413,6 +437,7 @@ public class SystemSettingController {
     /**
      * 读取可调整 Prompt 段（人设/语气/称呼）。
      */
+    @Operation(summary = "读取 AI 人设（管理员）", description = "可调整的 Prompt 段（人设/语气/称呼）")
     @GetMapping("/ai-prompt")
     public Result<Map<String, Object>> getAiPrompt() {
         requireAdmin();
@@ -426,6 +451,8 @@ public class SystemSettingController {
      * 保存可调整 Prompt 段到外部文件，即时生效。
      * 核心业务规则（工具调用、数据完整性等）硬编码在服务端，不受此内容影响。
      */
+    @Operation(summary = "保存 AI 人设（管理员）",
+            description = "写入外部文件并即时生效；核心业务规则（工具调用、数据完整性等）硬编码在服务端，不受此内容影响。")
     @PutMapping("/ai-prompt")
     public Result<Void> saveAiPrompt(@Valid @RequestBody AiPromptRequest req) {
         requireAdmin();
@@ -438,6 +465,7 @@ public class SystemSettingController {
     /**
      * 通知规则列表（即将逾期与各类逾期事件，管理员可整表读写）。
      */
+    @Operation(summary = "通知规则列表（管理员）", description = "即将逾期与各类逾期事件的站内信/邮件开关及提前天数")
     @GetMapping("/notification-rules")
     public Result<List<NotificationRule>> notificationRules() {
         requireAdmin();
@@ -447,6 +475,7 @@ public class SystemSettingController {
     /**
      * 保存通知规则（按 event_type upsert；前端整表编辑后一次性提交）。
      */
+    @Operation(summary = "保存通知规则（管理员）", description = "前端整表编辑后一次性提交，按 event_type upsert")
     @PostMapping("/notification-rules")
     public Result<Void> saveNotificationRules(@RequestBody List<NotificationRule> rules) {
         requireAdmin();
@@ -465,6 +494,7 @@ public class SystemSettingController {
     /**
      * 邮件渠道配置（SMTP）。
      */
+    @Operation(summary = "邮件渠道配置（管理员）", description = "SMTP 服务器配置（单例）")
     @GetMapping("/mail-config")
     public Result<MailConfig> mailConfig() {
         requireAdmin();
@@ -474,6 +504,7 @@ public class SystemSettingController {
     /**
      * 保存邮件渠道配置。
      */
+    @Operation(summary = "保存邮件渠道配置（管理员）")
     @PostMapping("/mail-config")
     public Result<Void> saveMailConfig(@RequestBody MailConfig cfg) {
         requireAdmin();
@@ -485,6 +516,7 @@ public class SystemSettingController {
     /**
      * 通知发送日志（管理员分页查询，支持状态/渠道/事件/日期筛选）。
      */
+    @Operation(summary = "通知发送日志（管理员）", description = "分页查询，支持状态/渠道/事件类型/日期区间筛选")
     @GetMapping("/notifications")
     public Result<Map<String, Object>> notificationLogs(
             @RequestParam(required = false) String status,
@@ -509,6 +541,7 @@ public class SystemSettingController {
     /**
      * 重发某条通知（邮件失败或站内未送达时人工补救）。
      */
+    @Operation(summary = "重发通知（管理员）", description = "邮件失败或站内未送达时的人工补救入口")
     @PostMapping("/notifications/resend")
     public Result<Map<String, Object>> resendNotification(@RequestBody IdRequest req) {
         requireAdmin();
@@ -524,6 +557,7 @@ public class SystemSettingController {
     /**
      * 手动触发一次催还扫描（立即按当前规则对到期/逾期借阅发通知）。
      */
+    @Operation(summary = "手动触发催还扫描（管理员）", description = "立即按当前规则对到期/逾期借阅发通知，返回本次分发条数")
     @PostMapping("/notifications/trigger")
     public Result<Map<String, Object>> triggerNotification() {
         requireAdmin();

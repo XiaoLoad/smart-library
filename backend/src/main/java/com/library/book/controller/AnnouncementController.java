@@ -14,6 +14,8 @@ import com.library.book.mapper.AnnouncementMapper;
 import com.library.user.mapper.UserMapper;
 import com.library.security.CurrentUser;
 import com.library.user.entity.User;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
@@ -23,6 +25,7 @@ import java.util.List;
 /**
  * 公告控制器
  */
+@Tag(name = "馆内公告", description = "公告的查询与发布管理；发布/删除/置顶仅管理员")
 @RestController
 @RequestMapping("/announcement")
 public class AnnouncementController {
@@ -33,6 +36,7 @@ public class AnnouncementController {
     @Autowired
     private UserMapper userMapper;
 
+    @Operation(summary = "公告列表（分页）")
     @GetMapping("/list")
     public Result<PageResult<Announcement>> list(
             @RequestParam(defaultValue = "1") int page,
@@ -43,6 +47,7 @@ public class AnnouncementController {
         return Result.success(new PageResult<>(info.getList(), info.getTotal()));
     }
 
+    @Operation(summary = "公告详情")
     @GetMapping("/detail")
     public Result<Announcement> detail(@RequestParam Long id) {
         Announcement a = announcementMapper.selectById(id);
@@ -52,6 +57,7 @@ public class AnnouncementController {
         return Result.success(a);
     }
 
+    @Operation(summary = "发布公告（管理员）", description = "发布后立即对所有用户可见；置顶由 top 字段控制")
     @PostMapping("/add")
     public Result<Announcement> add(@Valid @RequestBody AnnouncementAddRequest req) {
         CurrentUser cu = CurrentUser.get();
@@ -70,6 +76,7 @@ public class AnnouncementController {
         return Result.success("发布成功", a);
     }
 
+    @Operation(summary = "删除公告（管理员）")
     @PostMapping("/delete")
     public Result<Void> delete(@RequestBody IdRequest req) {
         CurrentUser cu = CurrentUser.get();
@@ -80,6 +87,7 @@ public class AnnouncementController {
         return Result.success("删除成功", null);
     }
 
+    @Operation(summary = "切换公告置顶（管理员）")
     @PostMapping("/toggle-top")
     public Result<Announcement> toggleTop(@RequestBody IdRequest req) {
         CurrentUser cu = CurrentUser.get();

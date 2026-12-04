@@ -21,10 +21,13 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.util.List;
 import java.util.Map;
 import com.library.ai.confirm.AiConfirmService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 
 /**
  * AI 对话控制器
  */
+@Tag(name = "AI 助手", description = "AI 对话：会话/消息管理、SSE 流式对话、写操作授权确认、分支管理")
 @RestController
 @RequestMapping("/ai")
 public class AiController {
@@ -41,6 +44,7 @@ public class AiController {
     /**
      * 会话列表
      */
+    @Operation(summary = "会话列表", description = "当前用户的全部会话（含权限档位，不含已删除）")
     @GetMapping("/conversation/list")
     public Result<Map<String, Object>> conversationList() {
         CurrentUser cu = CurrentUser.get();
@@ -55,6 +59,9 @@ public class AiController {
      * @param beforeId      游标：传最老已加载消息的 id 返回更早一页；为空则取最新一页
      * @param pageSize      每页条数，默认 20
      */
+    @Operation(summary = "消息列表",
+            description = "游标分页：beforeId 传最老已加载消息的 id 返回更早一页，为空取最新一页；"
+                    + "隐藏机制消息（系统回执/续跑）不返回；hasMore 表示可能还有更早消息。仅本人会话可查。")
     @GetMapping("/message/list")
     public Result<Map<String, Object>> messageList(
             @RequestParam Long conversationId,
@@ -81,6 +88,7 @@ public class AiController {
     /**
      * 创建新会话
      */
+    @Operation(summary = "创建新会话", description = "标题初始为「新对话」，首条消息后自动生成标题")
     @PostMapping("/conversation/create")
     public Result<AiConversation> createConversation() {
         return Result.success(aiService.createConversation());
@@ -89,6 +97,7 @@ public class AiController {
     /**
      * 删除会话（含消息）
      */
+    @Operation(summary = "删除会话", description = "软删除，含全部消息；仅本人会话可删")
     @DeleteMapping("/conversation/{id}")
     public Result<Void> deleteConversation(@PathVariable Long id) {
         aiService.deleteConversation(id);
@@ -107,6 +116,10 @@ public class AiController {
      * <p>
      * 以上事件与前端 SSE 解析逻辑一一对应，新增事件类型需同步前端处理。
      */
+    @Operation(summary = "流式对话（SSE）",
+            description = "POST 返回 SSE 事件流。事件类型：reset/tool/confirm/batch_confirm/rag/thinking/"
+                    + "delta/final/thought/degrade/done/error/followups，与前端解析一一对应；"
+                    + "写操作不会直接执行，而是推送授权卡等待用户确认。")
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chat(@Valid @RequestBody AiChatRequest req) {
         return aiService.chat(req.getConversationId(), req.getContent(),
@@ -117,6 +130,7 @@ public class AiController {
      * A2：查询一轮对话的兄弟分支列表（编辑重发/重新生成的历史版本）。
      * 消息无分组时现场补建（懒初始化），前端据此渲染分支导航 « 2/3 »。
      */
+    @Operation(summary = "分支列表", description = "查询一轮对话的兄弟分支（编辑重发/重新生成历史），消息无分组时懒初始化")
     @GetMapping("/message/{id}/branches")
     public Result<Map<String, Object>> branchSiblings(@PathVariable Long id,
                                                       @RequestParam Long conversationId) {
@@ -128,6 +142,7 @@ public class AiController {
      * A2：切换一轮对话的激活分支。目标分支的 user 消息与其 assistant 回复置为激活，
      * 同组其余分支置为非激活；模型上下文与历史接口都按激活态过滤，切换即全局生效。
      */
+    @Operation(summary = "切换激活分支", description = "同组其余分支置为非激活，模型上下文与历史查询均按激活态过滤")
     @PostMapping("/message/{id}/switch-branch")
     public Result<Void> switchBranch(@PathVariable Long id,
                                      @RequestParam Long conversationId,
@@ -146,6 +161,8 @@ public class AiController {
      * @param req 令牌与目标工具名
      * @return 工具执行结果
      */
+    @Operation(summary = "确认执行写操作",
+            description = "授权卡「确认办理」的回调。只传令牌不传参数（服务端按令牌保存的原始参数执行，客户端无法篡改）；令牌一次性、60 秒过期。")
     @PostMapping("/confirm")
     public Result<Map<String, Object>> confirm(@Valid @RequestBody AiConfirmRequest req) {
         CurrentUser cu = CurrentUser.get();
@@ -160,6 +177,7 @@ public class AiController {
      * 与单笔 confirm 同一安全模型：只回传批次令牌，服务端按保存的批次顺序逐项执行，
      * 逐项回报结果（部分失败不影响已成功项）。
      */
+    @Operation(summary = "批量授权确认", description = "batch 档位授权卡的回调；按保存的批次顺序逐项执行，部分失败不影响已成功项")
     @PostMapping("/confirm/batch")
     public Result<Map<String, Object>> confirmBatch(@Valid @RequestBody AiBatchConfirmRequest req) {
         CurrentUser cu = CurrentUser.get();
@@ -171,6 +189,8 @@ public class AiController {
      * 服务端把决策态存入消息快照通道，历史消息据此重建只读授权卡。
      * 展示层记录：不执行任何写操作，写操作只能由 /ai/confirm 按令牌执行。
      */
+    @Operation(summary = "授权卡决策回执",
+            description = "用户对授权卡做出决策（确认/取消/过期/失败）后回传，仅做展示层记录，不执行任何写操作。")
     @PostMapping("/card-decision")
     public Result<Void> recordCardDecision(@Valid @RequestBody AiCardDecisionRequest req) {
         CurrentUser cu = CurrentUser.get();
@@ -187,6 +207,7 @@ public class AiController {
     @Autowired
     private com.library.ai.confirm.AiConfirmService aiConfirmService;
 
+    @Operation(summary = "会话待确认的授权请求", description = "前端刷新/切页回来时据此恢复「等待确认」的授权卡；仅本人会话可查")
     @GetMapping("/conversation/{id}/pending")
     public Result<List<Map<String, Object>>> pendingInteractions(@PathVariable Long id) {
         AiConversation conv = conversationMapper.selectById(id);
@@ -218,6 +239,8 @@ public class AiController {
      * 仅会话本人可设置；auto（自动执行）档仅管理员可切换到——读者端动的是
      * 用户本人资产，保持逐笔确认不做放开。降档（任何档位切回 confirm）不受限。
      */
+    @Operation(summary = "设置权限档位",
+            description = "confirm 逐笔确认 / batch 批量授权 / auto 自动执行；auto 仅管理员可切换到，降档不受限。仅会话本人可设置。")
     @PostMapping("/conversation/{id}/permission-mode")
     public Result<Void> setPermissionMode(@PathVariable Long id, @RequestParam String mode) {
         CurrentUser cu = CurrentUser.get();

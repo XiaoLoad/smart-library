@@ -14,6 +14,8 @@ import com.library.user.entity.User;
 import com.library.user.mapper.UserMapper;
 import com.library.security.CurrentUser;
 import com.library.user.service.UserService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
@@ -25,6 +27,7 @@ import java.util.Map;
 /**
  * 用户控制器
  */
+@Tag(name = "用户管理", description = "个人信息、读者名录（管理员）、读者新增/编辑与禁用")
 @RestController
 @RequestMapping("/user")
 public class UserController {
@@ -35,6 +38,7 @@ public class UserController {
     @Autowired
     private UserService userService;
 
+    @Operation(summary = "当前用户信息", description = "从 token 解析身份并回查用户表，返回用户基本信息")
     @GetMapping("/info")
     public Result<Map<String, Object>> info() {
         CurrentUser cu = CurrentUser.get();
@@ -55,6 +59,7 @@ public class UserController {
         return Result.success(data);
     }
 
+    @Operation(summary = "读者名录（管理员）", description = "分页返回全部用户（密码脱敏），可按姓名/账号等关键词搜索")
     @GetMapping("/list")
     public Result<PageResult<User>> list(
             @RequestParam(defaultValue = "1") int page,
@@ -71,6 +76,7 @@ public class UserController {
         return Result.success(new PageResult<>(info.getList(), info.getTotal()));
     }
 
+    @Operation(summary = "读者详情（管理员）", description = "密码脱敏返回")
     @GetMapping("/detail")
     public Result<User> detail(@RequestParam Long id) {
         if (!isAdmin(CurrentUser.get())) {
@@ -91,6 +97,7 @@ public class UserController {
      * 查看本人完整档案。与管理员的 /user/detail 不同，此处恒取 token 里的本人 id，
      * 不接受任何入参，读者拿不到别人的记录。
      */
+    @Operation(summary = "本人完整档案", description = "恒取 token 中的本人 id，不接受入参，密码脱敏返回")
     @GetMapping("/profile")
     public Result<User> profile() {
         User user = userMapper.selectById(CurrentUser.get().getUserId());
@@ -104,6 +111,7 @@ public class UserController {
     /**
      * 修改本人联系方式（写操作）。档案信息不在可改范围，由管理员在读者管理中维护。
      */
+    @Operation(summary = "修改本人联系方式", description = "仅可改邮箱与手机；档案信息（姓名/学号/院系等）由管理员维护")
     @PostMapping("/profile/update")
     public Result<User> updateProfile(@Valid @RequestBody UserProfileUpdateRequest req) {
         User user = userService.updateProfile(CurrentUser.get().getUserId(), req);
@@ -111,6 +119,7 @@ public class UserController {
         return Result.success("保存成功", user);
     }
 
+    @Operation(summary = "新增读者（管理员）", description = "用户名查重；status 不传默认 1 正常。禁用已有账号可将 status 置 0，禁用后该账号无法登录且旧 token 立即失效")
     @PostMapping("/add")
     public Result<User> add(@Valid @RequestBody UserAddRequest req) {
         if (!isAdmin(CurrentUser.get())) {
@@ -121,6 +130,9 @@ public class UserController {
         return Result.success("新增成功", user);
     }
 
+    @Operation(summary = "编辑读者（管理员）",
+            description = "管理员身份不可被降级为教师/学生（防止系统失去唯一管理员）；"
+                    + "工号/学号唯一，空白字符串会规范化为 NULL 以避免唯一键冲突。")
     @PostMapping("/update")
     public Result<User> update(@Valid @RequestBody UserUpdateRequest req) {
         if (!isAdmin(CurrentUser.get())) {

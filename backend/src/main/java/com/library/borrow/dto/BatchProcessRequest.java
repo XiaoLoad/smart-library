@@ -1,5 +1,6 @@
 package com.library.borrow.dto;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.AssertTrue;
 import lombok.Data;
 
@@ -11,10 +12,10 @@ import java.util.List;
 @Data
 public class BatchProcessRequest {
 
-    /** 借阅记录 ID 列表（列表页勾选办理） */
+    @Schema(description = "借阅记录 ID 列表（列表页勾选办理）")
     private List<Long> ids;
 
-    /** 借阅码列表（扫码办理） */
+    @Schema(description = "借阅码列表（扫码办理）")
     private List<String> borrowNos;
 
     @AssertTrue(message = "请提供要办理的借阅记录")

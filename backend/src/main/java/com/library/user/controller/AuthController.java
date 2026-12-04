@@ -10,6 +10,9 @@ import com.library.user.entity.User;
 import com.library.user.mapper.UserMapper;
 import com.library.security.JwtUtil;
 import com.library.security.LoginAttemptGuard;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirements;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -20,6 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 认证控制器
  */
+@Tag(name = "认证", description = "登录与 token 签发；本分组接口免登录")
 @RestController
 public class AuthController {
 
@@ -41,6 +45,11 @@ public class AuthController {
      */
     private static final String BAD_CREDENTIALS = "用户名或密码错误";
 
+    @Operation(summary = "账号密码登录",
+            description = "成功返回 JWT token（24 小时有效）与用户信息。"
+                    + "账号被禁用与用户名/密码错误统一返回「用户名或密码错误」，不做区分；"
+                    + "连续失败会触发按账号+IP 的锁定保护（LoginAttemptGuard）。")
+    @SecurityRequirements     // 覆盖全局 Bearer 要求：登录本身免认证
     @PostMapping("/auth/login")
     public Result<LoginResponse> login(@Valid @RequestBody LoginRequest req) {
         String ip = LoginAttemptGuard.clientIp();

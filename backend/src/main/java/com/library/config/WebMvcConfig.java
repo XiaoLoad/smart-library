@@ -34,7 +34,10 @@ public class WebMvcConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(jwtInterceptor)
                 .addPathPatterns("/**")
-                .excludePathPatterns("/auth/login", "/auth/wechat-login", "/error", "/uploads/**");
+                .excludePathPatterns("/auth/login", "/auth/wechat-login", "/error", "/uploads/**",
+                        // OpenAPI 文档（springdoc/knife4j）：生产环境由配置整体关闭（springdoc.*.enabled=false），
+                        // 关闭后这些路径不再注册，白名单形同虚设，无泄露风险
+                        "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html", "/doc.html", "/webjars/**");
         // 限流拦截器须在 JWT 之后注册：依赖 CurrentUser 识别用户身份做限流 key
         registry.addInterceptor(rateLimitInterceptor)
                 .addPathPatterns("/**");

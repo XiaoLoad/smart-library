@@ -19,10 +19,13 @@ import org.springframework.web.bind.annotation.*;
 import java.time.LocalDate;
 import java.util.List;
 import com.library.book.entity.Category;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 
 /**
  * 图书控制器
  */
+@Tag(name = "图书管理", description = "图书检索、详情、新增/编辑、上下架与分类树")
 @RestController
 public class BookController {
 
@@ -35,6 +38,9 @@ public class BookController {
     @Autowired
     private BookMapper bookMapper;
 
+    @Operation(summary = "图书列表",
+            description = "读者恒只返回在架图书；管理员可按 status 过滤（1 在架 / 0 下架，不传=全部，含已下架）。"
+                    + "categoryId 会递归包含其全部子分类。")
     @GetMapping("/book/list")
     public Result<PageResult<Book>> list(
             @RequestParam(defaultValue = "1") int page,
@@ -54,6 +60,7 @@ public class BookController {
     /**
      * 图书详情（所有登录用户可见）
      */
+    @Operation(summary = "图书详情")
     @GetMapping("/book/{id}")
     public Result<Book> detail(@PathVariable Long id) {
         Book book = bookService.getById(id);
@@ -63,11 +70,13 @@ public class BookController {
         return Result.success(book);
     }
 
+    @Operation(summary = "分类树", description = "返回完整分类树，每个分类含「自身+全部子孙」的图书数量")
     @GetMapping("/book/category/tree")
     public Result<List<com.library.book.entity.Category>> categoryTree() {
         return Result.success(categoryService.categoryTree());
     }
 
+    @Operation(summary = "新增图书（管理员）", description = "ISBN 查重；分类及其祖先链须全部启用；初始状态在架、可借数=馆藏数")
     @PostMapping("/book/add")
     public Result<Book> add(@Valid @RequestBody BookAddRequest req) {
         CurrentUser cu = CurrentUser.get();
@@ -88,6 +97,7 @@ public class BookController {
         return Result.success("新增成功", bookService.add(book));
     }
 
+    @Operation(summary = "编辑图书（管理员）", description = "ISBN 查重；馆藏数量增减会同步调整可借数（夹取到 [0, totalCount]）")
     @PostMapping("/book/update")
     public Result<Book> update(@Valid @RequestBody BookUpdateRequest req) {
         CurrentUser cu = CurrentUser.get();
@@ -116,6 +126,8 @@ public class BookController {
      * 下架后图书从读者列表与 AI 检索中消失，且可随时重新上架。
      * 仍有图书在读者手上时下架会被拒绝（需先全部收回）。
      */
+    @Operation(summary = "图书上下架（管理员）",
+            description = "下架不删数据，可随时重新上架；仍有图书在读者手上（未归还）时下架被拒绝，需先全部收回。")
     @PostMapping("/book/status")
     public Result<Book> changeStatus(@Valid @RequestBody BookStatusRequest req) {
         CurrentUser cu = CurrentUser.get();

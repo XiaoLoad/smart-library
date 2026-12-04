@@ -7,6 +7,8 @@ import com.library.borrow.entity.Fine;
 import com.library.borrow.mapper.FineMapper;
 import com.library.common.UserType;
 import com.library.security.CurrentUser;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
@@ -17,6 +19,7 @@ import java.util.Map;
 /**
  * 罚款控制器
  */
+@Tag(name = "罚款缴纳", description = "逾期罚款的查询与缴纳；读者仅可见/缴纳本人罚款")
 @RestController
 @RequestMapping("/fine")
 public class FineController {
@@ -24,6 +27,7 @@ public class FineController {
     @Autowired
     private FineMapper fineMapper;
 
+    @Operation(summary = "罚款列表", description = "管理员返回全馆罚款记录，读者仅返回本人记录")
     @GetMapping("/list")
     public Result<Map<String, Object>> list() {
         CurrentUser cu = CurrentUser.get();
@@ -33,6 +37,7 @@ public class FineController {
         return Result.success(Map.of("list", list, "total", list.size()));
     }
 
+    @Operation(summary = "缴纳罚款", description = "仅未缴状态可缴；读者只能缴纳本人罚款")
     @PostMapping("/pay")
     public Result<Void> pay(@RequestBody IdRequest req) {
         Fine fine = fineMapper.selectById(req.getId());

@@ -5,6 +5,8 @@ import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.security.CurrentUser;
 import com.library.book.service.ImageBase64Service;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,6 +29,7 @@ import java.util.UUID;
 /**
  * 文件上传控制器
  */
+@Tag(name = "文件上传", description = "图片上传；供图书封面、公告配图等场景使用")
 @RestController
 public class FileController {
 
@@ -52,6 +55,9 @@ public class FileController {
     @Autowired
     private ImageBase64Service imageBase64Service;
 
+    @Operation(summary = "上传图片（管理员）",
+            description = "multipart/form-data，字段名 file。限制：≤5MB，仅 jpg/jpeg/png/webp/gif，"
+                    + "且校验文件头魔数防伪装内容；返回可直接访问的 /api/uploads/{filename} 路径。")
     @PostMapping("/upload/image")
     public Result<Map<String, String>> uploadImage(@RequestParam("file") MultipartFile file) {
         CurrentUser cu = CurrentUser.get();
