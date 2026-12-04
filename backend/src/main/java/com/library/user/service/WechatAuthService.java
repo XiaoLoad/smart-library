@@ -2,6 +2,7 @@ package com.library.user.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.library.common.EnabledStatus;
 import com.library.common.exception.BusinessException;
 import com.library.user.dto.LoginResponse;
 import com.library.user.dto.UserVo;
@@ -92,7 +93,7 @@ public class WechatAuthService {
             throw new BusinessException(403, "该微信尚未绑定账号，请先使用账号密码登录");
         }
         User user = userMapper.selectById(account.getUserId());
-        if (user == null || user.getStatus() != 1) {
+        if (user == null || user.getStatus() != EnabledStatus.ENABLED) {
             throw new BusinessException(401, "账号不存在或已被禁用");
         }
         return buildLoginResponse(user);

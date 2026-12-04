@@ -10,6 +10,9 @@ import java.util.Map;
 import java.util.function.Function;
 import com.library.ai.chat.AiService;
 import com.library.ai.confirm.AiSessionAllowService;
+import com.library.common.BorrowStatus;
+import com.library.common.FineStatus;
+import com.library.common.UserType;
 
 /**
  * AI 工具基类：持有会话用户身份与依赖上下文，提供统一的工具事件发射、
@@ -158,7 +161,7 @@ public abstract class BaseLibraryTools {
     }
 
     protected boolean isAdmin() {
-        return userType != null && userType == 3;
+        return userType != null && userType == UserType.ADMIN;
     }
 
     /**
@@ -474,31 +477,19 @@ public abstract class BaseLibraryTools {
         }
     }
 
+    /** 借阅状态中文文案（取值见 {@link BorrowStatus}） */
     protected String statusLabel(Integer s) {
-        if (s == null) return "未知";
-        return switch (s) {
-            case 0 -> "待取书";
-            case 1 -> "借阅中";
-            case 2 -> "已归还";
-            case 3 -> "已逾期";
-            case 4 -> "已取消";
-            case 5 -> "待确认归还";
-            default -> "状态" + s;
-        };
+        return BorrowStatus.label(s);
     }
 
+    /** 罚款缴纳状态中文文案（取值见 {@link FineStatus}） */
     protected String fineStatusLabel(Integer s) {
-        return s != null && s == 1 ? "已缴" : "未缴";
+        return s != null && s == FineStatus.PAID ? "已缴" : "未缴";
     }
 
+    /** 用户类型中文文案（取值见 {@link UserType}） */
     protected String userTypeLabel(Integer t) {
-        if (t == null) return "未知";
-        return switch (t) {
-            case 1 -> "教师";
-            case 2 -> "学生";
-            case 3 -> "管理员";
-            default -> "类型" + t;
-        };
+        return UserType.label(t);
     }
 
     protected String truncate(String s, int max) {

@@ -1,5 +1,7 @@
 package com.library.notify.service;
 
+import com.library.common.BorrowStatus;
+import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.borrow.entity.Borrow;
 import com.library.notify.entity.Notification;
@@ -200,7 +202,7 @@ public class NotificationService {
      */
     public UrgeResultVo urgeReturn(List<String> borrowNos) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             throw new BusinessException(403, "仅管理员可催还");
         }
         return urgeReturn(borrowNos, cu.getUserId());
@@ -232,7 +234,7 @@ public class NotificationService {
                 if (b == null) {
                     throw new BusinessException("借阅记录不存在");
                 }
-                if (b.getStatus() != 3) {
+                if (b.getStatus() != BorrowStatus.OVERDUE) {
                     r.put("success", false);
                     r.put("message", "仅逾期记录可催还");
                     skipped++;

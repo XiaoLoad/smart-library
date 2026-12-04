@@ -1,5 +1,7 @@
 package com.library.ai.tools;
 
+import com.library.common.EnabledStatus;
+import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.borrow.dto.PickupResultVo;
 import com.library.borrow.dto.UrgeResultVo;
@@ -99,7 +101,7 @@ public class AdminTools extends BaseLibraryTools {
             List<Map<String, Object>> items = new ArrayList<>();
             for (User u : list) {
                 // 仅返回读者（教师/学生），排除管理员
-                if (u.getUserType() == null || u.getUserType() == 3) {
+                if (u.getUserType() == null || u.getUserType() == UserType.ADMIN) {
                     continue;
                 }
                 if (items.size() >= 15) {
@@ -115,7 +117,7 @@ public class AdminTools extends BaseLibraryTools {
                 m.put("department", u.getDepartment());
                 m.put("className", u.getClassName());
                 m.put("major", u.getMajor());
-                m.put("status", u.getStatus() != null && u.getStatus() == 1 ? "正常" : "禁用");
+                m.put("status", u.getStatus() != null && u.getStatus() == EnabledStatus.ENABLED ? "正常" : "禁用");
                 items.add(m);
             }
             return result(items.size(), items);

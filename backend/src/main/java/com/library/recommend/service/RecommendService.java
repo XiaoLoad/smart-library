@@ -2,6 +2,7 @@ package com.library.recommend.service;
 
 import com.library.book.entity.Book;
 import com.library.borrow.entity.Borrow;
+import com.library.common.EnabledStatus;
 import com.library.user.entity.User;
 import com.library.book.mapper.BookMapper;
 import com.library.borrow.mapper.BorrowMapper;
@@ -229,7 +230,7 @@ public class RecommendService {
         if (keyword != null) {
             // 画像关键词（专业/院系）检索在架图书，命中即标"与你专业相关"
             candidates = bookMapper.selectList(keyword, null).stream()
-                    .filter(b -> b.getStatus() != null && b.getStatus() == 1)
+                    .filter(b -> b.getStatus() != null && b.getStatus() == EnabledStatus.ENABLED)
                     .filter(b -> !readBookIds.contains(b.getId()))
                     .limit(CANDIDATE_POOL)
                     .toList();
@@ -379,7 +380,7 @@ public class RecommendService {
     /** 构造推荐项基础字段（图书展示信息），图书不存在或已下架返回 null */
     private Map<String, Object> baseItem(Long bookId) {
         Book b = bookMapper.selectById(bookId);
-        if (b == null || b.getStatus() == null || b.getStatus() != 1) {
+        if (b == null || b.getStatus() == null || b.getStatus() != EnabledStatus.ENABLED) {
             return null;
         }
         Map<String, Object> m = new LinkedHashMap<>();

@@ -2,9 +2,11 @@ package com.library.book.controller;
 
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
+import com.library.common.EnabledStatus;
 import com.library.common.PageClamp;
 import com.library.common.PageResult;
 import com.library.common.Result;
+import com.library.common.UserType;
 import com.library.book.dto.AnnouncementAddRequest;
 import com.library.common.IdRequest;
 import com.library.book.entity.Announcement;
@@ -53,7 +55,7 @@ public class AnnouncementController {
     @PostMapping("/add")
     public Result<Announcement> add(@Valid @RequestBody AnnouncementAddRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             return Result.error(403, "仅管理员可发布公告");
         }
         User user = userMapper.selectById(cu.getUserId());
@@ -63,7 +65,7 @@ public class AnnouncementController {
         a.setPublisherId(cu.getUserId());
         a.setPublisherName(user.getRealName());
         a.setTop(Boolean.TRUE.equals(req.getTop()) ? 1 : 0);
-        a.setStatus(1);
+        a.setStatus(EnabledStatus.ENABLED);
         announcementMapper.insert(a);
         return Result.success("发布成功", a);
     }
@@ -71,7 +73,7 @@ public class AnnouncementController {
     @PostMapping("/delete")
     public Result<Void> delete(@RequestBody IdRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             return Result.error(403, "仅管理员可删除公告");
         }
         announcementMapper.deleteById(req.getId());
@@ -81,7 +83,7 @@ public class AnnouncementController {
     @PostMapping("/toggle-top")
     public Result<Announcement> toggleTop(@RequestBody IdRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             return Result.error(403, "仅管理员可设置置顶");
         }
         Announcement a = announcementMapper.selectById(req.getId());

@@ -1,6 +1,8 @@
 package com.library.book.controller;
 
+import com.library.common.EnabledStatus;
 import com.library.common.Result;
+import com.library.common.UserType;
 import com.library.book.dto.CategoryAddRequest;
 import com.library.book.dto.CategoryDeleteRequest;
 import com.library.book.dto.CategoryStatusRequest;
@@ -26,7 +28,7 @@ public class CategoryController {
     @PostMapping("/category/add")
     public Result<Category> add(@Valid @RequestBody CategoryAddRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             return Result.error(403, "仅管理员可新增分类");
         }
         Category category = categoryService.add(
@@ -41,7 +43,7 @@ public class CategoryController {
     @PostMapping("/category/update")
     public Result<Category> update(@Valid @RequestBody CategoryUpdateRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             return Result.error(403, "仅管理员可编辑分类");
         }
         Category category = categoryService.update(req);
@@ -51,11 +53,11 @@ public class CategoryController {
     @PostMapping("/category/status")
     public Result<Void> changeStatus(@Valid @RequestBody CategoryStatusRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             return Result.error(403, "仅管理员可修改分类状态");
         }
         int affected = categoryService.changeStatus(req.getId(), req.getStatus());
-        String message = req.getStatus() == 1
+        String message = req.getStatus() == EnabledStatus.ENABLED
                 ? "已启用"
                 : (affected > 1 ? "已禁用（含 " + (affected - 1) + " 个子分类）" : "已禁用");
         return Result.success(message, null);
@@ -64,7 +66,7 @@ public class CategoryController {
     @PostMapping("/category/delete")
     public Result<Void> delete(@Valid @RequestBody CategoryDeleteRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             return Result.error(403, "仅管理员可删除分类");
         }
         int affected = categoryService.delete(req.getId());

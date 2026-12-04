@@ -2,6 +2,7 @@ package com.library.ai.prompt;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import com.library.common.UserType;
 import com.library.ops.service.LibraryConfigService;
 import com.library.ai.chat.AiService;
 import com.library.ai.tools.PermissionMode;
@@ -189,7 +190,7 @@ public class AiPrompts {
         String customizable = libraryConfigService.loadCustomizablePromptSegment()
                 .replace("{username}", displayName)
                 .replace("{name}", displayName);
-        boolean admin = userType != null && userType == 3;
+        boolean admin = userType != null && userType == UserType.ADMIN;
         String roleLine = admin
                 ? "当前对话用户：" + displayName + "，身份：图书馆管理员。你已注册管理员工具（admin 开头），"
                 + "可查询全馆借阅/罚款/读者数据、统计概览并办理柜台业务；回答管理问题时直接使用这些工具。"

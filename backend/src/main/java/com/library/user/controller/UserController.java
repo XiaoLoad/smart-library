@@ -5,6 +5,7 @@ import com.github.pagehelper.PageInfo;
 import com.library.common.PageClamp;
 import com.library.common.PageResult;
 import com.library.common.Result;
+import com.library.common.UserType;
 import com.library.user.dto.UserAddRequest;
 import com.library.user.dto.UserProfileUpdateRequest;
 import com.library.user.dto.UserUpdateRequest;
@@ -132,6 +133,6 @@ public class UserController {
 
     /** 读者名录相关操作一律限管理员；token 里缺 userType 按无权限处理 */
     private boolean isAdmin(CurrentUser cu) {
-        return cu != null && cu.getUserType() != null && cu.getUserType() == 3;
+        return cu != null && cu.getUserType() != null && cu.getUserType() == UserType.ADMIN;
     }
 }

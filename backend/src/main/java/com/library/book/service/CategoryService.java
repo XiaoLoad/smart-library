@@ -1,5 +1,6 @@
 package com.library.book.service;
 
+import com.library.common.EnabledStatus;
 import com.library.common.exception.BusinessException;
 import com.library.book.dto.CategoryUpdateRequest;
 import com.library.book.entity.Category;
@@ -78,7 +79,9 @@ public class CategoryService {
     }
 
     /**
-     * 新增分类
+     * 新增分类：编码查重；挂在禁用父分类下时拒绝。
+     *
+     * @throws BusinessException(400) 分类编码已存在 / 父分类不存在或已禁用
      */
     public Category add(String categoryName, String categoryCode, Long parentId, Integer sortOrder) {
         if (categoryMapper.selectByCode(categoryCode) != null) {
@@ -89,7 +92,7 @@ public class CategoryService {
         category.setCategoryCode(categoryCode);
         category.setParentId(parentId == null ? 0L : parentId);
         category.setSortOrder(sortOrder == null ? 1 : sortOrder);
-        category.setStatus(1);
+        category.setStatus(EnabledStatus.ENABLED);
         // 计算层级
         if (parentId == null || parentId == 0L) {
             category.setLevel(1);
@@ -98,7 +101,7 @@ public class CategoryService {
             if (parent == null) {
                 throw new BusinessException("父分类不存在");
             }
-            if (parent.getStatus() == null || parent.getStatus() == 0) {
+            if (parent.getStatus() == null || parent.getStatus() == EnabledStatus.DISABLED) {
                 throw new BusinessException("上级分类「" + parent.getCategoryName() + "」已禁用，无法在其下新增子分类");
             }
             category.setLevel(parent.getLevel() + 1);
@@ -108,7 +111,9 @@ public class CategoryService {
     }
 
     /**
-     * 编辑分类
+     * 编辑分类：可改名称、排序与启用状态（状态校验由 {@link #changeStatus} 的规则把关）。
+     *
+     * @throws BusinessException(400) 分类不存在
      */
     public Category update(CategoryUpdateRequest req) {
         Category category = categoryMapper.selectById(req.getId());
@@ -158,16 +163,16 @@ public class CategoryService {
         if (category == null) {
             throw new BusinessException("分类不存在");
         }
-        int current = category.getStatus() == null ? 1 : category.getStatus();
-        if (status == null || (status != 0 && status != 1)) {
+        int current = category.getStatus() == null ? EnabledStatus.ENABLED : category.getStatus();
+        if (status == null || (status != EnabledStatus.ENABLED && status != EnabledStatus.DISABLED)) {
             throw new BusinessException("状态参数不合法");
         }
         if (status == current) {
-            throw new BusinessException(status == 1 ? "分类已是启用状态" : "分类已是禁用状态");
+            throw new BusinessException(status == EnabledStatus.ENABLED ? "分类已是启用状态" : "分类已是禁用状态");
         }
-        if (status == 0) {
+        if (status == EnabledStatus.DISABLED) {
             List<Long> ids = collectDescendantIds(id);
-            categoryMapper.updateStatusBatch(ids, 0);
+            categoryMapper.updateStatusBatch(ids, EnabledStatus.DISABLED);
             return ids.size();
         }
         // 启用：沿父链向上校验
@@ -175,7 +180,7 @@ public class CategoryService {
         if (disabledParent != null) {
             throw new BusinessException("请先启用上级分类「" + disabledParent + "」");
         }
-        category.setStatus(1);
+        category.setStatus(EnabledStatus.ENABLED);
         categoryMapper.update(category);
         return 1;
     }
@@ -211,7 +216,7 @@ public class CategoryService {
             if (parent == null) {
                 break;
             }
-            if (parent.getStatus() == null || parent.getStatus() == 0) {
+            if (parent.getStatus() == null || parent.getStatus() == EnabledStatus.DISABLED) {
                 return parent.getCategoryName();
             }
             cur = parent.getParentId();
@@ -236,7 +241,7 @@ public class CategoryService {
             if (c == null) {
                 throw new BusinessException("所选分类不存在");
             }
-            if (c.getStatus() == null || c.getStatus() == 0) {
+            if (c.getStatus() == null || c.getStatus() == EnabledStatus.DISABLED) {
                 throw new BusinessException("分类「" + c.getCategoryName() + "」已禁用，请重新选择");
             }
             cur = c.getParentId();

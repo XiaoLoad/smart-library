@@ -1,5 +1,6 @@
 package com.library.security;
 
+import com.library.common.UserType;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
@@ -27,7 +28,12 @@ public class JwtUtil {
     }
 
     /**
-     * 生成 JWT token
+     * 签发 JWT（HS256）。
+     * <p>
+     * Claims 结构：subject=用户 ID，自定义 claim username/userType；
+     * 过期时间取配置 {@code jwt.expire-ms}。
+     *
+     * @param userType 用户类型（1 教师 / 2 学生 / 3 管理员），见 {@link UserType}
      */
     public String generate(Long userId, String username, Integer userType) {
         return Jwts.builder()
@@ -41,7 +47,7 @@ public class JwtUtil {
     }
 
     /**
-     * 解析 token
+     * 验签并解析 Claims（过期/篡改的 token 抛 io.jsonwebtoken.JwtException）。
      */
     public Claims parse(String token) {
         return Jwts.parser()

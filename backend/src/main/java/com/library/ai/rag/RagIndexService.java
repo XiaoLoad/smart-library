@@ -1,5 +1,6 @@
 package com.library.ai.rag;
 
+import com.library.common.EnabledStatus;
 import com.library.common.exception.BusinessException;
 import com.library.ai.rag.entity.RagDocument;
 import com.library.ai.rag.entity.RagSegment;
@@ -136,7 +137,7 @@ public class RagIndexService {
         doc.setTitle(title.trim());
         doc.setSourceType("manual");
         doc.setScope(normalizedScope);
-        doc.setStatus(1);
+        doc.setStatus(EnabledStatus.ENABLED);
         doc.setSegmentCount(0);
         doc.setRawText(rawText);
         doc.setCreateTime(now);
@@ -188,7 +189,7 @@ public class RagIndexService {
      */
     public synchronized int reindex(Long docId) {
         RagDocument doc = requireDocument(docId);
-        if (doc.getStatus() == null || doc.getStatus() != 1) {
+        if (doc.getStatus() == null || doc.getStatus() != EnabledStatus.ENABLED) {
             throw new BusinessException(400, "文档已停用，请先启用后再重建索引");
         }
         if (doc.getRawText() == null || doc.getRawText().isBlank()) {
@@ -208,10 +209,10 @@ public class RagIndexService {
      */
     public synchronized void setDocumentStatus(Long docId, int status) {
         RagDocument doc = requireDocument(docId);
-        int normalized = status == 1 ? 1 : 0;
+        int normalized = status == EnabledStatus.ENABLED ? EnabledStatus.ENABLED : EnabledStatus.DISABLED;
         documentMapper.updateStatus(docId, normalized);
         InMemoryEmbeddingStore<TextSegment> current = store;
-        if (normalized == 0) {
+        if (normalized == EnabledStatus.DISABLED) {
             if (current != null) {
                 current.removeAll(metadataKey("documentId").isEqualTo(String.valueOf(docId)));
             }

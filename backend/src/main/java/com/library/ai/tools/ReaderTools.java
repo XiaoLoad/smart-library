@@ -1,5 +1,6 @@
 package com.library.ai.tools;
 
+import com.library.common.BorrowStatus;
 import com.library.common.exception.BusinessException;
 import com.library.book.entity.Book;
 import com.library.borrow.entity.Borrow;
@@ -108,9 +109,10 @@ public class ReaderTools extends BaseLibraryTools {
                 m.put("pendingReturnOverdue", 0);
                 m.put("canBorrow", false);
             } else {
-                int used = ctx.borrowMapper.countByUserAndStatuses(userId, List.of(0, 1, 5));
+                int used = ctx.borrowMapper.countByUserAndStatuses(userId,
+                        List.of(BorrowStatus.PENDING_PICKUP, BorrowStatus.BORROWING, BorrowStatus.PENDING_RETURN_CONFIRM));
                 List<Borrow> overdue = ctx.borrowMapper.selectOverduePending(userId);
-                int holding = (int) overdue.stream().filter(b -> b.getStatus() == 3).count();
+                int holding = (int) overdue.stream().filter(b -> b.getStatus() == BorrowStatus.OVERDUE).count();
                 m.put("maxBooks", limit.getMaxBooks());
                 m.put("used", used);
                 m.put("remaining", Math.max(0, limit.getMaxBooks() - used));

@@ -1,5 +1,6 @@
 package com.library.user.controller;
 
+import com.library.common.EnabledStatus;
 import com.library.common.Result;
 import com.library.common.exception.BusinessException;
 import com.library.user.dto.LoginRequest;
@@ -45,7 +46,7 @@ public class AuthController {
         String ip = LoginAttemptGuard.clientIp();
         loginAttemptGuard.check(req.getUsername(), ip);
         User user = userMapper.selectByUsername(req.getUsername());
-        if (user == null || user.getStatus() != 1) {
+        if (user == null || user.getStatus() != EnabledStatus.ENABLED) {
             loginAttemptGuard.onFailure(req.getUsername(), ip);
             throw new BusinessException(401, BAD_CREDENTIALS);
         }

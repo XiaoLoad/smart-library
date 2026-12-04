@@ -1,5 +1,9 @@
 package com.library.ops.service;
 
+import com.library.common.BorrowStatus;
+import com.library.common.EnabledStatus;
+import com.library.common.FineStatus;
+import com.library.common.UserType;
 import com.library.book.entity.Book;
 import com.library.borrow.entity.Borrow;
 import com.library.book.entity.Category;
@@ -74,7 +78,8 @@ public class StatsService {
 
     /** 是否在馆外（未回库）：借阅中 / 已逾期 / 待确认归还 */
     private boolean isOutsideLibrary(Integer status) {
-        return status != null && (status == 1 || status == 3 || status == 5);
+        return status != null && (status == BorrowStatus.BORROWING
+                || status == BorrowStatus.OVERDUE || status == BorrowStatus.PENDING_RETURN_CONFIRM);
     }
 
     /**
@@ -87,7 +92,7 @@ public class StatsService {
     public Map<String, Object> overview(Integer type, Long currentUserId) {
         int t = type != null ? type : 2;
         // 管理员全局口径：命中 30s 缓存直接返回（返回副本，调用方写入不会污染缓存）
-        if (t == 3) {
+        if (t == UserType.ADMIN) {
             Map<String, Object> cached = globalStatsCache;
             if (cached != null && System.currentTimeMillis() - globalStatsCacheAt < GLOBAL_CACHE_MS) {
                 return new java.util.LinkedHashMap<>(cached);
@@ -109,10 +114,10 @@ public class StatsService {
         List<Fine> allFines = fineMapper.selectList(null, true);
 
         // 按角色过滤借阅记录
-        List<Borrow> myBorrows = t == 3 ? allBorrows : allBorrows.stream()
+        List<Borrow> myBorrows = t == UserType.ADMIN ? allBorrows : allBorrows.stream()
                 .filter(b -> b.getUserId() != null && b.getUserId().equals(currentUserId))
                 .collect(Collectors.toList());
-        List<Fine> myFines = t == 3 ? allFines : allFines.stream()
+        List<Fine> myFines = t == UserType.ADMIN ? allFines : allFines.stream()
                 .filter(f -> f.getUserId() != null && f.getUserId().equals(currentUserId))
                 .collect(Collectors.toList());
 
@@ -140,11 +145,11 @@ public class StatsService {
         LocalDateTime todayStart = LocalDate.now().atStartOfDay();
         LocalDateTime monthAgo = now.minusDays(30);
 
-        if (type == 3) {
+        if (type == UserType.ADMIN) {
             // 管理员：全馆待办与运营
-            m.put("pendingPickup", allBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == 0).count());
-            m.put("pendingReturnConfirm", allBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == 5).count());
-            m.put("overdue", allBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == 3).count());
+            m.put("pendingPickup", allBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == BorrowStatus.PENDING_PICKUP).count());
+            m.put("pendingReturnConfirm", allBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == BorrowStatus.PENDING_RETURN_CONFIRM).count());
+            m.put("overdue", allBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == BorrowStatus.OVERDUE).count());
             m.put("outsideCount", allBorrows.stream().filter(b -> isOutsideLibrary(b.getStatus())).count());
             m.put("todayBorrow", allBorrows.stream()
                     .filter(b -> b.getBorrowTime() != null && !b.getBorrowTime().isBefore(todayStart)).count());
@@ -156,15 +161,15 @@ public class StatsService {
                     .map(Borrow::getUserId).filter(Objects::nonNull).distinct().count());
             // 在办状态分布（环图用）：只展示未完结的活跃状态
             m.put("activeStatusDist", List.of(
-                    statusSlice("待取书", allBorrows, 0),
-                    statusSlice("借阅中", allBorrows, 1),
-                    statusSlice("已逾期", allBorrows, 3),
-                    statusSlice("待确认归还", allBorrows, 5)));
+                    statusSlice("待取书", allBorrows, BorrowStatus.PENDING_PICKUP),
+                    statusSlice("借阅中", allBorrows, BorrowStatus.BORROWING),
+                    statusSlice("已逾期", allBorrows, BorrowStatus.OVERDUE),
+                    statusSlice("待确认归还", allBorrows, BorrowStatus.PENDING_RETURN_CONFIRM)));
         } else {
             // 读者：个人待办
-            m.put("pendingPickup", myBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == 0).count());
-            m.put("pendingReturnConfirm", myBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == 5).count());
-            m.put("overdue", myBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == 3).count());
+            m.put("pendingPickup", myBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == BorrowStatus.PENDING_PICKUP).count());
+            m.put("pendingReturnConfirm", myBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == BorrowStatus.PENDING_RETURN_CONFIRM).count());
+            m.put("overdue", myBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == BorrowStatus.OVERDUE).count());
             m.put("outsideCount", myBorrows.stream().filter(b -> isOutsideLibrary(b.getStatus())).count());
             m.put("unpaidFineAmount", sumUnpaidFine(myFines));
         }
@@ -180,7 +185,7 @@ public class StatsService {
 
     private String sumUnpaidFine(List<Fine> fines) {
         BigDecimal sum = fines.stream()
-                .filter(f -> f.getStatus() != null && f.getStatus() == 0 && f.getAmount() != null)
+                .filter(f -> f.getStatus() != null && f.getStatus() == FineStatus.UNPAID && f.getAmount() != null)
                 .map(Fine::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         return sum.toPlainString();
@@ -238,17 +243,17 @@ public class StatsService {
                                                   List<Borrow> allBorrows, List<Borrow> myBorrows,
                                                   List<Fine> allFines, List<Fine> myFines) {
         List<Map<String, Object>> stats = new ArrayList<>();
-        if (type == 3) {
+        if (type == UserType.ADMIN) {
             // 管理员：全局统计
             long totalCopies = allBooks.stream()
                     .mapToLong(b -> b.getTotalCount() == null ? 0 : b.getTotalCount()).sum();
             long outside = allBorrows.stream().filter(b -> isOutsideLibrary(b.getStatus())).count();
-            long overdue = allBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == 3).count();
+            long overdue = allBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == BorrowStatus.OVERDUE).count();
             LocalDateTime todayStart = LocalDate.now().atStartOfDay();
             long todayBorrow = allBorrows.stream()
                     .filter(b -> b.getBorrowTime() != null && !b.getBorrowTime().isBefore(todayStart)).count();
             stats.add(statItem("books", "馆藏图书", totalCopies, "册", "Reading", "共 " + allBooks.size() + " 种"));
-            stats.add(statItem("users", "在册读者", allUsers.stream().filter(u -> u.getStatus() == 1).count(), "人", "User",
+            stats.add(statItem("users", "在册读者", allUsers.stream().filter(u -> u.getStatus() == EnabledStatus.ENABLED).count(), "人", "User",
                     allUsers.size() + " 人注册"));
             stats.add(statItem("outside", "馆外流通", outside, "本", "Tickets", "借阅中·逾期·待确认"));
             stats.add(statItem("overdue", "逾期未还", overdue, "本", "Warning",
@@ -260,10 +265,10 @@ public class StatsService {
         } else {
             // 教师/学生：个人统计
             long outside = myBorrows.stream().filter(b -> isOutsideLibrary(b.getStatus())).count();
-            long overdue = myBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == 3).count();
+            long overdue = myBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == BorrowStatus.OVERDUE).count();
             long borrowed = myBorrows.stream().filter(this::isActuallyBorrowed).count();
             long dueSoon = myBorrows.stream().filter(b -> {
-                if (b.getStatus() != null && b.getStatus() == 1 && b.getDueTime() != null) {
+                if (b.getStatus() != null && b.getStatus() == BorrowStatus.BORROWING && b.getDueTime() != null) {
                     return b.getDueTime().isBefore(LocalDateTime.now().plusDays(7));
                 }
                 return false;
@@ -302,7 +307,7 @@ public class StatsService {
      * 借出按 borrowTime（实际取书时间，仅真实借阅），归还按 returnTime。
      */
     private Map<String, Object> buildBorrowTrend(int type, List<Borrow> allBorrows, List<Borrow> myBorrows) {
-        List<Borrow> trendBorrows = type == 3 ? allBorrows : myBorrows;
+        List<Borrow> trendBorrows = type == UserType.ADMIN ? allBorrows : myBorrows;
         List<String> months = new ArrayList<>();
         List<Long> borrow = new ArrayList<>();
         List<Long> returnList = new ArrayList<>();
@@ -367,7 +372,7 @@ public class StatsService {
      */
     private List<Map<String, Object>> buildCategoryDist(int type, List<Borrow> allBorrows, List<Borrow> myBorrows,
                                                         List<Book> allBooks, List<Category> categories) {
-        List<Borrow> trendBorrows = (type == 3 ? allBorrows : myBorrows).stream()
+        List<Borrow> trendBorrows = (type == UserType.ADMIN ? allBorrows : myBorrows).stream()
                 .filter(this::isActuallyBorrowed)
                 .collect(Collectors.toList());
         Map<Long, String> cateMap = categories.stream()

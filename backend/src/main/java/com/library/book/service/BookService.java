@@ -2,6 +2,7 @@ package com.library.book.service;
 
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
+import com.library.common.EnabledStatus;
 import com.library.common.PageClamp;
 import com.library.common.PageResult;
 import com.library.common.exception.BusinessException;
@@ -61,11 +62,13 @@ public class BookService {
      * 读者视角图书列表：恒只返回在架图书。
      */
     public PageResult<Book> list(int page, int size, String keyword, Long categoryId) {
-        return list(page, size, keyword, categoryId, 1);
+        return list(page, size, keyword, categoryId, EnabledStatus.ENABLED);
     }
 
     /**
-     * 新增图书
+     * 新增图书：ISBN 查重、分类可用性校验，初始状态在架、可借数=馆藏数。
+     *
+     * @throws BusinessException(400) ISBN 已存在 / 分类被禁用或不存在
      */
     public Book add(Book book) {
         if (bookMapper.selectByIsbn(book.getIsbn()) != null) {
@@ -77,7 +80,7 @@ public class BookService {
             book.setTotalCount(1);
         }
         book.setAvailableCount(book.getTotalCount());
-        book.setStatus(1);
+        book.setStatus(EnabledStatus.ENABLED);
         if (book.getCoverUrl() == null) book.setCoverUrl("");
         if (book.getDescription() == null) book.setDescription("");
         if (book.getPublisher() == null) book.setPublisher("");
@@ -92,7 +95,9 @@ public class BookService {
     }
 
     /**
-     * 更新图书（ISBN 查重 + 按馆藏数量差值同步可借数量）
+     * 更新图书（ISBN 查重 + 按馆藏数量差值同步可借数量）。
+     *
+     * @throws BusinessException(400) 图书不存在 / ISBN 已存在 / 分类被禁用或不存在
      */
     public Book update(Book book) {
         Book exist = bookMapper.selectById(book.getId());
@@ -137,19 +142,32 @@ public class BookService {
      * 下架前校验：仍有图书在读者手上（待取书/借阅中/已逾期/待确认归还）时拒绝，
      * 需先把所有书收回再下架，避免出现「书已下架但还在流通」的账实不符。
      */
+    /**
+     * 图书上下架（{@link EnabledStatus#ENABLED} 上架 / {@link EnabledStatus#DISABLED} 下架）。
+     * <p>
+     * 下架不删数据：图书记录与历史借阅关联全部保留，可随时重新上架。
+     * 之所以不做物理删除——borrows 对 books 有物理外键（V2 迁移），
+     * 只要有借阅历史引用就无法删除；下架同样能让图书从读者列表与 AI 检索中消失，
+     * 且保留了「重新上架」的可能。
+     * <p>
+     * 下架前校验：仍有图书在读者手上（待取书/借阅中/已逾期/待确认归还）时拒绝，
+     * 需先把所有书收回再下架，避免出现「书已下架但还在流通」的账实不符。
+     *
+     * @throws BusinessException(400) 图书不存在 / 状态参数不合法 / 仍有在借图书
+     */
     public Book changeStatus(Long id, Integer status) {
         Book exist = bookMapper.selectById(id);
         if (exist == null) {
             throw new BusinessException("图书不存在");
         }
-        if (status == null || (status != 0 && status != 1)) {
+        if (status == null || (status != EnabledStatus.ENABLED && status != EnabledStatus.DISABLED)) {
             throw new BusinessException("状态参数不合法");
         }
         if (exist.getStatus() != null && exist.getStatus().equals(status)) {
             return exist;
         }
         // 下架前拦截在借图书
-        if (status == 0) {
+        if (status == EnabledStatus.DISABLED) {
             int active = borrowMapper.countActiveByBook(id);
             if (active > 0) {
                 throw new BusinessException("《" + exist.getTitle() + "》仍有 " + active

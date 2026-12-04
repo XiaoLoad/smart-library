@@ -1,6 +1,7 @@
 package com.library.recommend.service;
 
 import com.library.book.entity.Book;
+import com.library.common.EnabledStatus;
 import com.library.recommend.entity.BookEmbedding;
 import com.library.book.entity.Category;
 import com.library.recommend.mapper.BookEmbeddingMapper;
@@ -138,7 +139,7 @@ public class BookEmbeddingService {
      */
     public synchronized void indexBook(Long bookId) {
         Book book = bookMapper.selectById(bookId);
-        if (book == null || book.getStatus() == null || book.getStatus() != 1) {
+        if (book == null || book.getStatus() == null || book.getStatus() != EnabledStatus.ENABLED) {
             embeddingMapper.deleteByBookId(bookId);
             removeFromStore(bookId);
             return;

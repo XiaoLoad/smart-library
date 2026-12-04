@@ -4,6 +4,7 @@ import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import com.library.common.PageClamp;
 import com.library.common.Result;
+import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.borrow.entity.BorrowLimit;
 import com.library.notify.entity.MailConfig;
@@ -101,7 +102,7 @@ public class SystemSettingController {
     /** 仅管理员可访问的设置项校验 */
     private void requireAdmin() {
         CurrentUser cu = CurrentUser.get();
-        if (cu == null || cu.getUserType() == null || cu.getUserType() != 3) {
+        if (cu == null || cu.getUserType() == null || cu.getUserType() != UserType.ADMIN) {
             throw new BusinessException(403, "仅管理员可操作");
         }
     }

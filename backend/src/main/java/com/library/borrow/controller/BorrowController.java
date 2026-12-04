@@ -1,5 +1,6 @@
 package com.library.borrow.controller;
 
+import com.library.common.BorrowStatus;
 import com.library.common.PageResult;
 import com.library.common.Result;
 import com.library.borrow.entity.Borrow;
@@ -64,8 +65,8 @@ public class BorrowController {
     @PostMapping("/return")
     public Result<Borrow> returnBook(@RequestBody BorrowReturnRequest req) {
         Borrow record = borrowService.returnBook(req.getId(), req.getBorrowNo());
-        // 用户 → 归还申请已提交（status=5）；管理员 → 直接归还完成（status=2）
-        String message = record.getStatus() == 5
+        // 用户 → 归还申请已提交；管理员 → 直接归还完成
+        String message = record.getStatus() == BorrowStatus.PENDING_RETURN_CONFIRM
                 ? "归还申请已提交，请将图书送至服务台由管理员确认"
                 : "归还成功";
         return Result.success(message, record);

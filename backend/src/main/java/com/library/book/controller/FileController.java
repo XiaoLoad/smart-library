@@ -1,6 +1,7 @@
 package com.library.book.controller;
 
 import com.library.common.Result;
+import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.security.CurrentUser;
 import com.library.book.service.ImageBase64Service;
@@ -54,7 +55,7 @@ public class FileController {
     @PostMapping("/upload/image")
     public Result<Map<String, String>> uploadImage(@RequestParam("file") MultipartFile file) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             throw new BusinessException("仅管理员可上传图片");
         }
         if (file == null || file.isEmpty()) {

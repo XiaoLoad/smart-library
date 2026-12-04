@@ -1,5 +1,7 @@
 package com.library.user.service;
 
+import com.library.common.EnabledStatus;
+import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.user.dto.UserAddRequest;
 import com.library.user.dto.UserProfileUpdateRequest;
@@ -24,7 +26,8 @@ public class UserService {
     @Autowired
     private BCryptPasswordEncoder passwordEncoder;
 
-    private static final Map<Integer, String> ROLE_NAMES = Map.of(1, "教师", 2, "学生", 3, "管理员");
+    private static final Map<Integer, String> ROLE_NAMES = Map.of(
+            UserType.TEACHER, "教师", UserType.STUDENT, "学生", UserType.ADMIN, "管理员");
 
     /**
      * 新增用户
@@ -41,7 +44,7 @@ public class UserService {
         user.setRoleName(ROLE_NAMES.getOrDefault(req.getUserType(), "未知"));
         user.setEmail(req.getEmail());
         user.setPhone(req.getPhone());
-        user.setStatus(req.getStatus() != null ? req.getStatus() : 1);
+        user.setStatus(req.getStatus() != null ? req.getStatus() : EnabledStatus.ENABLED);
         user.setAvatar("");
         // 教师字段
         user.setTeacherNo(req.getTeacherNo());
@@ -71,7 +74,7 @@ public class UserService {
             throw new BusinessException("用户不存在");
         }
         if (req.getUserType() != null && req.getUserType() != user.getUserType()) {
-            if (user.getUserType() != null && user.getUserType() == 3) {
+            if (user.getUserType() != null && user.getUserType() == UserType.ADMIN) {
                 throw new BusinessException(400, "管理员身份不可修改，无法将管理员降级为教师/学生");
             }
             user.setUserType(req.getUserType());

@@ -2,8 +2,12 @@ package com.library.borrow.service;
 
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
+import com.library.common.BorrowStatus;
+import com.library.common.EnabledStatus;
+import com.library.common.FineStatus;
 import com.library.common.PageClamp;
 import com.library.common.PageResult;
+import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.borrow.dto.BorrowQuotaVo;
 import com.library.borrow.dto.PickupResultVo;
@@ -57,14 +61,14 @@ public class BorrowService {
      * SQL 条件化批量执行（不再全表加载到 Java 过滤），数据量增长时开销稳定。
      * 取消走「先查后逐条取消」以便精确恢复对应库存；逾期标记是纯 UPDATE 一步完成。
      */
-    // 定时同步借阅状态（替代原 list()/quota() 内的实时写库，避免读接口产生写副作用）
+    // 定时同步借阅状态：读接口不产生写副作用
     @Scheduled(fixedDelay = 60000)
     @Transactional
     public void syncBorrowStatus() {
         // 待取书超期 → 已取消（恢复库存）：逐条条件更新，并发下 status 条件防误取消
         List<Borrow> expiredPickups = borrowMapper.cancelExpiredPickups();
         for (Borrow b : expiredPickups) {
-            borrowMapper.updateStatus(b.getId(), 4, "取书超期已自动取消");
+            borrowMapper.updateStatus(b.getId(), BorrowStatus.CANCELLED, "取书超期已自动取消");
             bookMapper.increaseAvailable(b.getBookId(), 1);
         }
         // 借阅中超期 → 已逾期：单条 UPDATE 完成
@@ -72,11 +76,14 @@ public class BorrowService {
     }
 
     /**
-     * 借阅列表
+     * 借阅列表（管理员全量 / 读者本人记录）。
+     *
+     * @param status 状态过滤，取值见 {@link BorrowStatus}；null 为全部
+     * @param search 关键词（书名/借阅人等，语义见 XML）
      */
     public PageResult<Borrow> list(int page, int size, Integer status, String search) {
         CurrentUser cu = CurrentUser.get();
-        boolean isAdmin = cu.getUserType() == 3;
+        boolean isAdmin = cu.getUserType() == UserType.ADMIN;
         PageHelper.startPage(PageClamp.page(page), PageClamp.size(size));
         List<Borrow> list = borrowMapper.selectList(cu.getUserId(), isAdmin, status, search);
         PageInfo<Borrow> info = new PageInfo<>(list);
@@ -84,7 +91,10 @@ public class BorrowService {
     }
 
     /**
-     * 借阅申请
+     * 借阅申请（以当前登录读者身份）。
+     *
+     * @throws BusinessException(403) 用户不存在或已禁用 / 管理员账号不可借阅
+     * @throws BusinessException(400) 额度已满、有逾期未还、图书不存在或无库存、重复借阅同书
      */
     @Transactional
     public Borrow apply(Long bookId) {
@@ -92,12 +102,20 @@ public class BorrowService {
     }
 
     /**
-     * 借阅申请（显式操作人，供 AI 工具在无 ThreadLocal 的异步线程中调用）
+     * 借阅申请（显式操作人，供 AI 工具在无 ThreadLocal 的异步线程中调用）。
+     * <p>
+     * 校验链：用户可用性 → 借阅额度 → 逾期拦截 → 图书库存 → 同书查重；
+     * 通过后生成按天唯一的借阅单号并原子扣减库存。
+     *
+     * @param operatorUserId 借阅人（而非当前登录人）的用户 ID
+     * @param bookId         目标图书 ID
+     * @throws BusinessException(403) 用户不存在或已禁用 / 管理员账号不可借阅
+     * @throws BusinessException(400) 额度已满、有逾期未还、图书不存在或无库存、重复借阅同书
      */
     @Transactional
     public Borrow apply(Long operatorUserId, Long bookId) {
         User user = userMapper.selectById(operatorUserId);
-        if (user == null || user.getStatus() != 1) {
+        if (user == null || user.getStatus() != EnabledStatus.ENABLED) {
             throw new BusinessException(403, "用户不存在或已禁用");
         }
         BorrowLimit limit = borrowLimitMapper.selectByType(user.getUserType());
@@ -105,7 +123,8 @@ public class BorrowService {
             throw new BusinessException(403, "管理员账号不可借阅");
         }
         // 额度校验（待取书 + 借阅中 + 待确认归还，书仍在借阅人手上）
-        int used = borrowMapper.countByUserAndStatuses(user.getId(), List.of(0, 1, 5));
+        int used = borrowMapper.countByUserAndStatuses(user.getId(),
+                List.of(BorrowStatus.PENDING_PICKUP, BorrowStatus.BORROWING, BorrowStatus.PENDING_RETURN_CONFIRM));
         if (used >= limit.getMaxBooks()) {
             throw new BusinessException(400, "借阅额度已满（" + limit.getMaxBooks() + "本），请先归还");
         }
@@ -142,7 +161,7 @@ public class BorrowService {
         record.setRenewCount(0);
         record.setRenewMaxCount(limit.getRenewMaxCount());
         record.setPickupDeadline(now.plusDays(limit.getPickupDays()));
-        record.setStatus(0);
+        record.setStatus(BorrowStatus.PENDING_PICKUP);
         record.setRemark("待取书");
 
         // 借阅码按天全局，并发下 selectMaxSeqOfDay+1 可能取到相同序号；库表已有 uk_borrow_no
@@ -172,18 +191,24 @@ public class BorrowService {
     }
 
     /**
-     * 取书确认（管理员，支持批量，供借阅码弹窗等场景）
+     * 取书确认（管理员，支持批量，供借阅码弹窗等场景）。
+     *
+     * @param borrowNos 借阅码列表（逐条办理，单条失败不影响其余）
+     * @throws BusinessException(403) 非管理员
      */
     public PickupResultVo pickup(List<String> borrowNos) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             throw new BusinessException(403, "仅管理员可取书确认");
         }
         return pickup(borrowNos, cu.getUserId());
     }
 
     /**
-     * 取书确认（显式管理员 ID，供 AI 工具调用）
+     * 取书确认（显式管理员 ID，供 AI 工具调用）。
+     *
+     * @param borrowNos 借阅码列表（逐条办理，单条失败不影响其余）
+     * @param adminId   取书操作管理员 ID（写入 pickupAdminId）
      */
     @Transactional
     public PickupResultVo pickup(List<String> borrowNos, Long adminId) {
@@ -211,10 +236,11 @@ public class BorrowService {
     }
 
     /**
-     * 执行取书：0 → 1，按借阅人类型计算应还时间
+     * 执行取书：{@link BorrowStatus#PENDING_PICKUP} → {@link BorrowStatus#BORROWING}，
+     * 按借阅人类型额度计算应还时间。
      */
     private void doPickup(Borrow record, Long adminId) {
-        if (record.getStatus() != 0) {
+        if (record.getStatus() != BorrowStatus.PENDING_PICKUP) {
             throw new BusinessException("该记录非待取书状态");
         }
         User borrower = userMapper.selectById(record.getUserId());
@@ -224,16 +250,21 @@ public class BorrowService {
         }
         LocalDateTime now = LocalDateTime.now();
         borrowMapper.updatePickup(
-                record.getId(), 1, now,
+                record.getId(), BorrowStatus.BORROWING, now,
                 now.plusDays(limit.getLoanDays()), "",
                 adminId
         );
     }
 
     /**
-     * 归还入口（按角色分流）
+     * 归还入口（按当前登录人角色分流）。
      * 用户：发起归还申请 1/3 → 5（待确认归还），库存不变，需管理员确认
      * 管理员：直接归还 1/3 → 2（柜台现场收书场景），库存 +1
+     *
+     * @param id       借阅记录 ID（与 borrowNo 二选一）
+     * @param borrowNo 借阅码（与 id 二选一）
+     * @throws BusinessException(403) 非管理员归还他人图书
+     * @throws BusinessException(400) 记录不存在 / 状态不可归还
      */
     public Borrow returnBook(Long id, String borrowNo) {
         CurrentUser cu = CurrentUser.get();
@@ -241,43 +272,51 @@ public class BorrowService {
     }
 
     /**
-     * 归还入口（显式操作人，供 AI 工具在无 ThreadLocal 的异步线程中调用）
+     * 归还入口（显式操作人，供 AI 工具在无 ThreadLocal 的异步线程中调用）。
+     *
+     * @param operatorUserId    操作人用户 ID
+     * @param operatorUserType  操作人类型（3=管理员直接归还，否则仅限本人记录发起归还申请）
+     * @throws BusinessException(403) 非管理员归还他人图书
+     * @throws BusinessException(400) 记录不存在 / 状态不可归还
      */
     @Transactional
     public Borrow returnBook(Long operatorUserId, Integer operatorUserType, Long id, String borrowNo) {
         Borrow record = findRecord(id, borrowNo);
         // 非管理员只能操作本人记录
-        if (operatorUserType != 3 && !record.getUserId().equals(operatorUserId)) {
+        if (operatorUserType != UserType.ADMIN && !record.getUserId().equals(operatorUserId)) {
             throw new BusinessException(403, "只能归还本人借阅的图书");
         }
-        if (record.getStatus() != 1 && record.getStatus() != 3) {
+        if (record.getStatus() != BorrowStatus.BORROWING && record.getStatus() != BorrowStatus.OVERDUE) {
             throw new BusinessException("该记录状态不可归还");
         }
         LocalDateTime now = LocalDateTime.now();
-        if (operatorUserType == 3) {
+        if (operatorUserType == UserType.ADMIN) {
             // 管理员直接归还，罚款按当前时间结算
             return completeReturn(record, now, operatorUserId, "已归还（管理员确认）");
         }
         // 用户发起归还申请，进入待确认归还
         borrowMapper.updateReturnRequest(record.getId(), now, "待确认归还");
-        record.setStatus(5);
+        record.setStatus(BorrowStatus.PENDING_RETURN_CONFIRM);
         record.setReturnRequestTime(now);
         record.setRemark("待确认归还");
         return record;
     }
 
     /**
-     * 归还确认（管理员）：实物核对后完成归还 5 → 2
-     * 逾期罚款以「用户申请归还时间」为基准计算
+     * 归还确认（管理员）：实物核对后完成归还 5 → 2。
+     * 逾期罚款以「用户申请归还时间」为基准计算。
+     *
+     * @throws BusinessException(403) 非管理员
+     * @throws BusinessException(400) 记录不存在 / 非 {@link BorrowStatus#PENDING_RETURN_CONFIRM} 状态
      */
     @Transactional
     public Borrow confirmReturn(Long id, String borrowNo) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             throw new BusinessException(403, "仅管理员可确认归还");
         }
         Borrow record = findRecord(id, borrowNo);
-        if (record.getStatus() != 5) {
+        if (record.getStatus() != BorrowStatus.PENDING_RETURN_CONFIRM) {
             throw new BusinessException("该记录非待确认归还状态");
         }
         LocalDateTime effective = record.getReturnRequestTime() != null
@@ -286,22 +325,26 @@ public class BorrowService {
     }
 
     /**
-     * 驳回归还申请（管理员）：未收到书 / 图书污损等
-     * 状态按是否超期回落到 1 借阅中 / 3 已逾期，逾期继续计算
+     * 驳回归还申请（管理员）：未收到书 / 图书污损等。
+     * 状态按是否超期回落到 1 借阅中 / 3 已逾期，逾期继续计算。
+     *
+     * @param reason 驳回原因（写入备注，可为空）
+     * @throws BusinessException(403) 非管理员
+     * @throws BusinessException(400) 记录不存在 / 非 {@link BorrowStatus#PENDING_RETURN_CONFIRM} 状态
      */
     @Transactional
     public Borrow rejectReturn(Long id, String borrowNo, String reason) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             throw new BusinessException(403, "仅管理员可驳回归还申请");
         }
         Borrow record = findRecord(id, borrowNo);
-        if (record.getStatus() != 5) {
+        if (record.getStatus() != BorrowStatus.PENDING_RETURN_CONFIRM) {
             throw new BusinessException("该记录非待确认归还状态");
         }
         LocalDateTime now = LocalDateTime.now();
         boolean overdue = record.getDueTime() != null && record.getDueTime().isBefore(now);
-        int backStatus = overdue ? 3 : 1;
+        int backStatus = overdue ? BorrowStatus.OVERDUE : BorrowStatus.BORROWING;
         String remark = "归还申请被驳回" + (reason == null || reason.isBlank() ? "" : "：" + reason);
         borrowMapper.updateReturnReject(record.getId(), backStatus, remark);
         record.setStatus(backStatus);
@@ -332,28 +375,30 @@ public class BorrowService {
                 fine.setAmount(libraryConfigService.getFineRatePerDay()
                         .multiply(java.math.BigDecimal.valueOf(days)));
                 fine.setReason("逾期归还");
-                fine.setStatus(0);
+                fine.setStatus(FineStatus.UNPAID);
                 fineMapper.insert(fine);
                 remark = remark + "，逾期罚款已生成";
             }
         }
         LocalDateTime now = LocalDateTime.now();
-        borrowMapper.updateReturn(record.getId(), now, 2, remark, adminId);
+        borrowMapper.updateReturn(record.getId(), now, BorrowStatus.RETURNED, remark, adminId);
         bookMapper.increaseAvailable(record.getBookId(), 1);
-        record.setStatus(2);
+        record.setStatus(BorrowStatus.RETURNED);
         record.setReturnTime(now);
         record.setRemark(remark);
         return record;
     }
 
     /**
-     * 批量办理（管理员，柜台统一事务入口）
+     * 批量办理（管理员，柜台统一事务入口）。
      * 取书 / 归还 / 归还确认本质是同一笔柜台事务，仅目的不同，
-     * 按记录状态自动分流：0 待取书 → 取书；1/3 → 直接归还；5 → 归还确认
+     * 按记录状态自动分流：0 待取书 → 取书；1/3 → 直接归还；5 → 归还确认。
+     *
+     * @throws BusinessException(403) 非管理员
      */
     public PickupResultVo batchProcess(List<Long> ids, List<String> borrowNos) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3) {
+        if (cu.getUserType() != UserType.ADMIN) {
             throw new BusinessException(403, "仅管理员可批量办理");
         }
         return batchProcess(ids, borrowNos, cu.getUserId());
@@ -397,15 +442,15 @@ public class BorrowService {
             result.put("userName", record.getUserName());
             String action;
             switch (record.getStatus()) {
-                case 0 -> {
+                case BorrowStatus.PENDING_PICKUP -> {
                     doPickup(record, adminId);
                     action = "pickup";
                 }
-                case 1, 3 -> {
+                case BorrowStatus.BORROWING, BorrowStatus.OVERDUE -> {
                     completeReturn(record, LocalDateTime.now(), adminId, "已归还（柜台办理）");
                     action = "return";
                 }
-                case 5 -> {
+                case BorrowStatus.PENDING_RETURN_CONFIRM -> {
                     LocalDateTime effective = record.getReturnRequestTime() != null
                             ? record.getReturnRequestTime() : LocalDateTime.now();
                     completeReturn(record, effective, adminId, "已归还");
@@ -424,7 +469,10 @@ public class BorrowService {
     }
 
     /**
-     * 续借
+     * 续借（以当前登录人身份）。
+     *
+     * @throws BusinessException(403) 非管理员续借他人记录
+     * @throws BusinessException(400) 记录不存在 / 非借阅中 / 次数用完 / 有逾期未还
      */
     @Transactional
     public Borrow renew(Long id, String borrowNo) {
@@ -434,7 +482,10 @@ public class BorrowService {
 
     /**
      * 续借（显式操作人，供 AI 工具在无 ThreadLocal 的异步线程中调用）。
-     * 非管理员只能续借本人记录。
+     * 非管理员只能续借本人记录；应还时间顺延借阅人类型的续借天数。
+     *
+     * @throws BusinessException(403) 非管理员续借他人记录
+     * @throws BusinessException(400) 记录不存在 / 非借阅中 / 次数用完 / 有逾期未还
      */
     @Transactional
     public Borrow renew(Long operatorUserId, Integer operatorUserType, Long id, String borrowNo) {
@@ -449,10 +500,10 @@ public class BorrowService {
         if (record == null) {
             throw new BusinessException("借阅记录不存在");
         }
-        if (operatorUserType != 3 && !record.getUserId().equals(operatorUserId)) {
+        if (operatorUserType != UserType.ADMIN && !record.getUserId().equals(operatorUserId)) {
             throw new BusinessException(403, "只能续借本人借阅的图书");
         }
-        if (record.getStatus() != 1) {
+        if (record.getStatus() != BorrowStatus.BORROWING) {
             throw new BusinessException("只有借阅中的记录可续借");
         }
         if (record.getRenewCount() >= record.getRenewMaxCount()) {
@@ -474,7 +525,8 @@ public class BorrowService {
     }
 
     /**
-     * 借阅额度
+     * 当前读者的借阅额度概览：上限、已用、剩余、逾期数、是否可借。
+     * 管理员账号（无借阅额度配置）返回全零且 canBorrow=false。
      */
     public BorrowQuotaVo quota() {
         CurrentUser cu = CurrentUser.get();
@@ -489,9 +541,10 @@ public class BorrowService {
             vo.setCanBorrow(false);
             return vo;
         }
-        int used = borrowMapper.countByUserAndStatuses(user.getId(), List.of(0, 1, 5));
+        int used = borrowMapper.countByUserAndStatuses(user.getId(),
+                List.of(BorrowStatus.PENDING_PICKUP, BorrowStatus.BORROWING, BorrowStatus.PENDING_RETURN_CONFIRM));
         List<Borrow> overdue = borrowMapper.selectOverduePending(user.getId());
-        int holding = (int) overdue.stream().filter(b -> b.getStatus() == 3).count();
+        int holding = (int) overdue.stream().filter(b -> b.getStatus() == BorrowStatus.OVERDUE).count();
         vo.setMaxBooks(limit.getMaxBooks());
         vo.setUsed(used);
         vo.setRemaining(Math.max(0, limit.getMaxBooks() - used));
@@ -511,14 +564,15 @@ public class BorrowService {
      */
     public String checkBorrowable(Long userId, Long bookId) {
         User user = userMapper.selectById(userId);
-        if (user == null || user.getStatus() != 1) {
+        if (user == null || user.getStatus() != EnabledStatus.ENABLED) {
             return "用户不存在或已禁用，无法办理借阅";
         }
         BorrowLimit limit = borrowLimitMapper.selectByType(user.getUserType());
         if (limit == null) {
             return "当前账号类型不可借阅";
         }
-        int used = borrowMapper.countByUserAndStatuses(userId, List.of(0, 1, 5));
+        int used = borrowMapper.countByUserAndStatuses(userId,
+                List.of(BorrowStatus.PENDING_PICKUP, BorrowStatus.BORROWING, BorrowStatus.PENDING_RETURN_CONFIRM));
         if (used >= limit.getMaxBooks()) {
             return "借阅额度已用满（" + used + "/" + limit.getMaxBooks() + " 本），请先归还部分图书后再申请";
         }
@@ -538,14 +592,7 @@ public class BorrowService {
 
     /** 在借状态文案（同书查重的提示语用） */
     private String activeStateText(Integer status) {
-        if (status == null) return "在借";
-        return switch (status) {
-            case 0 -> "待取书";
-            case 1 -> "借阅中";
-            case 3 -> "已逾期";
-            case 5 -> "待确认归还";
-            default -> "在借";
-        };
+        return BorrowStatus.label(status);
     }
 
     /**
@@ -553,8 +600,8 @@ public class BorrowService {
      * 避免笼统的「有逾期未还」让读者误以为是历史罚款未缴清。
      */
     private String overdueBlockMessage(List<Borrow> overdue) {
-        String holding = titles(overdue.stream().filter(b -> b.getStatus() == 3).toList());
-        String pending = titles(overdue.stream().filter(b -> b.getStatus() != 3).toList());
+        String holding = titles(overdue.stream().filter(b -> b.getStatus() == BorrowStatus.OVERDUE).toList());
+        String pending = titles(overdue.stream().filter(b -> b.getStatus() != BorrowStatus.OVERDUE).toList());
         StringBuilder msg = new StringBuilder();
         if (!holding.isEmpty()) {
             msg.append("您有逾期未还图书 ").append(holding).append("，请先归还后再借阅");

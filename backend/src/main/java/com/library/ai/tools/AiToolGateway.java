@@ -9,6 +9,7 @@ import com.library.borrow.mapper.BorrowLimitMapper;
 import com.library.borrow.mapper.BorrowMapper;
 import com.library.borrow.mapper.FineMapper;
 import com.library.borrow.service.BorrowService;
+import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.notify.mapper.NotificationMapper;
 import com.library.notify.service.NotificationService;
@@ -21,7 +22,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
- * AI 工具门面（从 AiService 迁出的关键解耦点）。
+ * AI 工具门面。
  * <p>
  * 职责域：AiToolContext 构建、ReaderTools/AdminTools 实例化、
  * 已确认写操作的统一执行入口。业务域的全部 Mapper/Service 依赖到此处为止——
@@ -46,7 +47,7 @@ public class AiToolGateway {
     @Autowired private RecommendService recommendService;
     @Autowired private ObjectMapper objectMapper;
 
-    /** 构造工具依赖上下文（与原 AiService.buildToolContext 一致） */
+    /** 构造工具依赖上下文 */
     public AiToolContext buildToolContext() {
         return new AiToolContext(
                 borrowMapper, bookMapper, fineMapper, announcementMapper,
@@ -55,7 +56,7 @@ public class AiToolGateway {
                 recommendService, objectMapper);
     }
 
-    /** 当前登录用户的类型（3=管理员） */
+    /** 当前登录用户的类型（见 {@link UserType}，管理员为 {@link UserType#ADMIN}） */
     public Integer currentUserType() {
         CurrentUser cu = CurrentUser.get();
         return cu == null ? null : cu.getUserType();
@@ -84,7 +85,7 @@ public class AiToolGateway {
      */
     public Object executeConfirmed(Long userId, String toolName, java.util.Map<String, Object> args) {
         Integer userType = currentUserType();
-        boolean admin = userType != null && userType == 3;
+        boolean admin = userType != null && userType == UserType.ADMIN;
         return switch (toolName) {
             case "applyBorrow" -> readerTools(userId).applyBorrowConfirmed(
                     str(args.get("bookTitle")), blankToNull(str(args.get("isbn"))));

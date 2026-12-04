@@ -3,6 +3,7 @@ package com.library.ai.tools;
 import com.library.book.entity.Announcement;
 import com.library.book.entity.Book;
 import com.library.book.entity.Category;
+import com.library.common.EnabledStatus;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 
@@ -39,7 +40,7 @@ public class CommonTools extends BaseLibraryTools {
     /** 深度优先展开启用状态的分类（禁用分类连同其子树一并跳过） */
     private void flattenEnabled(List<Category> nodes, List<Map<String, Object>> out) {
         for (Category c : nodes) {
-            if (c.getStatus() != null && c.getStatus() == 0) {
+            if (c.getStatus() != null && c.getStatus() == EnabledStatus.DISABLED) {
                 continue;
             }
             Map<String, Object> m = new LinkedHashMap<>();

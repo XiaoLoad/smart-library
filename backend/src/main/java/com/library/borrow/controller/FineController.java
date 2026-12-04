@@ -1,9 +1,11 @@
 package com.library.borrow.controller;
 
+import com.library.common.FineStatus;
 import com.library.common.Result;
 import com.library.common.IdRequest;
 import com.library.borrow.entity.Fine;
 import com.library.borrow.mapper.FineMapper;
+import com.library.common.UserType;
 import com.library.security.CurrentUser;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
@@ -25,7 +27,7 @@ public class FineController {
     @GetMapping("/list")
     public Result<Map<String, Object>> list() {
         CurrentUser cu = CurrentUser.get();
-        boolean isAdmin = cu.getUserType() == 3;
+        boolean isAdmin = cu.getUserType() == UserType.ADMIN;
         List<Fine> list = fineMapper.selectList(cu.getUserId(), isAdmin);
         // 返回浅拷贝避免前端引用比对问题
         return Result.success(Map.of("list", list, "total", list.size()));
@@ -38,13 +40,13 @@ public class FineController {
             return Result.error(400, "罚款记录不存在");
         }
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != 3 && !fine.getUserId().equals(cu.getUserId())) {
+        if (cu.getUserType() != UserType.ADMIN && !fine.getUserId().equals(cu.getUserId())) {
             return Result.error(403, "只能缴纳本人罚款");
         }
-        if (fine.getStatus() == 1) {
+        if (fine.getStatus() == FineStatus.PAID) {
             return Result.error(400, "该罚款已缴纳");
         }
-        fineMapper.updatePaid(fine.getId(), LocalDateTime.now(), 1);
+        fineMapper.updatePaid(fine.getId(), LocalDateTime.now(), FineStatus.PAID);
         return Result.success("缴费成功", null);
     }
 }

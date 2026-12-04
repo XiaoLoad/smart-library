@@ -10,6 +10,8 @@ import com.library.ai.chat.mapper.AiMessageMapper;
 import com.library.ai.model.AiConfig;
 import com.library.ai.model.AiModelFactory;
 import com.library.ai.tools.PermissionMode;
+import com.library.common.EnabledStatus;
+import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.security.CurrentUser;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -69,7 +71,7 @@ public class AiSessionService {
         if (!target.code().equalsIgnoreCase(mode == null ? "" : mode.trim())) {
             throw new BusinessException(400, "未知权限档位：" + mode + "（可选 confirm/batch/auto）");
         }
-        if (target == PermissionMode.AUTO && (userType == null || userType != 3)) {
+        if (target == PermissionMode.AUTO && (userType == null || userType != UserType.ADMIN)) {
             throw new BusinessException(403, "自动执行档仅管理员可用");
         }
         conversationMapper.updatePermissionMode(conversationId, target.code());
@@ -85,7 +87,7 @@ public class AiSessionService {
         c.setUserId(cu.getUserId());
         c.setTitle("新对话");
         c.setModel(cfg.model());
-        c.setStatus(1);
+        c.setStatus(EnabledStatus.ENABLED);
         c.setCreateTime(LocalDateTime.now());
         conversationMapper.insert(c);
         return c;

@@ -2,9 +2,11 @@ package com.library.ai.controller;
 
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
+import com.library.common.EnabledStatus;
 import com.library.common.PageClamp;
 import com.library.common.PageResult;
 import com.library.common.Result;
+import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.ai.dto.RagConfigRequest;
 import com.library.ai.dto.RagTextRequest;
@@ -57,7 +59,7 @@ public class RagController {
     /** 仅管理员可操作 */
     private void requireAdmin() {
         CurrentUser cu = CurrentUser.get();
-        if (cu == null || cu.getUserType() == null || cu.getUserType() != 3) {
+        if (cu == null || cu.getUserType() == null || cu.getUserType() != UserType.ADMIN) {
             throw new BusinessException(403, "仅管理员可操作");
         }
     }
@@ -117,7 +119,8 @@ public class RagController {
     @PutMapping("/documents/{id}/status")
     public Result<Void> updateStatus(@PathVariable Long id, @RequestParam Integer status) {
         requireAdmin();
-        ragIndexService.setDocumentStatus(id, status != null && status == 1 ? 1 : 0);
+        ragIndexService.setDocumentStatus(id, status != null && status == EnabledStatus.ENABLED
+                ? EnabledStatus.ENABLED : EnabledStatus.DISABLED);
         return Result.success("状态已更新", null);
     }
 

@@ -1,5 +1,7 @@
 package com.library.security;
 
+import com.library.common.EnabledStatus;
+import com.library.common.UserType;
 import com.library.user.entity.User;
 import com.library.user.mapper.UserMapper;
 import io.jsonwebtoken.Claims;
@@ -16,7 +18,7 @@ import java.io.IOException;
  * <p>
  * 除验签外，每次请求回查 users 表校验账号实时状态：
  * <ul>
- *   <li>账号被禁用（status != 1）→ 立即拒绝，旧 token 即刻失效；</li>
+ *   <li>账号被禁用（status 非 {@link EnabledStatus#ENABLED}）→ 立即拒绝，旧 token 即刻失效；</li>
  *   <li>账号被删除 → 拒绝；</li>
  *   <li>角色（userType）以库中当前值为准——管理员被降权后旧 token 里的
  *       userType=3 不再生效，权限口径始终与 DB 一致。</li>
@@ -49,7 +51,7 @@ public class JwtInterceptor implements HandlerInterceptor {
             Long userId = Long.valueOf(claims.getSubject());
             // 实时校验账号状态与角色：禁用/删除/降权后旧 token 立即失效
             User user = userMapper.selectById(userId);
-            if (user == null || user.getStatus() == null || user.getStatus() != 1) {
+            if (user == null || user.getStatus() == null || user.getStatus() != EnabledStatus.ENABLED) {
                 writeUnauthorized(resp, "账号不存在或已被禁用");
                 return false;
             }
