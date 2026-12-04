@@ -1,17 +1,23 @@
 package com.library.ai.controller;
 
+import com.library.common.PageResult;
 import com.library.common.Result;
 import com.library.common.exception.BusinessException;
 import com.library.ai.dto.AiBatchConfirmRequest;
 import com.library.ai.dto.AiCardDecisionRequest;
 import com.library.ai.dto.AiChatRequest;
 import com.library.ai.dto.AiConfirmRequest;
+import com.library.ai.dto.AiMessagePageVo;
+import com.library.ai.dto.BatchConfirmResultVo;
+import com.library.ai.dto.BranchSiblingsVo;
+import com.library.ai.dto.PendingInteractionVo;
 import com.library.ai.chat.entity.AiConversation;
 import com.library.ai.chat.entity.AiMessage;
 import com.library.ai.chat.mapper.AiConversationMapper;
 import com.library.ai.chat.mapper.AiMessageMapper;
 import com.library.security.CurrentUser;
 import com.library.ai.chat.AiService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
@@ -22,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import com.library.ai.confirm.AiConfirmService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
 /**
@@ -41,15 +48,18 @@ public class AiController {
     @Autowired
     private AiService aiService;
 
+    @Autowired
+    private ObjectMapper objectMapper;
+
     /**
      * 会话列表
      */
     @Operation(summary = "会话列表", description = "当前用户的全部会话（含权限档位，不含已删除）")
     @GetMapping("/conversation/list")
-    public Result<Map<String, Object>> conversationList() {
+    public Result<PageResult<AiConversation>> conversationList() {
         CurrentUser cu = CurrentUser.get();
         List<AiConversation> list = conversationMapper.selectByUserId(cu.getUserId());
-        return Result.success(Map.of("list", list, "total", list.size()));
+        return Result.success(new PageResult<>(list, list.size()));
     }
 
     /**
@@ -63,10 +73,11 @@ public class AiController {
             description = "游标分页：beforeId 传最老已加载消息的 id 返回更早一页，为空取最新一页；"
                     + "隐藏机制消息（系统回执/续跑）不返回；hasMore 表示可能还有更早消息。仅本人会话可查。")
     @GetMapping("/message/list")
-    public Result<Map<String, Object>> messageList(
-            @RequestParam Long conversationId,
+    public Result<AiMessagePageVo> messageList(
+            @Parameter(description = "会话 ID") @RequestParam Long conversationId,
+            @Parameter(description = "游标：传最老已加载消息的 id 返回更早一页；为空取最新一页")
             @RequestParam(required = false) Long beforeId,
-            @RequestParam(defaultValue = "20") int pageSize) {
+            @Parameter(description = "每页条数，默认 20，上限 100") @RequestParam(defaultValue = "20") int pageSize) {
         // 归属校验：会话不存在或非本人会话一律拒绝（管理员亦只读自己的会话，与全站无跨用户读入口保持一致）
         AiConversation conv = conversationMapper.selectById(conversationId);
         if (conv == null) {
@@ -82,7 +93,11 @@ public class AiController {
         List<AiMessage> list = messageMapper.selectVisibleHistoryPage(conversationId, beforeId, pageSize);
         int total = messageMapper.countVisibleByConversationId(conversationId);
         // hasMore：本页满页即可能还有更早消息；前端亦可用 loadedCount < total 判定
-        return Result.success(Map.of("list", list, "total", total, "hasMore", list.size() == pageSize));
+        AiMessagePageVo data = new AiMessagePageVo();
+        data.setList(list);
+        data.setTotal(total);
+        data.setHasMore(list.size() == pageSize);
+        return Result.success(data);
     }
 
     /**
@@ -99,7 +114,7 @@ public class AiController {
      */
     @Operation(summary = "删除会话", description = "软删除，含全部消息；仅本人会话可删")
     @DeleteMapping("/conversation/{id}")
-    public Result<Void> deleteConversation(@PathVariable Long id) {
+    public Result<Void> deleteConversation(@Parameter(description = "会话 ID") @PathVariable Long id) {
         aiService.deleteConversation(id);
         return Result.success("已删除", null);
     }
@@ -132,10 +147,11 @@ public class AiController {
      */
     @Operation(summary = "分支列表", description = "查询一轮对话的兄弟分支（编辑重发/重新生成历史），消息无分组时懒初始化")
     @GetMapping("/message/{id}/branches")
-    public Result<Map<String, Object>> branchSiblings(@PathVariable Long id,
-                                                      @RequestParam Long conversationId) {
+    public Result<BranchSiblingsVo> branchSiblings(@Parameter(description = "用户消息 ID") @PathVariable Long id,
+                                                   @Parameter(description = "会话 ID") @RequestParam Long conversationId) {
         CurrentUser cu = CurrentUser.get();
-        return Result.success(aiService.branchSiblings(conversationId, cu.getUserId(), id));
+        Map<String, Object> data = aiService.branchSiblings(conversationId, cu.getUserId(), id);
+        return Result.success(objectMapper.convertValue(data, BranchSiblingsVo.class));
     }
 
     /**
@@ -144,9 +160,9 @@ public class AiController {
      */
     @Operation(summary = "切换激活分支", description = "同组其余分支置为非激活，模型上下文与历史查询均按激活态过滤")
     @PostMapping("/message/{id}/switch-branch")
-    public Result<Void> switchBranch(@PathVariable Long id,
-                                     @RequestParam Long conversationId,
-                                     @RequestParam String groupKey) {
+    public Result<Void> switchBranch(@Parameter(description = "目标用户消息 ID") @PathVariable Long id,
+                                     @Parameter(description = "会话 ID") @RequestParam Long conversationId,
+                                     @Parameter(description = "分支分组标识") @RequestParam String groupKey) {
         CurrentUser cu = CurrentUser.get();
         aiService.switchBranch(conversationId, cu.getUserId(), groupKey, id);
         return Result.success("已切换", null);
@@ -179,9 +195,11 @@ public class AiController {
      */
     @Operation(summary = "批量授权确认", description = "batch 档位授权卡的回调；按保存的批次顺序逐项执行，部分失败不影响已成功项")
     @PostMapping("/confirm/batch")
-    public Result<Map<String, Object>> confirmBatch(@Valid @RequestBody AiBatchConfirmRequest req) {
+    public Result<BatchConfirmResultVo> confirmBatch(@Valid @RequestBody AiBatchConfirmRequest req) {
         CurrentUser cu = CurrentUser.get();
-        return Result.success(aiService.confirmBatchWrite(req.getToken(), cu.getUserId(), req.getConversationId()));
+        Map<String, Object> data = aiService.confirmBatchWrite(
+                req.getToken(), cu.getUserId(), req.getConversationId());
+        return Result.success(objectMapper.convertValue(data, BatchConfirmResultVo.class));
     }
 
     /**
@@ -209,7 +227,7 @@ public class AiController {
 
     @Operation(summary = "会话待确认的授权请求", description = "前端刷新/切页回来时据此恢复「等待确认」的授权卡；仅本人会话可查")
     @GetMapping("/conversation/{id}/pending")
-    public Result<List<Map<String, Object>>> pendingInteractions(@PathVariable Long id) {
+    public Result<List<PendingInteractionVo>> pendingInteractions(@Parameter(description = "会话 ID") @PathVariable Long id) {
         AiConversation conv = conversationMapper.selectById(id);
         if (conv == null) {
             throw new BusinessException(404, "会话不存在");
@@ -218,16 +236,16 @@ public class AiController {
         if (conv.getUserId() == null || !conv.getUserId().equals(cu.getUserId())) {
             throw new BusinessException(403, "无权查看该会话");
         }
-        List<Map<String, Object>> list = new java.util.ArrayList<>();
+        List<PendingInteractionVo> list = new java.util.ArrayList<>();
         for (com.library.ai.confirm.AiConfirmService.PendingConfirm pc
                 : aiConfirmService.listPending(id, cu.getUserId())) {
-            Map<String, Object> item = new java.util.LinkedHashMap<>();
-            item.put("token", pc.token());
-            item.put("tool", pc.toolName());
-            item.put("title", pc.title());
-            item.put("rows", pc.rows() == null ? List.of() : pc.rows());
-            item.put("ttlSeconds", 60);
-            item.put("createdAt", pc.createdAt());
+            PendingInteractionVo item = new PendingInteractionVo();
+            item.setToken(pc.token());
+            item.setTool(pc.toolName());
+            item.setTitle(pc.title());
+            item.setRows(pc.rows() == null ? List.of() : pc.rows());
+            item.setTtlSeconds(60);
+            item.setCreatedAt(pc.createdAt());
             list.add(item);
         }
         return Result.success(list);
@@ -242,7 +260,8 @@ public class AiController {
     @Operation(summary = "设置权限档位",
             description = "confirm 逐笔确认 / batch 批量授权 / auto 自动执行；auto 仅管理员可切换到，降档不受限。仅会话本人可设置。")
     @PostMapping("/conversation/{id}/permission-mode")
-    public Result<Void> setPermissionMode(@PathVariable Long id, @RequestParam String mode) {
+    public Result<Void> setPermissionMode(@Parameter(description = "会话 ID") @PathVariable Long id,
+                                          @Parameter(description = "权限档位：confirm/batch/auto") @RequestParam String mode) {
         CurrentUser cu = CurrentUser.get();
         aiService.setPermissionMode(id, cu.getUserId(), cu.getUserType(), mode);
         return Result.success("权限档位已更新", null);

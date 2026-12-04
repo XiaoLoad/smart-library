@@ -1,5 +1,6 @@
 package com.library.ai.dto;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 /**
@@ -9,15 +10,16 @@ import lombok.Data;
  * （由后端在重建索引后回写）。
  */
 @Data
+@Schema(description = "RAG 参数更新请求（管理员，字段留空=保持原值）")
 public class RagConfigRequest {
-    /** RAG 总开关 */
+    @Schema(description = "RAG 总开关（false 时对话不注入知识库内容）", example = "true")
     private Boolean enabled;
-    /** 检索返回片段数 */
+    @Schema(description = "检索返回片段数（1~20）", example = "5")
     private Integer maxResults;
-    /** 相似度下限 */
+    @Schema(description = "相似度下限（0~1，低于该分数的片段不返回）", example = "0.5")
     private Double minScore;
-    /** 切片字数 */
+    @Schema(description = "切片字数（100~2000，修改后需全量重建索引）", example = "500")
     private Integer chunkSize;
-    /** 切片重叠字数 */
+    @Schema(description = "切片重叠字数（0 ≤ overlap < chunkSize）", example = "50")
     private Integer chunkOverlap;
 }

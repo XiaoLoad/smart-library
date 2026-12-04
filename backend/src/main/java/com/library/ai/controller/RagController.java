@@ -9,6 +9,9 @@ import com.library.common.Result;
 import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.ai.dto.RagConfigRequest;
+import com.library.ai.dto.RagConfigVo;
+import com.library.ai.dto.RagIndexResultVo;
+import com.library.ai.dto.RagSearchItemVo;
 import com.library.ai.dto.RagTextRequest;
 import com.library.ai.rag.entity.RagDocument;
 import com.library.ai.rag.entity.RagSegment;
@@ -32,6 +35,7 @@ import java.util.Map;
 import com.library.ai.rag.RagSearchResult;
 import com.library.ai.rag.RagSource;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
 /**
@@ -74,10 +78,11 @@ public class RagController {
      */
     @Operation(summary = "文档列表（管理员）", description = "分页，可按标题关键词与可见范围（public/admin）过滤")
     @GetMapping("/documents")
-    public Result<PageResult<RagDocument>> listDocuments(@RequestParam(defaultValue = "1") Integer page,
-                                                         @RequestParam(defaultValue = "10") Integer size,
-                                                         @RequestParam(required = false) String keyword,
-                                                         @RequestParam(required = false) String scope) {
+    public Result<PageResult<RagDocument>> listDocuments(
+            @Parameter(description = "页码，从 1 开始") @RequestParam(defaultValue = "1") Integer page,
+            @Parameter(description = "每页条数") @RequestParam(defaultValue = "10") Integer size,
+            @Parameter(description = "标题关键词") @RequestParam(required = false) String keyword,
+            @Parameter(description = "可见范围：public-读者可见，admin-仅管理员") @RequestParam(required = false) String scope) {
         requireAdmin();
         PageHelper.startPage(PageClamp.page(page), PageClamp.size(size));
         List<RagDocument> list = documentMapper.selectPage(keyword, scope);
@@ -91,9 +96,10 @@ public class RagController {
     @Operation(summary = "上传文档（管理员）",
             description = "仅支持 txt/md 文本文件；只解析文本入库，不保存原文件。title 缺省取文件名（去扩展名）。")
     @PostMapping("/documents/upload")
-    public Result<RagDocument> uploadDocument(@RequestParam("file") MultipartFile file,
-                                              @RequestParam(required = false) String title,
-                                              @RequestParam(defaultValue = "public") String scope) {
+    public Result<RagDocument> uploadDocument(
+            @Parameter(description = "txt/md 文本文件") @RequestParam("file") MultipartFile file,
+            @Parameter(description = "文档标题，缺省取文件名（去扩展名）") @RequestParam(required = false) String title,
+            @Parameter(description = "可见范围：public-读者可见，admin-仅管理员") @RequestParam(defaultValue = "public") String scope) {
         requireAdmin();
         if (file == null || file.isEmpty()) {
             throw new BusinessException(400, "请选择要上传的文件");
@@ -125,7 +131,8 @@ public class RagController {
      */
     @Operation(summary = "启停文档（管理员）", description = "停用后立即不再被检索命中，片段保留；重新启用按原向量回填索引。status：1 启用 / 0 停用")
     @PutMapping("/documents/{id}/status")
-    public Result<Void> updateStatus(@PathVariable Long id, @RequestParam Integer status) {
+    public Result<Void> updateStatus(@Parameter(description = "文档 ID") @PathVariable Long id,
+                                     @Parameter(description = "状态：1-启用，0-停用") @RequestParam Integer status) {
         requireAdmin();
         ragIndexService.setDocumentStatus(id, status != null && status == EnabledStatus.ENABLED
                 ? EnabledStatus.ENABLED : EnabledStatus.DISABLED);
@@ -137,7 +144,7 @@ public class RagController {
      */
     @Operation(summary = "删除文档（管理员）", description = "连带删除片段并移出内存索引")
     @DeleteMapping("/documents/{id}")
-    public Result<Void> deleteDocument(@PathVariable Long id) {
+    public Result<Void> deleteDocument(@Parameter(description = "文档 ID") @PathVariable Long id) {
         requireAdmin();
         ragIndexService.remove(id);
         return Result.success("文档已删除", null);
@@ -148,11 +155,11 @@ public class RagController {
      */
     @Operation(summary = "重建单篇索引（管理员）", description = "按当前切分参数重新切分与嵌入，返回片段数；文档须为启用状态且已保存原文")
     @PostMapping("/documents/{id}/reindex")
-    public Result<Map<String, Object>> reindexDocument(@PathVariable Long id) {
+    public Result<RagIndexResultVo> reindexDocument(@Parameter(description = "文档 ID") @PathVariable Long id) {
         requireAdmin();
         int count = ragIndexService.reindex(id);
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("segmentCount", count);
+        RagIndexResultVo data = new RagIndexResultVo();
+        data.setSegmentCount(count);
         return Result.success("索引已重建", data);
     }
 
@@ -161,11 +168,11 @@ public class RagController {
      */
     @Operation(summary = "全量重建索引（管理员）", description = "切换切分参数或 embedding 模型后使用，返回总片段数")
     @PostMapping("/rebuild")
-    public Result<Map<String, Object>> rebuildAll() {
+    public Result<RagIndexResultVo> rebuildAll() {
         requireAdmin();
         int count = ragIndexService.rebuildAll();
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("segmentCount", count);
+        RagIndexResultVo data = new RagIndexResultVo();
+        data.setSegmentCount(count);
         return Result.success("全量重建完成", data);
     }
 
@@ -174,7 +181,7 @@ public class RagController {
      */
     @Operation(summary = "文档片段明细（管理员）")
     @GetMapping("/documents/{id}/segments")
-    public Result<List<RagSegment>> listSegments(@PathVariable Long id) {
+    public Result<List<RagSegment>> listSegments(@Parameter(description = "文档 ID") @PathVariable Long id) {
         requireAdmin();
         return Result.success(segmentMapper.listByDocumentId(id));
     }
@@ -196,26 +203,28 @@ public class RagController {
             description = "输入 query 返回 Top N 片段与相似度分数（实现暴露分数时），验证切分与阈值调参效果。"
                     + "scope 传 public 可模拟读者视角，验证 admin 文档不会被读者检索到。")
     @PostMapping("/search-test")
-    public Result<List<Map<String, Object>>> searchTest(@RequestParam String query,
-                                                        @RequestParam(required = false) Integer maxResults,
-                                                        @RequestParam(required = false) Double minScore,
-                                                        @RequestParam(required = false) String scope) {
+    public Result<List<RagSearchItemVo>> searchTest(
+            @Parameter(description = "检索问句") @RequestParam String query,
+            @Parameter(description = "返回片段数（缺省用配置值）") @RequestParam(required = false) Integer maxResults,
+            @Parameter(description = "相似度下限（缺省用配置值）") @RequestParam(required = false) Double minScore,
+            @Parameter(description = "可见范围过滤：public 可模拟读者视角；不传表示不过滤")
+            @RequestParam(required = false) String scope) {
         requireAdmin();
         com.library.ai.rag.RagSearchResult result = ragRetriever.retrieve(
                 query,
                 maxResults != null ? maxResults : -1,
                 minScore != null ? minScore : -1,
                 scope == null || scope.isBlank() ? null : scope);
-        List<Map<String, Object>> list = new ArrayList<>();
+        List<RagSearchItemVo> list = new ArrayList<>();
         for (com.library.ai.rag.RagSource s : result.sources()) {
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("sourceNo", s.sourceNo());
-            item.put("docTitle", s.docTitle());
-            item.put("content", s.snippet());
+            RagSearchItemVo item = new RagSearchItemVo();
+            item.setSourceNo(s.sourceNo());
+            item.setDocTitle(s.docTitle());
+            item.setContent(s.snippet());
             // 相似度分数：检索实现暴露时返回（前端展示 0~1 并按分数排序），
             // 实现不暴露分数时为 null，前端显示为占位
-            item.put("score", s.score());
-            item.put("truncated", result.truncated());
+            item.setScore(s.score());
+            item.setTruncated(result.truncated());
             list.add(item);
         }
         return Result.success(list);
@@ -228,13 +237,13 @@ public class RagController {
      */
     @Operation(summary = "读取 RAG 配置（管理员）", description = "返回检索参数、切分参数与当前索引就绪状态/已索引片段数")
     @GetMapping("/config")
-    public Result<Map<String, Object>> getConfig() {
+    public Result<RagConfigVo> getConfig() {
         requireAdmin();
         LibraryConfigService.RagConfig cfg = configService.getRagConfig();
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("config", cfg);
-        data.put("ready", ragIndexService.isReady());
-        data.put("indexedSegmentCount", ragIndexService.indexedSegmentCount());
+        RagConfigVo data = new RagConfigVo();
+        data.setConfig(cfg);
+        data.setReady(ragIndexService.isReady());
+        data.setIndexedSegmentCount(ragIndexService.indexedSegmentCount());
         return Result.success(data);
     }
 

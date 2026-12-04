@@ -3,9 +3,11 @@ package com.library.book.controller;
 import com.library.common.Result;
 import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
+import com.library.book.dto.UploadImageVo;
 import com.library.security.CurrentUser;
 import com.library.book.service.ImageBase64Service;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -59,7 +61,9 @@ public class FileController {
             description = "multipart/form-data，字段名 file。限制：≤5MB，仅 jpg/jpeg/png/webp/gif，"
                     + "且校验文件头魔数防伪装内容；返回可直接访问的 /api/uploads/{filename} 路径。")
     @PostMapping("/upload/image")
-    public Result<Map<String, String>> uploadImage(@RequestParam("file") MultipartFile file) {
+    public Result<UploadImageVo> uploadImage(
+            @Parameter(description = "图片文件（≤5MB，jpg/jpeg/png/webp/gif）")
+            @RequestParam("file") MultipartFile file) {
         CurrentUser cu = CurrentUser.get();
         if (cu.getUserType() != UserType.ADMIN) {
             throw new BusinessException("仅管理员可上传图片");
@@ -91,7 +95,9 @@ public class FileController {
                 Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
             }
             // context-path 为 /api，前端可直接用该路径访问
-            return Result.success("上传成功", Map.of("url", "/api/uploads/" + filename));
+            UploadImageVo data = new UploadImageVo();
+            data.setUrl("/api/uploads/" + filename);
+            return Result.success("上传成功", data);
         } catch (IOException e) {
             throw new BusinessException("图片保存失败，请稍后重试");
         }
@@ -135,8 +141,11 @@ public class FileController {
      * @param w     目标宽度，等比缩放且不放大；&lt;=0 表示按原图编码
      */
     @GetMapping("/file/image-base64")
-    public Result<Map<String, String>> imageBase64(@RequestParam String paths,
-                                                   @RequestParam(defaultValue = "240") int w) {
+    public Result<Map<String, String>> imageBase64(
+            @Parameter(description = "逗号分隔的图片相对路径，如 /api/uploads/covers/1.jpg,/api/uploads/covers/2.jpg")
+            @RequestParam String paths,
+            @Parameter(description = "目标宽度（等比缩放且不放大；<=0 表示按原图编码）")
+            @RequestParam(defaultValue = "240") int w) {
         List<String> list = List.of(paths.split(",")).stream().map(String::trim).filter(s -> !s.isEmpty()).toList();
         if (list.isEmpty()) {
             throw new BusinessException("请指定图片路径");

@@ -23,6 +23,7 @@ import com.library.borrow.dto.BorrowUrgeRequest;
 import com.library.borrow.dto.PickupResultVo;
 import com.library.borrow.dto.UrgeResultVo;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
 /**
@@ -42,10 +43,11 @@ public class BorrowController {
     @Operation(summary = "借阅列表", description = "管理员返回全馆记录，读者仅返回本人记录。status 取值：0 待取书 / 1 借阅中 / 2 已归还 / 3 已逾期 / 4 已取消 / 5 待确认归还")
     @GetMapping("/list")
     public Result<PageResult<Borrow>> list(
-            @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "10") int size,
+            @Parameter(description = "页码，从 1 开始") @RequestParam(defaultValue = "1") int page,
+            @Parameter(description = "每页条数") @RequestParam(defaultValue = "10") int size,
+            @Parameter(description = "借阅状态：0-待取书，1-借阅中，2-已归还，3-已逾期，4-已取消，5-待确认归还")
             @RequestParam(required = false) Integer status,
-            @RequestParam(required = false) String search) {
+            @Parameter(description = "搜索关键词（借阅单号/书名/读者等）") @RequestParam(required = false) String search) {
         return Result.success(borrowService.list(page, size, status, search));
     }
 

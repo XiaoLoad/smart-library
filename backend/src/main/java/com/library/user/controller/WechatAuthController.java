@@ -3,6 +3,7 @@ package com.library.user.controller;
 import com.library.common.Result;
 import com.library.user.dto.LoginResponse;
 import com.library.user.dto.WechatCodeRequest;
+import com.library.user.dto.WechatStatusVo;
 import com.library.security.CurrentUser;
 import com.library.user.service.WechatAuthService;
 import jakarta.validation.Valid;
@@ -15,8 +16,6 @@ import org.springframework.web.bind.annotation.RestController;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
-
-import java.util.Map;
 
 /**
  * 微信小程序登录 / 绑定（读者端）。
@@ -53,8 +52,10 @@ public class WechatAuthController {
 
     @Operation(summary = "微信绑定状态")
     @GetMapping("/wechat-status")
-    public Result<Map<String, Object>> status() {
+    public Result<WechatStatusVo> status() {
         boolean bound = wechatAuthService.isBound(CurrentUser.get().getUserId());
-        return Result.success(Map.of("bound", bound));
+        WechatStatusVo data = new WechatStatusVo();
+        data.setBound(bound);
+        return Result.success(data);
     }
 }

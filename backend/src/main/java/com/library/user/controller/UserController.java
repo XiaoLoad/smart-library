@@ -7,6 +7,7 @@ import com.library.common.PageResult;
 import com.library.common.Result;
 import com.library.common.UserType;
 import com.library.user.dto.UserAddRequest;
+import com.library.user.dto.UserInfoVo;
 import com.library.user.dto.UserProfileUpdateRequest;
 import com.library.user.dto.UserUpdateRequest;
 import com.library.user.dto.UserVo;
@@ -15,6 +16,7 @@ import com.library.user.mapper.UserMapper;
 import com.library.security.CurrentUser;
 import com.library.user.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -40,7 +42,7 @@ public class UserController {
 
     @Operation(summary = "当前用户信息", description = "从 token 解析身份并回查用户表，返回用户基本信息")
     @GetMapping("/info")
-    public Result<Map<String, Object>> info() {
+    public Result<UserInfoVo> info() {
         CurrentUser cu = CurrentUser.get();
         User user = userMapper.selectById(cu.getUserId());
         if (user == null) {
@@ -54,17 +56,17 @@ public class UserController {
                 .roleName(user.getRoleName())
                 .avatar(user.getAvatar())
                 .build();
-        Map<String, Object> data = new HashMap<>();
-        data.put("user", vo);
+        UserInfoVo data = new UserInfoVo();
+        data.setUser(vo);
         return Result.success(data);
     }
 
     @Operation(summary = "读者名录（管理员）", description = "分页返回全部用户（密码脱敏），可按姓名/账号等关键词搜索")
     @GetMapping("/list")
     public Result<PageResult<User>> list(
-            @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "10") int size,
-            @RequestParam(required = false) String keyword) {
+            @Parameter(description = "页码，从 1 开始") @RequestParam(defaultValue = "1") int page,
+            @Parameter(description = "每页条数") @RequestParam(defaultValue = "10") int size,
+            @Parameter(description = "关键词（姓名/账号/学号等）") @RequestParam(required = false) String keyword) {
         if (!isAdmin(CurrentUser.get())) {
             return Result.error(403, "仅管理员可查看读者名录");
         }
@@ -78,7 +80,7 @@ public class UserController {
 
     @Operation(summary = "读者详情（管理员）", description = "密码脱敏返回")
     @GetMapping("/detail")
-    public Result<User> detail(@RequestParam Long id) {
+    public Result<User> detail(@Parameter(description = "用户 ID") @RequestParam Long id) {
         if (!isAdmin(CurrentUser.get())) {
             return Result.error(403, "仅管理员可查看读者详情");
         }

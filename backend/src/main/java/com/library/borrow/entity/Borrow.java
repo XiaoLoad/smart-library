@@ -1,5 +1,6 @@
 package com.library.borrow.entity;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 import java.time.LocalDateTime;
 
@@ -9,43 +10,44 @@ import java.time.LocalDateTime;
  * 状态字段 {@link #status} 的取值与流转见 {@link com.library.common.BorrowStatus}。
  */
 @Data
+@Schema(description = "借阅记录")
 public class Borrow {
-    /** 主键 */
+    @Schema(description = "主键")
     private Long id;
-    /** 借阅单号（按天全局唯一，格式 BRyyyyMMddNNNN，库表 uk_borrow_no 唯一约束） */
+    @Schema(description = "借阅单号（按天全局唯一，格式 BRyyyyMMddNNNN）", example = "BR202612040001")
     private String borrowNo;
-    /** 借阅人用户 ID */
+    @Schema(description = "借阅人用户 ID")
     private Long userId;
-    /** 借阅人姓名（下单时快照，避免读者改名后历史记录失真） */
+    @Schema(description = "借阅人姓名（下单时快照）")
     private String userName;
-    /** 图书 ID */
+    @Schema(description = "图书 ID")
     private Long bookId;
-    /** 书名（下单时快照） */
+    @Schema(description = "书名（下单时快照）")
     private String bookTitle;
-    /** 申请时间 */
+    @Schema(description = "申请时间")
     private LocalDateTime applyTime;
-    /** 取书时间（非空代表真实发生过借阅，统计口径据此区分「真实借阅」） */
+    @Schema(description = "取书时间（非空代表真实发生过借阅）")
     private LocalDateTime borrowTime;
-    /** 应还时间（取书时按借阅人类型额度计算） */
+    @Schema(description = "应还时间（取书时按借阅人类型额度计算）")
     private LocalDateTime dueTime;
-    /** 实际归还时间（管理员确认归还时写入） */
+    @Schema(description = "实际归还时间（管理员确认归还时写入）")
     private LocalDateTime returnTime;
-    /** 已续借次数 */
+    @Schema(description = "已续借次数")
     private Integer renewCount;
-    /** 允许续借的最大次数（取书时按借阅人类型额度快照） */
+    @Schema(description = "允许续借的最大次数")
     private Integer renewMaxCount;
-    /** 取书截止时间（申请时按额度快照，超期未取由定时任务自动取消） */
+    @Schema(description = "取书截止时间（超期未取由定时任务自动取消）")
     private LocalDateTime pickupDeadline;
-    /** 归还申请时间（读者发起归还时写入；逾期罚款以此为结算基准） */
+    @Schema(description = "归还申请时间（读者发起归还时写入；逾期罚款以此为结算基准）")
     private LocalDateTime returnRequestTime;
-    /** 取书操作管理员 ID */
+    @Schema(description = "取书操作管理员 ID")
     private Long pickupAdminId;
-    /** 归还确认管理员 ID */
+    @Schema(description = "归还确认管理员 ID")
     private Long confirmAdminId;
-    /** 借阅状态：0 待取书 / 1 借阅中 / 2 已归还 / 3 已逾期 / 4 已取消 / 5 待确认归还 */
+    @Schema(description = "借阅状态：0 待取书 / 1 借阅中 / 2 已归还 / 3 已逾期 / 4 已取消 / 5 待确认归还", example = "1")
     private Integer status;
-    /** 备注（状态说明、驳回原因等） */
+    @Schema(description = "备注（状态说明、驳回原因等）")
     private String remark;
-    /** 取书二维码载荷（JSON：borrowNo/userId/bookId/bookTitle） */
+    @Schema(description = "取书二维码载荷（JSON，内部使用）")
     private String qrPayload;
 }

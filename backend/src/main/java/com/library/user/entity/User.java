@@ -1,5 +1,6 @@
 package com.library.user.entity;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 import java.time.LocalDateTime;
 
@@ -11,41 +12,42 @@ import java.time.LocalDateTime;
  * （学号/班级/年级/专业）按身份二选一填写。
  */
 @Data
+@Schema(description = "用户信息（所有接口返回的 password 均已脱敏置空）")
 public class User {
-    /** 主键 */
+    @Schema(description = "主键")
     private Long id;
-    /** 登录账号（唯一） */
+    @Schema(description = "登录账号", example = "zhangsan")
     private String username;
-    /** 密码（BCrypt 摘要，任何接口不回传） */
+    @Schema(description = "密码（接口恒返回 null，不出后端）")
     private String password;
-    /** 真实姓名 */
+    @Schema(description = "真实姓名")
     private String realName;
-    /** 用户类型：1 教师 / 2 学生 / 3 管理员 */
+    @Schema(description = "用户类型：1 教师 / 2 学生 / 3 管理员", example = "2")
     private Integer userType;
-    /** 角色名称（userType 的中文冗余，展示用） */
+    @Schema(description = "角色名称（userType 的中文冗余，展示用）")
     private String roleName;
-    /** 邮箱（催还/通知用） */
+    @Schema(description = "邮箱（催还/通知用）")
     private String email;
-    /** 手机号 */
+    @Schema(description = "手机号")
     private String phone;
-    /** 账号状态：1 正常 / 0 禁用 */
+    @Schema(description = "账号状态：1 正常 / 0 禁用", example = "1")
     private Integer status;
-    /** 注册时间 */
+    @Schema(description = "注册时间")
     private LocalDateTime createTime;
-    /** 头像 URL（空串表示未设置） */
+    @Schema(description = "头像 URL（空串表示未设置）")
     private String avatar;
-    /** 工号（教师身份；唯一索引，空串入库前会被规范化为 NULL） */
+    @Schema(description = "工号（教师身份）")
     private String teacherNo;
-    /** 院系（教师身份） */
+    @Schema(description = "院系（教师身份）")
     private String department;
-    /** 职称（教师身份） */
+    @Schema(description = "职称（教师身份）")
     private String title;
-    /** 学号（学生身份；唯一索引，空串入库前会被规范化为 NULL） */
+    @Schema(description = "学号（学生身份）")
     private String studentNo;
-    /** 班级（学生身份） */
+    @Schema(description = "班级（学生身份）")
     private String className;
-    /** 年级（学生身份） */
+    @Schema(description = "年级（学生身份）")
     private String grade;
-    /** 专业（学生身份） */
+    @Schema(description = "专业（学生身份）")
     private String major;
 }

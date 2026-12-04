@@ -1,5 +1,6 @@
 package com.library.ai.dto;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
@@ -11,19 +12,20 @@ import lombok.Data;
  * OpenAI 兼容端点（/v1/audio/transcriptions）按服务商要求填写。
  */
 @Data
+@Schema(description = "ASR 语音识别渠道新增/编辑请求（管理员）")
 public class AsrChannelRequest {
-    /** 渠道 ID（编辑时必传） */
+    @Schema(description = "渠道 ID（编辑时必传，新增时不传）")
     private Long id;
-    /** 渠道名称（便于管理员辨认，如「DeepSeek 语音渠道」） */
+    @Schema(description = "渠道名称（便于管理员辨认）", example = "DeepSeek 语音渠道")
     @NotBlank(message = "渠道名称不能为空")
     private String name;
-    /** 转写接口完整地址（如 https://api.deepseek.com/v1/tools/asr） */
+    @Schema(description = "转写接口完整地址（如 https://api.deepseek.com/v1/tools/asr）")
     @NotBlank(message = "接口地址不能为空")
     private String endpoint;
-    /** API Key；新增时必填，编辑时留空表示不变 */
+    @Schema(description = "API Key（新增时必填；编辑时留空表示保留原值；文档与响应中均不回显）")
     private String apiKey;
-    /** 模型名（OpenAI 兼容端点需要，如 FunAudioLLM/SenseVoiceSmall）；可留空 */
+    @Schema(description = "模型名（OpenAI 兼容端点需要；DeepSeek 等可留空由服务端自动识别）")
     private String model;
-    /** 是否启用（新增时默认启用） */
+    @Schema(description = "是否启用（新增时默认启用）", example = "true")
     private Boolean enabled;
 }

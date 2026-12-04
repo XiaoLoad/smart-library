@@ -47,7 +47,20 @@ import com.library.ai.dto.AsrChannelRequest;
 import com.library.ai.dto.AsrChannelTestRequest;
 import com.library.ai.dto.AsrChannelToggleRequest;
 import com.library.common.IdRequest;
+import com.library.ops.dto.AiChannelItemVo;
+import com.library.ops.dto.AiChannelListVo;
+import com.library.ops.dto.AiChannelTestVo;
+import com.library.ops.dto.AiModelItemVo;
+import com.library.ops.dto.AiPromptVo;
+import com.library.ops.dto.AsrChannelItemVo;
+import com.library.ops.dto.AsrChannelListVo;
+import com.library.ops.dto.AsrTestVo;
+import com.library.ops.dto.LibraryRulesVo;
+import com.library.ops.dto.NotificationLogPageVo;
+import com.library.ops.dto.ResendResultVo;
+import com.library.ops.dto.TriggerResultVo;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
 /**
@@ -141,29 +154,29 @@ public class SystemSettingController {
      */
     @Operation(summary = "AI 渠道列表（管理员）", description = "apiKey 脱敏（仅返回是否已配置）；activeId 为当前生效渠道（排序最前的启用渠道）")
     @GetMapping("/ai-channels")
-    public Result<Map<String, Object>> listChannels() {
+    public Result<AiChannelListVo> listChannels() {
         requireAdmin();
         List<LibraryConfigService.Channel> channels = configService.listChannels();
         LibraryConfigService.Channel active = configService.getActiveChannel();
 
-        List<Map<String, Object>> list = new ArrayList<>();
+        List<AiChannelItemVo> list = new ArrayList<>();
         for (LibraryConfigService.Channel c : channels) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", c.getId());
-            m.put("name", c.getName());
-            m.put("provider", c.getProvider());
-            m.put("model", c.getModel());
-            m.put("endpoint", c.getEndpoint());
-            m.put("enabled", Boolean.TRUE.equals(c.getEnabled()));
-            m.put("thinkingEnabled", Boolean.TRUE.equals(c.getThinkingEnabled()));
-            m.put("sort", c.getSort());
-            m.put("apiKeySet", c.getApiKey() != null && !c.getApiKey().isBlank());
-            m.put("active", active != null && active.getId().equals(c.getId()));
-            list.add(m);
+            AiChannelItemVo item = new AiChannelItemVo();
+            item.setId(c.getId());
+            item.setName(c.getName());
+            item.setProvider(c.getProvider());
+            item.setModel(c.getModel());
+            item.setEndpoint(c.getEndpoint());
+            item.setEnabled(Boolean.TRUE.equals(c.getEnabled()));
+            item.setThinkingEnabled(Boolean.TRUE.equals(c.getThinkingEnabled()));
+            item.setSort(c.getSort());
+            item.setApiKeySet(c.getApiKey() != null && !c.getApiKey().isBlank());
+            item.setActive(active != null && active.getId().equals(c.getId()));
+            list.add(item);
         }
-        Map<String, Object> data = new HashMap<>();
-        data.put("list", list);
-        data.put("activeId", active == null ? null : active.getId());
+        AiChannelListVo data = new AiChannelListVo();
+        data.setList(list);
+        data.setActiveId(active == null ? null : active.getId());
         return Result.success(data);
     }
 
@@ -236,7 +249,7 @@ public class SystemSettingController {
     @Operation(summary = "测试 AI 渠道连通性（管理员）",
             description = "传 id 测试已保存渠道（Key 用库中存储值）；否则用表单中的 provider/apiKey/endpoint。返回服务商可用模型列表。")
     @PostMapping("/ai-channels/test")
-    public Result<Map<String, Object>> testChannel(@RequestBody(required = false) AiChannelTestRequest req) {
+    public Result<AiChannelTestVo> testChannel(@RequestBody(required = false) AiChannelTestRequest req) {
         requireAdmin();
         String provider;
         String apiKey;
@@ -254,10 +267,14 @@ public class SystemSettingController {
             throw new BusinessException(400, "请提供渠道信息");
         }
         List<Map<String, String>> models = aiModelFactory.fetchAvailableModels(provider, apiKey, endpoint);
-        Map<String, Object> data = new HashMap<>();
-        data.put("list", models);
-        data.put("total", models.size());
-        return Result.success("连接正常，共拉取 " + models.size() + " 个可用模型", data);
+        List<AiModelItemVo> list = new ArrayList<>();
+        for (Map<String, String> m : models) {
+            list.add(new AiModelItemVo(m.get("id"), m.get("name")));
+        }
+        AiChannelTestVo data = new AiChannelTestVo();
+        data.setList(list);
+        data.setTotal(list.size());
+        return Result.success("连接正常，共拉取 " + list.size() + " 个可用模型", data);
     }
 
     // ASR 语音识别渠道
@@ -268,27 +285,27 @@ public class SystemSettingController {
      */
     @Operation(summary = "ASR 渠道列表（管理员）", description = "apiKey 脱敏；语音输入走排序最前的启用渠道")
     @GetMapping("/asr-channels")
-    public Result<Map<String, Object>> listAsrChannels() {
+    public Result<AsrChannelListVo> listAsrChannels() {
         requireAdmin();
         List<LibraryConfigService.AsrChannel> channels = configService.listAsrChannels();
         LibraryConfigService.AsrChannel active = configService.getActiveAsrChannel();
 
-        List<Map<String, Object>> list = new ArrayList<>();
+        List<AsrChannelItemVo> list = new ArrayList<>();
         for (LibraryConfigService.AsrChannel c : channels) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", c.getId());
-            m.put("name", c.getName());
-            m.put("endpoint", c.getEndpoint());
-            m.put("model", c.getModel());
-            m.put("enabled", Boolean.TRUE.equals(c.getEnabled()));
-            m.put("sort", c.getSort());
-            m.put("apiKeySet", c.getApiKey() != null && !c.getApiKey().isBlank());
-            m.put("active", active != null && active.getId().equals(c.getId()));
-            list.add(m);
+            AsrChannelItemVo item = new AsrChannelItemVo();
+            item.setId(c.getId());
+            item.setName(c.getName());
+            item.setEndpoint(c.getEndpoint());
+            item.setModel(c.getModel());
+            item.setEnabled(Boolean.TRUE.equals(c.getEnabled()));
+            item.setSort(c.getSort());
+            item.setApiKeySet(c.getApiKey() != null && !c.getApiKey().isBlank());
+            item.setActive(active != null && active.getId().equals(c.getId()));
+            list.add(item);
         }
-        Map<String, Object> data = new HashMap<>();
-        data.put("list", list);
-        data.put("activeId", active == null ? null : active.getId());
+        AsrChannelListVo data = new AsrChannelListVo();
+        data.setList(list);
+        data.setActiveId(active == null ? null : active.getId());
         return Result.success(data);
     }
 
@@ -361,7 +378,7 @@ public class SystemSettingController {
     @Operation(summary = "测试 ASR 渠道连通性（管理员）",
             description = "向上游发送 1 秒静音 WAV 实测完整转写链路；传 id 测已保存渠道，否则用表单参数。")
     @PostMapping("/asr-channels/test")
-    public Result<Map<String, Object>> testAsrChannel(@RequestBody(required = false) AsrChannelTestRequest req) {
+    public Result<AsrTestVo> testAsrChannel(@RequestBody(required = false) AsrChannelTestRequest req) {
         requireAdmin();
         LibraryConfigService.AsrChannel channel = new LibraryConfigService.AsrChannel();
         if (req != null && req.getId() != null) {
@@ -375,8 +392,12 @@ public class SystemSettingController {
         }
         Map<String, Object> data = asrService.testChannel(channel);
         boolean ok = Boolean.TRUE.equals(data.get("ok"));
+        AsrTestVo vo = new AsrTestVo();
+        vo.setOk(ok);
+        vo.setLatencyMs(data.get("latencyMs") instanceof Number n ? n.longValue() : null);
+        vo.setMessage(data.get("message") == null ? null : String.valueOf(data.get("message")));
         // Result 泛型仅用于载荷，成功/失败由 ok 字段表达，HTTP 层始终 200 以便前端展示明细
-        return Result.success(ok ? "转写链路连通" : null, data);
+        return Result.success(ok ? "转写链路连通" : null, vo);
     }
 
     // 借阅规则
@@ -414,10 +435,10 @@ public class SystemSettingController {
      */
     @Operation(summary = "馆内规则", description = "逾期罚款费率等；所有登录用户可读（罚款页需向读者公示费率）")
     @GetMapping("/library-rules")
-    public Result<Map<String, Object>> libraryRules() {
+    public Result<LibraryRulesVo> libraryRules() {
         BigDecimal rate = configService.getFineRatePerDay();
-        Map<String, Object> data = new HashMap<>();
-        data.put("fineRatePerDay", rate);
+        LibraryRulesVo data = new LibraryRulesVo();
+        data.setFineRatePerDay(rate);
         return Result.success(data);
     }
 
@@ -439,11 +460,11 @@ public class SystemSettingController {
      */
     @Operation(summary = "读取 AI 人设（管理员）", description = "可调整的 Prompt 段（人设/语气/称呼）")
     @GetMapping("/ai-prompt")
-    public Result<Map<String, Object>> getAiPrompt() {
+    public Result<AiPromptVo> getAiPrompt() {
         requireAdmin();
         String content = configService.loadCustomizablePromptSegment();
-        Map<String, Object> data = new HashMap<>();
-        data.put("content", content);
+        AiPromptVo data = new AiPromptVo();
+        data.setContent(content);
         return Result.success(data);
     }
 
@@ -518,23 +539,23 @@ public class SystemSettingController {
      */
     @Operation(summary = "通知发送日志（管理员）", description = "分页查询，支持状态/渠道/事件类型/日期区间筛选")
     @GetMapping("/notifications")
-    public Result<Map<String, Object>> notificationLogs(
-            @RequestParam(required = false) String status,
-            @RequestParam(required = false) String channel,
-            @RequestParam(required = false) String eventType,
-            @RequestParam(required = false) String startDate,
-            @RequestParam(required = false) String endDate,
-            @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int size) {
+    public Result<NotificationLogPageVo> notificationLogs(
+            @Parameter(description = "发送状态：PENDING/SENT/SKIPPED/FAILED") @RequestParam(required = false) String status,
+            @Parameter(description = "发送渠道：MAIL/INAPP") @RequestParam(required = false) String channel,
+            @Parameter(description = "事件类型编码") @RequestParam(required = false) String eventType,
+            @Parameter(description = "起始日期（yyyy-MM-dd）") @RequestParam(required = false) String startDate,
+            @Parameter(description = "结束日期（yyyy-MM-dd）") @RequestParam(required = false) String endDate,
+            @Parameter(description = "页码，从 1 开始") @RequestParam(defaultValue = "1") int page,
+            @Parameter(description = "每页条数") @RequestParam(defaultValue = "20") int size) {
         requireAdmin();
         PageHelper.startPage(PageClamp.page(page), PageClamp.size(size));
         List<NotificationLog> list = logMapper.selectAdminPage(status, channel, eventType, startDate, endDate);
         PageInfo<NotificationLog> info = new PageInfo<>(list);
-        Map<String, Object> data = new HashMap<>();
-        data.put("list", info.getList());
-        data.put("total", info.getTotal());
-        data.put("page", info.getPageNum());
-        data.put("size", info.getPageSize());
+        NotificationLogPageVo data = new NotificationLogPageVo();
+        data.setList(info.getList());
+        data.setTotal(info.getTotal());
+        data.setPage(info.getPageNum());
+        data.setSize(info.getPageSize());
         return Result.success(data);
     }
 
@@ -543,14 +564,14 @@ public class SystemSettingController {
      */
     @Operation(summary = "重发通知（管理员）", description = "邮件失败或站内未送达时的人工补救入口")
     @PostMapping("/notifications/resend")
-    public Result<Map<String, Object>> resendNotification(@RequestBody IdRequest req) {
+    public Result<ResendResultVo> resendNotification(@RequestBody IdRequest req) {
         requireAdmin();
         if (req.getId() == null) {
             throw new BusinessException(400, "通知 ID 不能为空");
         }
         String msg = notificationService.resend(req.getId());
-        Map<String, Object> data = new HashMap<>();
-        data.put("message", msg);
+        ResendResultVo data = new ResendResultVo();
+        data.setMessage(msg);
         return Result.success(msg, data);
     }
 
@@ -559,11 +580,11 @@ public class SystemSettingController {
      */
     @Operation(summary = "手动触发催还扫描（管理员）", description = "立即按当前规则对到期/逾期借阅发通知，返回本次分发条数")
     @PostMapping("/notifications/trigger")
-    public Result<Map<String, Object>> triggerNotification() {
+    public Result<TriggerResultVo> triggerNotification() {
         requireAdmin();
         int n = notificationScheduler.manualTrigger();
-        Map<String, Object> data = new HashMap<>();
-        data.put("dispatched", n);
+        TriggerResultVo data = new TriggerResultVo();
+        data.setDispatched(n);
         return Result.success("已触发扫描，本次分发 " + n + " 条通知", data);
     }
 }

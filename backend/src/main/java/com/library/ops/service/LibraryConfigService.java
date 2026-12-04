@@ -188,21 +188,31 @@ public class LibraryConfigService {
      * AI 渠道（可变 POJO，便于 Jackson 序列化与控制器读取）。
      */
     @lombok.Data
+    @io.swagger.v3.oas.annotations.media.Schema(description = "AI 对话渠道配置")
     public static class Channel {
+        @io.swagger.v3.oas.annotations.media.Schema(description = "渠道 ID")
         private Long id;
+        @io.swagger.v3.oas.annotations.media.Schema(description = "渠道名称")
         private String name;
+        @io.swagger.v3.oas.annotations.media.Schema(description = "服务商标识（如 deepseek / openai）")
         private String provider;
+        @io.swagger.v3.oas.annotations.media.Schema(description = "API Key（列表接口不返回，仅内部使用）")
         private String apiKey;
+        @io.swagger.v3.oas.annotations.media.Schema(description = "模型名")
         private String model;
+        @io.swagger.v3.oas.annotations.media.Schema(description = "接口地址")
         private String endpoint;
+        @io.swagger.v3.oas.annotations.media.Schema(description = "是否启用")
         private Boolean enabled;
         /**
          * 是否开启深度思考（思维链 reasoning_content）。默认关闭：
          * 开启后回答更严谨但首字响应更慢、Token 消耗更高；仅思考型模型有效
          * （如 DeepSeek V3.1+/V4）。由管理员按渠道控制，读者无权切换。
          */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "是否开启深度思考（思维链）")
         private Boolean thinkingEnabled;
         /** 排序值，越小优先级越高 */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "排序值，越小优先级越高")
         private Integer sort;
     }
 
@@ -215,16 +225,24 @@ public class LibraryConfigService {
      * 讯飞（WebSocket + 签名）等私有协议将来以新增实现的方式扩展，不在本结构中存协议细节。
      */
     @lombok.Data
+    @io.swagger.v3.oas.annotations.media.Schema(description = "ASR（语音转文字）渠道配置")
     public static class AsrChannel {
+        @io.swagger.v3.oas.annotations.media.Schema(description = "渠道 ID")
         private Long id;
+        @io.swagger.v3.oas.annotations.media.Schema(description = "渠道名称")
         private String name;
         /** 转写接口完整地址（如 https://api.deepseek.com/v1/tools/asr） */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "转写接口完整地址")
         private String endpoint;
+        @io.swagger.v3.oas.annotations.media.Schema(description = "API Key（列表接口不返回，仅内部使用）")
         private String apiKey;
         /** 模型名；DeepSeek 等自动识别的服务商可留空，OpenAI 兼容端点按需填写 */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "模型名（可空）")
         private String model;
+        @io.swagger.v3.oas.annotations.media.Schema(description = "是否启用")
         private Boolean enabled;
         /** 排序值，越小优先级越高 */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "排序值，越小优先级越高")
         private Integer sort;
     }
 
@@ -232,21 +250,29 @@ public class LibraryConfigService {
      * RAG 检索/切分参数（可在 Web 端在线调整，无需改代码重启）。
      */
     @lombok.Data
+    @io.swagger.v3.oas.annotations.media.Schema(description = "RAG 检索/切分参数")
     public static class RagConfig {
         /** RAG 总开关 */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "RAG 总开关")
         private Boolean enabled = true;
         /** 检索返回片段数 */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "检索返回片段数（1~20）")
         private Integer maxResults = 3;
         /** 相似度下限，低于该分数的片段不注入（防止硬塞不相关片段）。
          *  实测：相关问句 0.79~0.84，无关问句也有 0.70~0.71，故取 0.72 */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "相似度下限（0~1），低于该分数的片段不注入")
         private Double minScore = 0.72;
         /** 切片字数 */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "切片字数（100~2000）")
         private Integer chunkSize = 400;
         /** 切片重叠字数 */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "切片重叠字数（须小于 chunkSize）")
         private Integer chunkOverlap = 60;
         /** 建索引所用 embedding 模型标识 */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "建索引所用 embedding 模型标识")
         private String embeddingModel = EMBEDDING_MODEL_NAME;
         /** 向量维度 */
+        @io.swagger.v3.oas.annotations.media.Schema(description = "向量维度")
         private Integer embeddingDim = EMBEDDING_DIM;
     }
 }

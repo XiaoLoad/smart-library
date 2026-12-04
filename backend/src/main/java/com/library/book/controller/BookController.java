@@ -20,6 +20,7 @@ import java.time.LocalDate;
 import java.util.List;
 import com.library.book.entity.Category;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
 /**
@@ -43,11 +44,11 @@ public class BookController {
                     + "categoryId 会递归包含其全部子分类。")
     @GetMapping("/book/list")
     public Result<PageResult<Book>> list(
-            @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "10") int size,
-            @RequestParam(required = false) String keyword,
-            @RequestParam(required = false) Long categoryId,
-            @RequestParam(required = false) Integer status) {
+            @Parameter(description = "页码，从 1 开始") @RequestParam(defaultValue = "1") int page,
+            @Parameter(description = "每页条数") @RequestParam(defaultValue = "10") int size,
+            @Parameter(description = "关键词（书名/作者/ISBN 等模糊搜索）") @RequestParam(required = false) String keyword,
+            @Parameter(description = "分类 ID（递归包含全部子分类）") @RequestParam(required = false) Long categoryId,
+            @Parameter(description = "状态：1-在架，0-下架；不传=全部（仅管理员可用）") @RequestParam(required = false) Integer status) {
         // 管理员：status 传 1/0 精确过滤，不传则看全部（含已下架，否则下架后无法重新上架）；
         // 读者：无论传什么都只能在架图书（恒 1），避免越权看到下架馆藏。
         // 注意：两分支必须同为 Integer——若写成 `... ? status : 1`，三元表达式会做数值提升
@@ -62,7 +63,7 @@ public class BookController {
      */
     @Operation(summary = "图书详情")
     @GetMapping("/book/{id}")
-    public Result<Book> detail(@PathVariable Long id) {
+    public Result<Book> detail(@Parameter(description = "图书 ID") @PathVariable Long id) {
         Book book = bookService.getById(id);
         if (book == null) {
             return Result.error(404, "图书不存在");

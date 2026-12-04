@@ -5,8 +5,11 @@ import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
+import org.springdoc.core.customizers.OperationCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import io.swagger.v3.oas.models.responses.ApiResponse;
 
 /**
  * OpenAPI 文档全局配置。
@@ -40,5 +43,21 @@ public class OpenApiConfig {
                                 .bearerFormat("JWT")
                                 .in(SecurityScheme.In.HEADER)
                                 .name("Authorization")));
+    }
+
+    /**
+     * 全局错误响应声明：给每个接口统一追加 401/403 说明，避免逐接口复制模板。
+     * 业务性错误码（400 的具体场景）仍留在各接口 @Operation 的 description 中。
+     * 免登录接口（/auth/login 等）追加的 401 仅作提示，不构成误导。
+     */
+    @Bean
+    public OperationCustomizer globalErrorDocs() {
+        return (op, handlerMethod) -> {
+            op.getResponses().addApiResponse("401", new ApiResponse()
+                    .description("未登录或 token 缺失/无效/过期；账号已被禁用时同样返回 401。body 为统一 Result 包装（code=401）"));
+            op.getResponses().addApiResponse("403", new ApiResponse()
+                    .description("已登录但无权限：读者调用管理员接口，或操作他人数据。body 为统一 Result 包装（code=403）"));
+            return op;
+        };
     }
 }

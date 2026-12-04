@@ -1,7 +1,9 @@
 package com.library.notify.controller;
 
+import com.library.common.PageResult;
 import com.library.common.Result;
 import com.library.common.IdRequest;
+import com.library.notify.dto.UnreadCountVo;
 import com.library.notify.entity.Notification;
 import com.library.notify.mapper.NotificationMapper;
 import com.library.security.CurrentUser;
@@ -13,7 +15,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
-import java.util.Map;
 
 /**
  * 通知控制器
@@ -26,20 +27,22 @@ public class NotificationController {
     private NotificationMapper notificationMapper;
 
     @GetMapping("/list")
-    public Result<Map<String, Object>> list() {
+    public Result<PageResult<Notification>> list() {
         CurrentUser cu = CurrentUser.get();
         List<Notification> list = notificationMapper.selectByUserId(cu.getUserId());
-        return Result.success(Map.of("list", list, "total", list.size()));
+        return Result.success(new PageResult<>(list, list.size()));
     }
 
     /**
      * 未读通知数（铃铛角标用）。
      */
     @GetMapping("/unread-count")
-    public Result<Map<String, Object>> unreadCount() {
+    public Result<UnreadCountVo> unreadCount() {
         CurrentUser cu = CurrentUser.get();
         int count = cu == null ? 0 : notificationMapper.countUnread(cu.getUserId());
-        return Result.success(Map.of("count", count));
+        UnreadCountVo data = new UnreadCountVo();
+        data.setCount(count);
+        return Result.success(data);
     }
 
     /**

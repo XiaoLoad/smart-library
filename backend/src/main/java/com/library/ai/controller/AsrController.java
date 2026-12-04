@@ -1,6 +1,8 @@
 package com.library.ai.controller;
 
 import com.library.common.Result;
+import com.library.ai.dto.AsrStatusVo;
+import com.library.ai.dto.AsrTranscribeVo;
 import com.library.ai.model.AsrService;
 import com.library.ops.service.LibraryConfigService;
 import org.slf4j.Logger;
@@ -13,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
 import java.util.HashMap;
@@ -50,8 +53,10 @@ public class AsrController {
             description = "multipart 上传 WAV 音频（16kHz 单声道；≤8MB、≤120s），服务端中转云端转写后返回文本。"
                     + "language 为语种提示（可空，DeepSeek 自动识别）。")
     @PostMapping("/transcribe")
-    public Result<Map<String, Object>> transcribe(
+    public Result<AsrTranscribeVo> transcribe(
+            @Parameter(description = "音频文件（WAV，16kHz 单声道，≤8MB、≤120s）")
             @RequestParam("file") MultipartFile file,
+            @Parameter(description = "语种提示（可空，ISO-639-1）")
             @RequestParam(value = "language", required = false) String language) {
         if (file == null || file.isEmpty()) {
             return Result.error(400, "请上传音频文件");
@@ -64,7 +69,10 @@ public class AsrController {
             return Result.error(400, "音频读取失败，请重新录音");
         }
         Map<String, Object> data = asrService.transcribe(audio, file.getOriginalFilename(), language);
-        return Result.success(data);
+        AsrTranscribeVo vo = new AsrTranscribeVo();
+        vo.setText(data.get("text") == null ? "" : String.valueOf(data.get("text")));
+        vo.setDurationMs(data.get("durationMs") instanceof Number n ? n.intValue() : -1);
+        return Result.success(vo);
     }
 
     /**
@@ -73,9 +81,9 @@ public class AsrController {
      */
     @Operation(summary = "语音功能状态", description = "是否存在启用中的 ASR 渠道；前端据此控制麦克风按钮显示")
     @GetMapping("/status")
-    public Result<Map<String, Object>> status() {
-        Map<String, Object> data = new HashMap<>();
-        data.put("available", configService.getActiveAsrChannel() != null);
+    public Result<AsrStatusVo> status() {
+        AsrStatusVo data = new AsrStatusVo();
+        data.setAvailable(configService.getActiveAsrChannel() != null);
         return Result.success(data);
     }
 }

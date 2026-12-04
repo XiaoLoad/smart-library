@@ -15,6 +15,7 @@ import com.library.user.mapper.UserMapper;
 import com.library.security.CurrentUser;
 import com.library.user.entity.User;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -39,8 +40,8 @@ public class AnnouncementController {
     @Operation(summary = "公告列表（分页）")
     @GetMapping("/list")
     public Result<PageResult<Announcement>> list(
-            @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "10") int size) {
+            @Parameter(description = "页码，从 1 开始") @RequestParam(defaultValue = "1") int page,
+            @Parameter(description = "每页条数") @RequestParam(defaultValue = "10") int size) {
         PageHelper.startPage(PageClamp.page(page), PageClamp.size(size));
         List<Announcement> list = announcementMapper.selectList();
         PageInfo<Announcement> info = new PageInfo<>(list);
@@ -49,7 +50,7 @@ public class AnnouncementController {
 
     @Operation(summary = "公告详情")
     @GetMapping("/detail")
-    public Result<Announcement> detail(@RequestParam Long id) {
+    public Result<Announcement> detail(@Parameter(description = "公告 ID") @RequestParam Long id) {
         Announcement a = announcementMapper.selectById(id);
         if (a == null) {
             return Result.error(400, "公告不存在");

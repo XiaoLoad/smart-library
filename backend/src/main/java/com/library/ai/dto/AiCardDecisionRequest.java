@@ -1,5 +1,6 @@
 package com.library.ai.dto;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
@@ -16,19 +17,20 @@ import java.util.Map;
  * 仅用于渲染历史卡片。
  */
 @Data
+@Schema(description = "授权卡决策回执（仅做展示层记录，不执行写操作）")
 public class AiCardDecisionRequest {
 
-    /** 会话 ID */
+    @Schema(description = "会话 ID")
     private Long conversationId;
 
-    /** 决策：confirmed / cancelled / expired */
+    @Schema(description = "决策类型：confirmed 已确认 / cancelled 已取消 / expired 已过期", example = "confirmed")
     @NotBlank(message = "缺少决策类型")
     private String decision;
 
-    /** 授权令牌（取消决策时回传，服务端立即作废，防止刷新后被恢复为待确认卡） */
+    @Schema(description = "授权令牌（取消决策时回传，服务端立即作废）")
     private String token;
 
-    /** 授权工具名（批量授权卡是整批确认、无单一工具名，允许为空） */
+    @Schema(description = "授权工具名（批量授权卡为空；单卡决策必传）")
     private String tool;
 
     /** 单卡决策必须有工具名；批量卡决策回执豁免 */
@@ -37,12 +39,12 @@ public class AiCardDecisionRequest {
         return Boolean.TRUE.equals(batch) || (tool != null && !tool.isBlank());
     }
 
-    /** 授权卡标题 */
+    @Schema(description = "授权卡标题（历史卡片渲染用）")
     private String title;
 
-    /** 授权卡参数明细（渲染历史卡片用） */
+    @Schema(description = "授权卡参数明细键值表（历史卡片渲染用）")
     private List<Map<String, String>> rows;
 
-    /** 批量卡标记：true 表示本条是批量授权卡的决策回执 */
+    @Schema(description = "是否为批量授权卡的决策回执", example = "false")
     private Boolean batch;
 }

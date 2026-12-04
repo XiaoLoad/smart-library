@@ -1,6 +1,7 @@
 package com.library.borrow.controller;
 
 import com.library.common.FineStatus;
+import com.library.common.PageResult;
 import com.library.common.Result;
 import com.library.common.IdRequest;
 import com.library.borrow.entity.Fine;
@@ -14,7 +15,6 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 罚款控制器
@@ -29,12 +29,12 @@ public class FineController {
 
     @Operation(summary = "罚款列表", description = "管理员返回全馆罚款记录，读者仅返回本人记录")
     @GetMapping("/list")
-    public Result<Map<String, Object>> list() {
+    public Result<PageResult<Fine>> list() {
         CurrentUser cu = CurrentUser.get();
         boolean isAdmin = cu.getUserType() == UserType.ADMIN;
         List<Fine> list = fineMapper.selectList(cu.getUserId(), isAdmin);
         // 返回浅拷贝避免前端引用比对问题
-        return Result.success(Map.of("list", list, "total", list.size()));
+        return Result.success(new PageResult<>(list, list.size()));
     }
 
     @Operation(summary = "缴纳罚款", description = "仅未缴状态可缴；读者只能缴纳本人罚款")
