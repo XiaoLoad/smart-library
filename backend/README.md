@@ -32,7 +32,7 @@ Spring Boot 3 单体后端，内置 Flyway 自动建库与 AI 能力（多渠道
 | `app.upload-dir` | `./uploads` | 封面/头像等静态资源目录 |
 | `jwt.secret` / `jwt.expire-ms` | 见配置文件 | 生产请用环境变量注入新 secret |
 | `wechat.appid` / `wechat.secret` | 见配置文件 | 小程序 `code2session` 登录凭据 |
-| `spring.profiles.active` | `dev`（可用 `SPRING_PROFILES_ACTIVE` 覆盖） | 主配置默认关闭文档与 AI 日志；dev 显式开启调试面，prod 显式关闭 |
+| `spring.profiles.active` | `dev`（可用 `SPRING_PROFILES_ACTIVE` 覆盖） | 主配置默认关闭文档与 AI 日志；dev 显式开启调试面，prod 显式关闭。不指定 profile 时即按 dev 运行，生产必须显式指定 prod |
 | `app.security.trusted-proxies` | 空 | 可信反向代理白名单（IPv4 精确地址/CIDR，逗号分隔）。为空时不信任 `X-Forwarded-For`，登录锁定以直连地址为准，防止伪造 XFF 绕过 |
 | `app.outbound.allowed-hosts` | 空 | 出站域名白名单（管理员配置的 AI/ASR 接口地址校验，支持子域）。为空表示不限域名，但仍拦截内网地址 |
 | `app.outbound.allow-private` | `false` | 是否允许访问内网/本机地址（本地 Ollama 等自建模型场景才开启；生产保持 false） |
@@ -87,6 +87,22 @@ backend/
 - `V1~V19` 已发布，**禁止修改**（checksum 校验会失败）；
 - 新的表结构/数据变更请新增 `V{n}__描述.sql`，文件名递增、内容幂等优先；
 - 已有库但无迁移记录的场景由 `baseline-on-migrate` 自动处理。
+
+### 升级须知（从 V17 及更早的库升级到 V18+）
+
+- **升级前先备份数据库**。V18 会修正越界的库存数（`available_count` 大于 `total_count` 的置为相等，负数置为 0）并新增 CHECK 与唯一键约束，迁移一旦执行不可回滚。
+- **V18 不清洗重复数据**。旧库如果留有旧版本并发问题产生的重复记录，`ADD UNIQUE KEY` 会以 `Duplicate entry` 失败，应用无法启动。全新安装不受影响（种子数据已核对）。升级前可在旧库执行下面的检查，有结果就先人工清理（每组保留一条）：
+
+  ```sql
+  -- 同一读者、同一本书存在多条未完结借阅（状态 0 待取书 / 1 借阅中 / 3 已逾期 / 5 待确认归还）
+  SELECT user_id, book_id, COUNT(*) AS n FROM borrows
+  WHERE status IN (0, 1, 3, 5) GROUP BY user_id, book_id HAVING n > 1;
+
+  -- 同一借阅记录存在多条罚款
+  SELECT borrow_record_id, COUNT(*) AS n FROM fines GROUP BY borrow_record_id HAVING n > 1;
+  ```
+
+- V19 新增 `users.token_version` 列。升级前签发的旧 token（无 `tv` claim）按版本 0 处理，升级后仍然有效，无需重新登录。
 
 ## 数据一致性与并发控制
 
