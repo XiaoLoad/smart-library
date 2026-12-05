@@ -6,6 +6,11 @@
         SELECT * FROM users WHERE id = #{id}
     </select>
 
+    <!-- 借阅申请串行化：锁住用户行，避免并发下额度计数/同书查重被穿透 -->
+    <select id="lockById" resultType="java.lang.Long">
+        SELECT id FROM users WHERE id = #{id} FOR UPDATE
+    </select>
+
     <select id="selectByUsername" resultType="com.library.user.entity.User">
         SELECT * FROM users WHERE username = #{username}
     </select>
@@ -27,6 +32,10 @@
 
     <update id="updatePassword">
         UPDATE users SET password = #{password} WHERE id = #{id}
+    </update>
+
+    <update id="incrementTokenVersion">
+        UPDATE users SET token_version = token_version + 1 WHERE id = #{id}
     </update>
 
     <insert id="insert" parameterType="com.library.user.entity.User" useGeneratedKeys="true" keyProperty="id">

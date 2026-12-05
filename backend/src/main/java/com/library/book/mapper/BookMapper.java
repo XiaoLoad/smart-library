@@ -41,7 +41,11 @@ public interface BookMapper {
     /** 原子扣减库存，仅当 available_count >= count 时生效；返回影响行数（0 表示库存不足） */
     int decreaseAvailable(@Param("id") Long id, @Param("count") int count);
 
-    void increaseAvailable(@Param("id") Long id, @Param("count") int count);
+    /**
+     * 原子回增库存，仅当 available_count + count <= total_count 时生效。
+     * 返回影响行数（0 表示已到馆藏上限，通常意味着数据异常，调用方记录告警）。
+     */
+    int increaseAvailable(@Param("id") Long id, @Param("count") int count);
 
     /** 统计指定分类集合下的图书数量（用于删除分类前校验） */
     int countByCategoryIds(@Param("categoryIds") List<Long> categoryIds);

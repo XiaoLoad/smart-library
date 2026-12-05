@@ -27,34 +27,76 @@ public interface BorrowMapper {
      */
     int countActiveByBook(@Param("bookId") Long bookId);
 
-    Integer selectMaxSeqOfDay(@Param("prefix") String prefix);
+    /**
+     * 借阅码序列自增（行级排他锁，直接 UPDATE 避免锁升级死锁）。
+     *
+     * @return 影响行数；0 表示当天序列行尚未创建，调用方需先 createSequence
+     */
+    int bumpSequence(@Param("bizKey") String bizKey);
+
+    /** 创建当天借阅码序列行，初始值 1（LAST_INSERT_ID 同步写入会话值） */
+    void createSequence(@Param("bizKey") String bizKey);
+
+    /** 取当前连接最后一次分配的序列号 */
+    Long lastSequence();
 
     void insert(Borrow borrow);
 
     void updateStatusAndTimes(Borrow borrow);
 
-    void updateStatus(@Param("id") Long id, @Param("status") Integer status, @Param("remark") String remark);
+    /**
+     * 定时任务取消超期未取书：仅当记录仍为待取书时生效。
+     *
+     * @return 影响行数；0 表示已被取书/取消，调用方不得再恢复库存
+     */
+    int cancelPendingPickup(@Param("id") Long id, @Param("remark") String remark);
 
-    void updateReturn(@Param("id") Long id, @Param("returnTime") LocalDateTime returnTime,
-                      @Param("status") Integer status, @Param("remark") String remark,
-                      @Param("confirmAdminId") Long confirmAdminId);
+    /**
+     * 归还（管理员直接归还 / 确认归还申请）：仅当记录仍处于可归还状态时生效。
+     *
+     * @return 影响行数；0 表示已被其他请求处理
+     */
+    int updateReturn(@Param("id") Long id, @Param("returnTime") LocalDateTime returnTime,
+                     @Param("status") Integer status, @Param("remark") String remark,
+                     @Param("confirmAdminId") Long confirmAdminId);
 
-    void updateReturnRequest(@Param("id") Long id, @Param("returnRequestTime") LocalDateTime returnRequestTime,
-                             @Param("remark") String remark);
+    /**
+     * 用户发起归还申请：仅借阅中/已逾期可迁移到待确认归还。
+     *
+     * @return 影响行数；0 表示状态已变化
+     */
+    int updateReturnRequest(@Param("id") Long id, @Param("returnRequestTime") LocalDateTime returnRequestTime,
+                            @Param("remark") String remark);
 
-    void updateReturnReject(@Param("id") Long id, @Param("status") Integer status, @Param("remark") String remark);
+    /**
+     * 驳回归还申请：仅待确认归还可驳回。
+     *
+     * @return 影响行数；0 表示状态已变化
+     */
+    int updateReturnReject(@Param("id") Long id, @Param("status") Integer status, @Param("remark") String remark);
 
     List<Borrow> selectOverduePending(@Param("userId") Long userId);
 
     Borrow selectActiveByUserAndBook(@Param("userId") Long userId, @Param("bookId") Long bookId);
 
-    void updateRenew(@Param("id") Long id, @Param("dueTime") LocalDateTime dueTime,
-                     @Param("renewCount") Integer renewCount);
+    /**
+     * 续借：以 renew_count 作为乐观锁版本，避免并发重复续借。
+     *
+     * @return 影响行数；0 表示状态或续借次数已变化
+     */
+    int updateRenew(@Param("id") Long id, @Param("dueTime") LocalDateTime dueTime,
+                    @Param("renewCount") Integer renewCount,
+                    @Param("expectedRenewCount") Integer expectedRenewCount);
 
-    void updatePickup(@Param("id") Long id, @Param("status") Integer status,
-                      @Param("borrowTime") LocalDateTime borrowTime,
-                      @Param("dueTime") LocalDateTime dueTime, @Param("remark") String remark,
-                      @Param("pickupAdminId") Long pickupAdminId);
+    /**
+     * 取书确认：仅待取书状态可迁移。
+     *
+     * @return 影响行数；0 表示已被其他请求取书/取消
+     */
+    int updatePickup(@Param("id") Long id, @Param("status") Integer status,
+                     @Param("borrowTime") LocalDateTime borrowTime,
+                     @Param("dueTime") LocalDateTime dueTime, @Param("remark") String remark,
+                     @Param("pickupAdminId") Long pickupAdminId);
 
     List<Borrow> selectDueOn(@Param("status") Integer status,
                              @Param("start") LocalDateTime start,

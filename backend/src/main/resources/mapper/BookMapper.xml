@@ -109,8 +109,10 @@
         WHERE id = #{id} AND available_count >= #{count}
     </update>
 
+    <!-- 回增库存：以 total_count 为上限，防止并发/重复归还把可借数刷到超过馆藏数 -->
     <update id="increaseAvailable">
-        UPDATE books SET available_count = available_count + #{count} WHERE id = #{id}
+        UPDATE books SET available_count = available_count + #{count}
+        WHERE id = #{id} AND available_count + #{count} &lt;= total_count
     </update>
 
     <select id="countByCategoryIds" resultType="int">

@@ -12,12 +12,18 @@ import com.library.common.exception.BusinessException;
 import com.library.borrow.dto.BorrowQuotaVo;
 import com.library.borrow.dto.PickupResultVo;
 import com.library.security.CurrentUser;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -36,6 +42,7 @@ import com.library.borrow.mapper.FineMapper;
 /**
  * 借阅服务（核心业务）
  */
+@Slf4j
 @Service
 public class BorrowService {
 
@@ -53,6 +60,10 @@ public class BorrowService {
     @Autowired
     private LibraryConfigService libraryConfigService;
 
+    /** 借阅申请需要在事务内按死锁退避重试，故用编程式事务而非注解 */
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
     /**
      * 同步借阅状态
      * 待取书超期 → 已取消 + 恢复库存
@@ -65,11 +76,14 @@ public class BorrowService {
     @Scheduled(fixedDelay = 60000)
     @Transactional
     public void syncBorrowStatus() {
-        // 待取书超期 → 已取消（恢复库存）：逐条条件更新，并发下 status 条件防误取消
+        // 待取书超期 → 已取消（恢复库存）：条件更新，只有真正从「待取书」迁移成功的才回增库存，
+        // 避免与管理员取书确认并发时把已取走的书记录误取消并虚增库存。
         List<Borrow> expiredPickups = borrowMapper.cancelExpiredPickups();
         for (Borrow b : expiredPickups) {
-            borrowMapper.updateStatus(b.getId(), BorrowStatus.CANCELLED, "取书超期已自动取消");
-            bookMapper.increaseAvailable(b.getBookId(), 1);
+            int rows = borrowMapper.cancelPendingPickup(b.getId(), "取书超期已自动取消");
+            if (rows > 0) {
+                bookMapper.increaseAvailable(b.getBookId(), 1);
+            }
         }
         // 借阅中超期 → 已逾期：单条 UPDATE 完成
         borrowMapper.markOverdueBorrows();
@@ -95,8 +109,8 @@ public class BorrowService {
      *
      * @throws BusinessException(403) 用户不存在或已禁用 / 管理员账号不可借阅
      * @throws BusinessException(400) 额度已满、有逾期未还、图书不存在或无库存、重复借阅同书
+     * @throws BusinessException(409) 并发冲突重试后仍失败
      */
-    @Transactional
     public Borrow apply(Long bookId) {
         return apply(CurrentUser.get().getUserId(), bookId);
     }
@@ -105,15 +119,53 @@ public class BorrowService {
      * 借阅申请（显式操作人，供 AI 工具在无 ThreadLocal 的异步线程中调用）。
      * <p>
      * 校验链：用户可用性 → 借阅额度 → 逾期拦截 → 图书库存 → 同书查重；
-     * 通过后生成按天唯一的借阅单号并原子扣减库存。
+     * 通过后原子扣减库存。
+     * <p>
+     * 并发控制：
+     * <ul>
+     *   <li>先对用户行加排他锁，把同一用户的额度/查重校验串行化；</li>
+     *   <li>借阅码由 biz_sequence 按天原子分配，不再使用 MAX(borrow_no)+1；</li>
+     *   <li>整段事务遇到死锁按退避重试，避免并发下直接抛 500。</li>
+     * </ul>
      *
      * @param operatorUserId 借阅人（而非当前登录人）的用户 ID
      * @param bookId         目标图书 ID
      * @throws BusinessException(403) 用户不存在或已禁用 / 管理员账号不可借阅
      * @throws BusinessException(400) 额度已满、有逾期未还、图书不存在或无库存、重复借阅同书
+     * @throws BusinessException(409) 并发冲突重试后仍失败
      */
-    @Transactional
     public Borrow apply(Long operatorUserId, Long bookId) {
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+        int maxAttempts = 3;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                return tx.execute(status -> doApply(operatorUserId, bookId));
+            } catch (DeadlockLoserDataAccessException | CannotAcquireLockException e) {
+                log.warn("借阅申请锁冲突，第 {}/{} 次重试：userId={}, bookId={}",
+                        attempt, maxAttempts, operatorUserId, bookId);
+                if (attempt >= maxAttempts) {
+                    throw new BusinessException(409, "系统繁忙，请稍后重试");
+                }
+                sleepQuietly(50L * attempt);
+            } catch (DuplicateKeyException e) {
+                // uk_active_borrow：同一用户同一本书已有活跃借阅（并发场景下的数据库兜底）
+                log.warn("借阅申请命中唯一键：userId={}, bookId={}", operatorUserId, bookId);
+                throw new BusinessException(409, "该图书已在您的借阅中，请刷新后重试");
+            }
+        }
+        throw new BusinessException(409, "系统繁忙，请稍后重试");
+    }
+
+    /**
+     * 借阅申请事务体。调用方负责开启事务与死锁重试。
+     */
+    private Borrow doApply(Long operatorUserId, Long bookId) {
+        // 先加用户行锁，再建立一致性读快照：
+        // 若先 selectById（普通读）再加锁，RR 快照会在锁等待前生成，
+        // 等锁结束后额度计数仍看不到前面事务刚提交的记录，并发申请会一起穿透。
+        if (userMapper.lockById(operatorUserId) == null) {
+            throw new BusinessException(403, "用户不存在或已禁用");
+        }
         User user = userMapper.selectById(operatorUserId);
         if (user == null || user.getStatus() != EnabledStatus.ENABLED) {
             throw new BusinessException(403, "用户不存在或已禁用");
@@ -122,7 +174,9 @@ public class BorrowService {
         if (limit == null) {
             throw new BusinessException(403, "管理员账号不可借阅");
         }
-        // 额度校验（待取书 + 借阅中 + 待确认归还，书仍在借阅人手上）
+        // 额度校验（待取书 + 借阅中 + 待确认归还，书仍在借阅人手上）。
+        // 用户行锁已在前面拿到，其他同用户事务必须等锁提交，因此这里的一致性读快照
+        // 一定能看到前序事务的结果；不要再对 borrows 做 FOR UPDATE（空区间间隙锁会死锁）。
         int used = borrowMapper.countByUserAndStatuses(user.getId(),
                 List.of(BorrowStatus.PENDING_PICKUP, BorrowStatus.BORROWING, BorrowStatus.PENDING_RETURN_CONFIRM));
         if (used >= limit.getMaxBooks()) {
@@ -148,10 +202,12 @@ public class BorrowService {
                     + "，" + activeStateText(active.getStatus()) + "），无法重复借阅");
         }
 
-        String today = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
-        String prefix = "BR" + today;
-        LocalDateTime now = LocalDateTime.now();
+        String day = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+        String seqKey = "borrow:" + day;
+        Long seq = allocateBorrowSeq(seqKey);
+        String borrowNo = "BR" + day + String.format("%04d", seq == null ? 1L : seq);
 
+        LocalDateTime now = LocalDateTime.now();
         Borrow record = new Borrow();
         record.setUserId(user.getId());
         record.setUserName(user.getRealName());
@@ -163,31 +219,45 @@ public class BorrowService {
         record.setPickupDeadline(now.plusDays(limit.getPickupDays()));
         record.setStatus(BorrowStatus.PENDING_PICKUP);
         record.setRemark("待取书");
+        record.setBorrowNo(borrowNo);
+        record.setQrPayload(String.format(
+                "{\"borrowNo\":\"%s\",\"userId\":%d,\"bookId\":%d,\"bookTitle\":\"%s\"}",
+                borrowNo, user.getId(), book.getId(), book.getTitle()));
 
-        // 借阅码按天全局，并发下 selectMaxSeqOfDay+1 可能取到相同序号；库表已有 uk_borrow_no
-        // 唯一约束，冲突时捕获 DuplicateKeyException 后重取序号重试（最多 3 次）。
-        // 库存扣减放在插入成功之后，且用条件更新，确保不重复扣减、不超借。
-        int maxAttempts = 3;
-        for (int attempt = 0; attempt < maxAttempts; attempt++) {
-            Integer maxSeq = borrowMapper.selectMaxSeqOfDay(prefix);
-            int seq = (maxSeq == null ? 0 : maxSeq) + 1;
-            String borrowNo = prefix + String.format("%04d", seq);
-            record.setBorrowNo(borrowNo);
-            record.setQrPayload(String.format(
-                    "{\"borrowNo\":\"%s\",\"userId\":%d,\"bookId\":%d,\"bookTitle\":\"%s\"}",
-                    borrowNo, user.getId(), book.getId(), book.getTitle()));
+        borrowMapper.insert(record);
+        int rows = bookMapper.decreaseAvailable(book.getId(), 1);
+        if (rows == 0) {
+            // 条件扣减失败：库存已被其他事务抢空，抛异常回滚本次借阅记录
+            throw new BusinessException(400, "该图书暂无库存");
+        }
+        return record;
+    }
+
+    /** 死锁重试退避；中断时保留中断标记，让上层尽快退出 */
+    private void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * 分配当天借阅码序号：先 UPDATE 自增（已存在行走这条快路径，直接 X 锁串行）；
+     * 当天首单才 INSERT，若并发创建撞唯一键则回到 UPDATE 路径重试。
+     */
+    private Long allocateBorrowSeq(String seqKey) {
+        if (borrowMapper.bumpSequence(seqKey) == 0) {
             try {
-                borrowMapper.insert(record);
-                int rows = bookMapper.decreaseAvailable(book.getId(), 1);
-                if (rows == 0) {
-                    throw new BusinessException(400, "该图书暂无库存");
-                }
-                return record;
+                borrowMapper.createSequence(seqKey);
             } catch (DuplicateKeyException e) {
-                // 借阅码并发冲突，重取序号重试
+                // 其他事务已创建当天序列行，回到 UPDATE 路径
+                if (borrowMapper.bumpSequence(seqKey) == 0) {
+                    throw new BusinessException(409, "借阅码分配冲突，请重试");
+                }
             }
         }
-        throw new BusinessException(500, "生成借阅码失败，请稍后重试");
+        return borrowMapper.lastSequence();
     }
 
     /**
@@ -249,11 +319,14 @@ public class BorrowService {
             throw new BusinessException("无法获取借阅额度");
         }
         LocalDateTime now = LocalDateTime.now();
-        borrowMapper.updatePickup(
+        int rows = borrowMapper.updatePickup(
                 record.getId(), BorrowStatus.BORROWING, now,
                 now.plusDays(limit.getLoanDays()), "",
                 adminId
         );
+        if (rows == 0) {
+            throw new BusinessException("该记录已被处理，请刷新后重试");
+        }
     }
 
     /**
@@ -294,8 +367,11 @@ public class BorrowService {
             // 管理员直接归还，罚款按当前时间结算
             return completeReturn(record, now, operatorUserId, "已归还（管理员确认）");
         }
-        // 用户发起归还申请，进入待确认归还
-        borrowMapper.updateReturnRequest(record.getId(), now, "待确认归还");
+        // 用户发起归还申请，进入待确认归还；条件更新防止与直接归还并发时覆盖已完结状态
+        int rows = borrowMapper.updateReturnRequest(record.getId(), now, "待确认归还");
+        if (rows == 0) {
+            throw new BusinessException(409, "该记录状态已变化，请刷新后重试");
+        }
         record.setStatus(BorrowStatus.PENDING_RETURN_CONFIRM);
         record.setReturnRequestTime(now);
         record.setRemark("待确认归还");
@@ -346,7 +422,10 @@ public class BorrowService {
         boolean overdue = record.getDueTime() != null && record.getDueTime().isBefore(now);
         int backStatus = overdue ? BorrowStatus.OVERDUE : BorrowStatus.BORROWING;
         String remark = "归还申请被驳回" + (reason == null || reason.isBlank() ? "" : "：" + reason);
-        borrowMapper.updateReturnReject(record.getId(), backStatus, remark);
+        int rows = borrowMapper.updateReturnReject(record.getId(), backStatus, remark);
+        if (rows == 0) {
+            throw new BusinessException(409, "该记录已被处理，请刷新后重试");
+        }
         record.setStatus(backStatus);
         record.setReturnRequestTime(null);
         record.setRemark(remark);
@@ -354,38 +433,56 @@ public class BorrowService {
     }
 
     /**
-     * 完成归还（库存 +1 + 按生效时间结算逾期罚款）
+     * 完成归还（库存 +1 + 按生效时间结算逾期罚款）。
+     * <p>
+     * 先做条件状态迁移，只有迁移成功的事务才允许加库存/插罚款；
+     * 并发确认时其余事务影响行数为 0，直接抛 409，不会重复加库存或重复罚款。
      *
      * @param effectiveTime 罚款结算基准时间：用户申请归还时间 / 管理员直接归还时间
      */
     private Borrow completeReturn(Borrow record, LocalDateTime effectiveTime, Long adminId, String remark) {
         // 逾期罚款：应还日之后按自然日计费
+        int days = 0;
         if (record.getDueTime() != null && effectiveTime.isAfter(record.getDueTime())) {
-            long days = java.time.temporal.ChronoUnit.DAYS.between(
+            days = (int) java.time.temporal.ChronoUnit.DAYS.between(
                     record.getDueTime().toLocalDate(), effectiveTime.toLocalDate());
-            if (days > 0) {
-                Fine fine = new Fine();
-                fine.setUserId(record.getUserId());
-                fine.setUserName(record.getUserName());
-                fine.setBorrowRecordId(record.getId());
-                fine.setBorrowNo(record.getBorrowNo());
-                fine.setBookTitle(record.getBookTitle());
-                fine.setDaysOverdue((int) days);
-                // 罚款费率取馆内规则配置（系统设置 · 借阅规则，默认 0.50 元/天）
-                fine.setAmount(libraryConfigService.getFineRatePerDay()
-                        .multiply(java.math.BigDecimal.valueOf(days)));
-                fine.setReason("逾期归还");
-                fine.setStatus(FineStatus.UNPAID);
-                fineMapper.insert(fine);
-                remark = remark + "，逾期罚款已生成";
-            }
         }
+        boolean needFine = days > 0;
+        BigDecimal fineAmount = needFine
+                ? libraryConfigService.getFineRatePerDay().multiply(BigDecimal.valueOf(days))
+                : null;
+        String finalRemark = needFine ? remark + "，逾期罚款已生成" : remark;
+
         LocalDateTime now = LocalDateTime.now();
-        borrowMapper.updateReturn(record.getId(), now, BorrowStatus.RETURNED, remark, adminId);
-        bookMapper.increaseAvailable(record.getBookId(), 1);
+        int rows = borrowMapper.updateReturn(record.getId(), now, BorrowStatus.RETURNED, finalRemark, adminId);
+        if (rows == 0) {
+            throw new BusinessException(409, "该记录已被处理，请刷新后重试");
+        }
+        if (needFine) {
+            Fine fine = new Fine();
+            fine.setUserId(record.getUserId());
+            fine.setUserName(record.getUserName());
+            fine.setBorrowRecordId(record.getId());
+            fine.setBorrowNo(record.getBorrowNo());
+            fine.setBookTitle(record.getBookTitle());
+            fine.setDaysOverdue(days);
+            // 罚款费率取馆内规则配置（系统设置 · 借阅规则，默认 0.50 元/天）
+            fine.setAmount(fineAmount);
+            fine.setReason("逾期归还");
+            fine.setFineType("OVERDUE_RETURN");
+            fine.setStatus(FineStatus.UNPAID);
+            // ON DUPLICATE KEY + uk_fine_borrow_type 保证同一借阅同类型罚款只落一条
+            fineMapper.insert(fine);
+        }
+        int stockRows = bookMapper.increaseAvailable(record.getBookId(), 1);
+        if (stockRows == 0) {
+            // 正常情况下不会发生；若触发说明库存已异常（>= total_count），记录告警供运维排查
+            log.warn("归还后库存未回增（可能已达馆藏上限）：borrowId={}, bookId={}",
+                    record.getId(), record.getBookId());
+        }
         record.setStatus(BorrowStatus.RETURNED);
         record.setReturnTime(now);
-        record.setRemark(remark);
+        record.setRemark(finalRemark);
         return record;
     }
 
@@ -518,9 +615,14 @@ public class BorrowService {
         User user = userMapper.selectById(record.getUserId());
         BorrowLimit limit = borrowLimitMapper.selectByType(user.getUserType());
         LocalDateTime newDueTime = record.getDueTime().plusDays(limit.getRenewDays());
-        borrowMapper.updateRenew(record.getId(), newDueTime, record.getRenewCount() + 1);
+        int expectedRenewCount = record.getRenewCount();
+        // 以 renew_count 为乐观锁版本：并发续借时只有一个事务能命中，其余返回 409
+        int rows = borrowMapper.updateRenew(record.getId(), newDueTime, expectedRenewCount + 1, expectedRenewCount);
+        if (rows == 0) {
+            throw new BusinessException(409, "该记录状态已变化，请刷新后重试");
+        }
         record.setDueTime(newDueTime);
-        record.setRenewCount(record.getRenewCount() + 1);
+        record.setRenewCount(expectedRenewCount + 1);
         return record;
     }
 
