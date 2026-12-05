@@ -108,7 +108,7 @@ public class BorrowService {
      * 借阅申请（以当前登录读者身份）。
      *
      * @throws BusinessException(403) 用户不存在或已禁用 / 管理员账号不可借阅
-     * @throws BusinessException(400) 额度已满、有逾期未还、图书不存在或无库存、重复借阅同书
+     * @throws BusinessException(400) 额度已满、有逾期未还、图书不存在、已下架或无库存、重复借阅同书
      * @throws BusinessException(409) 并发冲突重试后仍失败
      */
     public Borrow apply(Long bookId) {
@@ -131,7 +131,7 @@ public class BorrowService {
      * @param operatorUserId 借阅人（而非当前登录人）的用户 ID
      * @param bookId         目标图书 ID
      * @throws BusinessException(403) 用户不存在或已禁用 / 管理员账号不可借阅
-     * @throws BusinessException(400) 额度已满、有逾期未还、图书不存在或无库存、重复借阅同书
+     * @throws BusinessException(400) 额度已满、有逾期未还、图书不存在、已下架或无库存、重复借阅同书
      * @throws BusinessException(409) 并发冲突重试后仍失败
      */
     public Borrow apply(Long operatorUserId, Long bookId) {
@@ -192,6 +192,11 @@ public class BorrowService {
         if (book == null) {
             throw new BusinessException(400, "图书不存在");
         }
+        // 上架校验：读者列表与 AI 检索已隐藏下架图书，这里兜住直接调接口申请下架图书的情况。
+        // 检查通过到扣减之间若被并发下架，由 decreaseAvailable 的 status = 1 条件兜底（影响 0 行同样回滚）
+        if (!onShelf(book)) {
+            throw new BusinessException(400, "《" + book.getTitle() + "》已下架，无法借阅");
+        }
         if (book.getAvailableCount() <= 0) {
             throw new BusinessException(400, "该图书暂无库存");
         }
@@ -227,8 +232,8 @@ public class BorrowService {
         borrowMapper.insert(record);
         int rows = bookMapper.decreaseAvailable(book.getId(), 1);
         if (rows == 0) {
-            // 条件扣减失败：库存已被其他事务抢空，抛异常回滚本次借阅记录
-            throw new BusinessException(400, "该图书暂无库存");
+            // 条件扣减失败：库存已被其他事务抢空，或图书在校验后被并发下架；抛异常回滚本次借阅记录
+            throw new BusinessException(400, "该图书暂无库存或已下架，请刷新后重试");
         }
         return record;
     }
@@ -683,6 +688,13 @@ public class BorrowService {
             return overdueBlockMessage(overdue);
         }
         if (bookId != null) {
+            Book book = bookMapper.selectById(bookId);
+            if (book == null) {
+                return "图书不存在";
+            }
+            if (!onShelf(book)) {
+                return "《" + book.getTitle() + "》已下架，无法借阅";
+            }
             Borrow active = borrowMapper.selectActiveByUserAndBook(userId, bookId);
             if (active != null) {
                 return "《" + active.getBookTitle() + "》已在您的借阅中（单号 " + active.getBorrowNo()
@@ -695,6 +707,11 @@ public class BorrowService {
     /** 在借状态文案（同书查重的提示语用） */
     private String activeStateText(Integer status) {
         return BorrowStatus.label(status);
+    }
+
+    /** 图书是否在架（status=1）。下架图书不出现在读者列表与 AI 检索中，同样不可申请借阅 */
+    private static boolean onShelf(Book book) {
+        return book.getStatus() != null && book.getStatus() == EnabledStatus.ENABLED;
     }
 
     /**

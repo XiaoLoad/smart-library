@@ -103,10 +103,10 @@
         UPDATE books SET status = #{status} WHERE id = #{id}
     </update>
 
-    <!-- 原子扣减：仅当库存充足时生效，返回影响行数；行数为 0 即无库存，避免并发超借 -->
+    <!-- 原子扣减：仅当库存充足且图书在架时生效，返回影响行数；行数为 0 即无库存或已下架，避免并发超借 -->
     <update id="decreaseAvailable">
         UPDATE books SET available_count = available_count - #{count}
-        WHERE id = #{id} AND available_count >= #{count}
+        WHERE id = #{id} AND available_count >= #{count} AND status = 1
     </update>
 
     <!-- 回增库存：以 total_count 为上限，防止并发/重复归还把可借数刷到超过馆藏数 -->

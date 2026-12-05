@@ -38,7 +38,7 @@ public interface BookMapper {
     /** 更新上架状态（1上架 0下架），供管理端上下架使用 */
     void updateStatus(@Param("id") Long id, @Param("status") Integer status);
 
-    /** 原子扣减库存，仅当 available_count >= count 时生效；返回影响行数（0 表示库存不足） */
+    /** 原子扣减库存，仅当图书在架（status=1）且 available_count >= count 时生效；返回影响行数（0 表示库存不足或已下架） */
     int decreaseAvailable(@Param("id") Long id, @Param("count") int count);
 
     /**
