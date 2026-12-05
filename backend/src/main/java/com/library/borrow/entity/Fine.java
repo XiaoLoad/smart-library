@@ -31,6 +31,8 @@ public class Fine {
     private Integer daysOverdue;
     @Schema(description = "罚款原因（如「逾期归还」）")
     private String reason;
+    @Schema(description = "罚款类型：OVERDUE_RETURN 逾期归还")
+    private String fineType;
     @Schema(description = "缴纳状态：0 未缴 / 1 已缴", example = "0")
     private Integer status;
     @Schema(description = "缴费时间（已缴时写入）")

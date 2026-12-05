@@ -12,6 +12,7 @@
         <result property="amount" column="amount"/>
         <result property="daysOverdue" column="days_overdue"/>
         <result property="reason" column="reason"/>
+        <result property="fineType" column="fine_type"/>
         <result property="status" column="status"/>
         <result property="paidTime" column="paid_time"/>
         <result property="createTime" column="create_time"/>
@@ -31,15 +32,18 @@
         SELECT * FROM fines WHERE id = #{id}
     </select>
 
+    <!-- 幂等插入：同一借阅 + 同一罚款类型只保留一条（uk_fine_borrow_type 兜底并发重复归还） -->
     <insert id="insert" parameterType="com.library.borrow.entity.Fine" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO fines (user_id, user_name, borrow_record_id, borrow_no, book_title,
-                           amount, days_overdue, reason, status)
+                           amount, days_overdue, reason, fine_type, status)
         VALUES (#{userId}, #{userName}, #{borrowRecordId}, #{borrowNo}, #{bookTitle},
-                #{amount}, #{daysOverdue}, #{reason}, #{status})
+                #{amount}, #{daysOverdue}, #{reason}, #{fineType}, #{status})
+        ON DUPLICATE KEY UPDATE id = id
     </insert>
 
     <update id="updatePaid">
-        UPDATE fines SET paid_time = #{paidTime}, status = #{status} WHERE id = #{id}
+        UPDATE fines SET paid_time = #{paidTime}, status = #{status}
+        WHERE id = #{id} AND status = #{expectedStatus}
     </update>
 
 </mapper>

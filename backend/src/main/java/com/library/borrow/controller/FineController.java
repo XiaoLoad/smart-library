@@ -51,7 +51,10 @@ public class FineController {
         if (fine.getStatus() == FineStatus.PAID) {
             return Result.error(400, "该罚款已缴纳");
         }
-        fineMapper.updatePaid(fine.getId(), LocalDateTime.now(), FineStatus.PAID);
+        int rows = fineMapper.updatePaid(fine.getId(), LocalDateTime.now(), FineStatus.PAID, FineStatus.UNPAID);
+        if (rows == 0) {
+            return Result.error(409, "该罚款已缴纳或状态已变化，请刷新后重试");
+        }
         return Result.success("缴费成功", null);
     }
 }
