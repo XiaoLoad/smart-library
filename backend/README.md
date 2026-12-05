@@ -28,13 +28,18 @@ Spring Boot 3 单体后端，内置 Flyway 自动建库与 AI 能力（多渠道
 |------|--------|------|
 | `server.port` / `context-path` | `8090` / `/api` | 所有接口以 `/api` 为前缀；端口可用 `SERVER_PORT` 覆盖 |
 | `spring.datasource.*` | `localhost:3306/library_db` | `createDatabaseIfNotExist` 自动建库 |
-| `spring.flyway.*` | 启用 | 首次启动自动执行 V1~V13 建库表 + 幂等种子数据 |
+| `spring.flyway.*` | 启用 | 首次启动自动执行 V1~V19 建库表 + 幂等种子数据 |
 | `app.upload-dir` | `./uploads` | 封面/头像等静态资源目录 |
 | `jwt.secret` / `jwt.expire-ms` | 见配置文件 | 生产请用环境变量注入新 secret |
 | `wechat.appid` / `wechat.secret` | 见配置文件 | 小程序 `code2session` 登录凭据 |
-| `spring.profiles.active` | `dev` | dev 会输出 mapper SQL 调试日志 |
+| `spring.profiles.active` | `dev`（可用 `SPRING_PROFILES_ACTIVE` 覆盖） | 主配置默认关闭文档与 AI 日志；dev 显式开启调试面，prod 显式关闭 |
+| `app.security.trusted-proxies` | 空 | 可信反向代理白名单（IPv4 精确地址/CIDR，逗号分隔）。为空时不信任 `X-Forwarded-For`，登录锁定以直连地址为准，防止伪造 XFF 绕过 |
+| `app.outbound.allowed-hosts` | 空 | 出站域名白名单（管理员配置的 AI/ASR 接口地址校验，支持子域）。为空表示不限域名，但仍拦截内网地址 |
+| `app.outbound.allow-private` | `false` | 是否允许访问内网/本机地址（本地 Ollama 等自建模型场景才开启；生产保持 false） |
 
-AI 渠道（LLM key、人设、知识库等）不写死在配置文件，由**系统设置页（Web 端 `/system/settings`）在线管理**，存于数据库。
+AI 渠道（LLM key、人设、知识库等）不写死在配置文件，由**系统设置页（Web 端 `/system/settings`）在线管理**，存于数据库；保存/测试渠道地址时由 `OutboundUrlGuard` 做 SSRF 校验（拦截回环/私网/云元数据地址）。
+
+OpenAPI 文档（`/doc.html`、`/v3/api-docs`、`/swagger-ui/**`）默认关闭，仅 `dev` profile 显式开启；关闭时以上路径直接返回 404，连 UI 静态壳也不暴露。
 
 ### 运行
 
@@ -42,6 +47,9 @@ AI 渠道（LLM key、人设、知识库等）不写死在配置文件，由**�
 mvn spring-boot:run
 # 或
 mvn package -DskipTests && java -jar target/*.jar
+
+# 生产部署（关闭文档与调试日志）：
+mvn package -DskipTests && java -jar target/*.jar --spring.profiles.active=prod
 ```
 
 启动后 Flyway 自动完成建库建表与种子数据，无需手动执行任何 SQL。
@@ -57,9 +65,10 @@ backend/
 │   ├── service/       # 业务逻辑（AI 会话编排在此层）
 │   ├── mapper/        # MyBatis 接口
 │   ├── entity/        # 实体
+│   ├── security/      # JWT 鉴权、登录锁定、出站 URL 校验（SSRF 防护）
 │   └── config/        # 安全、MyBatis、Web、LangChain4j 等配置
 └── src/main/resources/
-    ├── db/migration/  # Flyway 迁移（V1~V13，见下方规则）
+    ├── db/migration/  # Flyway 迁移（V1~V19，见下方规则）
     └── mapper/        # MyBatis XML
 ```
 
@@ -75,6 +84,23 @@ backend/
 
 ## Flyway 迁移规则
 
-- `V1~V13` 已发布，**禁止修改**（checksum 校验会失败）；
+- `V1~V19` 已发布，**禁止修改**（checksum 校验会失败）；
 - 新的表结构/数据变更请新增 `V{n}__描述.sql`，文件名递增、内容幂等优先；
 - 已有库但无迁移记录的场景由 `baseline-on-migrate` 自动处理。
+
+## 数据一致性与并发控制
+
+借阅链路的关键写操作统一采用「条件更新（CAS）+ 数据库约束兜底」的并发模型（V18 引入）：
+
+- **状态迁移一律条件更新**：取书（`status=0`）、归还（`status IN 1,3,5`）、驳回（`status=5`）、续借（`renew_count` 乐观锁）等 UPDATE 均带前置状态条件，影响行数为 0 即返回 409 冲突，杜绝「先查后写」被并发穿透；
+- **库存回增有上限**：`available_count + n <= total_count`，配合 `books` 表 CHECK 约束（MySQL 8.0.16+），并发重复归还不会再把可借数刷到超过馆藏总数；
+- **罚款幂等**：`fines` 表 `uk_fine_borrow_type(borrow_record_id, fine_type)` 唯一键 + `ON DUPLICATE KEY` 插入，同一借阅同类型罚款只落一条；
+- **活跃借阅唯一**：`borrows` 表生成列 `active_flag` + 唯一键 `uk_active_borrow(user_id, book_id, active_flag)`，同用户同书同时只能有一条未完结借阅；
+- **借阅码序列分配**：`biz_sequence` 表按天原子自增（先 UPDATE 后 INSERT，避免锁升级死锁），替代 `MAX(borrow_no)+1`；
+- **借阅申请串行化**：申请事务先对用户行 `FOR UPDATE` 再做额度/查重校验，配合死锁指数退避重试（最多 3 次），冲突返回 409 而非 500。
+
+认证与凭据安全（V19 及相关改动）：
+
+- **改密后旧 JWT 立即失效**：JWT 携带 `tv`（token version）claim，`users.token_version` 在改密时自增，`JwtInterceptor` 每次请求比对；
+- **XFF 防伪造**：`LoginAttemptGuard` 仅在直连对端命中 `app.security.trusted-proxies` 白名单时采信 `X-Forwarded-For`，直连部署下伪造 XFF 无法绕过登录锁定；
+- **SMTP 密码不回显**：邮件渠道查询接口不返回密码/授权码，保存留空表示保持原值。
