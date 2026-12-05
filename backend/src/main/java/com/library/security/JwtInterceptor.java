@@ -20,6 +20,7 @@ import java.io.IOException;
  * <ul>
  *   <li>账号被禁用（status 非 {@link EnabledStatus#ENABLED}）→ 立即拒绝，旧 token 即刻失效；</li>
  *   <li>账号被删除 → 拒绝；</li>
+ *   <li>token 版本（tv claim）与 users.token_version 不一致 → 拒绝，改密后旧 token 立即失效；</li>
  *   <li>角色（userType）以库中当前值为准——管理员被降权后旧 token 里的
  *       userType=3 不再生效，权限口径始终与 DB 一致。</li>
  * </ul>
@@ -53,6 +54,18 @@ public class JwtInterceptor implements HandlerInterceptor {
             User user = userMapper.selectById(userId);
             if (user == null || user.getStatus() == null || user.getStatus() != EnabledStatus.ENABLED) {
                 writeUnauthorized(resp, "账号不存在或已被禁用");
+                return false;
+            }
+            // token 版本校验：改密后 token_version 自增，旧 token 立即失效。
+            // 兼容升级前的历史 token（无 tv claim 时按 0 处理，库中默认也是 0）。
+            long tokenVersion = 0L;
+            Object tv = claims.get("tv");
+            if (tv instanceof Number n) {
+                tokenVersion = n.longValue();
+            }
+            long currentVersion = user.getTokenVersion() == null ? 0L : user.getTokenVersion();
+            if (tokenVersion != currentVersion) {
+                writeUnauthorized(resp, "登录状态已失效，请重新登录");
                 return false;
             }
             CurrentUser.set(user.getId(), user.getUsername(), user.getUserType());

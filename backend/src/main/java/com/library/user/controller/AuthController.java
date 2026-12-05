@@ -52,7 +52,7 @@ public class AuthController {
     @SecurityRequirements     // 覆盖全局 Bearer 要求：登录本身免认证
     @PostMapping("/auth/login")
     public Result<LoginResponse> login(@Valid @RequestBody LoginRequest req) {
-        String ip = LoginAttemptGuard.clientIp();
+        String ip = loginAttemptGuard.clientIp();
         loginAttemptGuard.check(req.getUsername(), ip);
         User user = userMapper.selectByUsername(req.getUsername());
         if (user == null || user.getStatus() != EnabledStatus.ENABLED) {
@@ -64,7 +64,8 @@ public class AuthController {
             throw new BusinessException(401, BAD_CREDENTIALS);
         }
         loginAttemptGuard.onSuccess(req.getUsername(), ip);
-        String token = jwtUtil.generate(user.getId(), user.getUsername(), user.getUserType());
+        long tokenVersion = user.getTokenVersion() == null ? 0L : user.getTokenVersion();
+        String token = jwtUtil.generate(user.getId(), user.getUsername(), user.getUserType(), tokenVersion);
         UserVo vo = UserVo.builder()
                 .id(user.getId())
                 .username(user.getUsername())

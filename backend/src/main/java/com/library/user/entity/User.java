@@ -1,5 +1,6 @@
 package com.library.user.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 import java.time.LocalDateTime;
@@ -20,6 +21,11 @@ public class User {
     private String username;
     @Schema(description = "密码（接口恒返回 null，不出后端）")
     private String password;
+    /**
+     * 内部字段：token 版本。改密时自增，旧 JWT 立即失效；不返回前端。
+     */
+    @JsonIgnore
+    private Long tokenVersion;
     @Schema(description = "真实姓名")
     private String realName;
     @Schema(description = "用户类型：1 教师 / 2 学生 / 3 管理员", example = "2")

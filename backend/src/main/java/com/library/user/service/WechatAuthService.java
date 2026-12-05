@@ -127,7 +127,8 @@ public class WechatAuthService {
     }
 
     private LoginResponse buildLoginResponse(User user) {
-        String token = jwtUtil.generate(user.getId(), user.getUsername(), user.getUserType());
+        long tokenVersion = user.getTokenVersion() == null ? 0L : user.getTokenVersion();
+        String token = jwtUtil.generate(user.getId(), user.getUsername(), user.getUserType(), tokenVersion);
         UserVo vo = UserVo.builder()
                 .id(user.getId())
                 .username(user.getUsername())

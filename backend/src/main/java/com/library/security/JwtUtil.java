@@ -30,16 +30,18 @@ public class JwtUtil {
     /**
      * 签发 JWT（HS256）。
      * <p>
-     * Claims 结构：subject=用户 ID，自定义 claim username/userType；
-     * 过期时间取配置 {@code jwt.expire-ms}。
+     * Claims 结构：subject=用户 ID，自定义 claim username/userType/tv（token 版本）；
+     * 过期时间取配置 {@code jwt.expire-ms}。tv 与 users.token_version 不一致时旧 token 立即失效。
      *
-     * @param userType 用户类型（1 教师 / 2 学生 / 3 管理员），见 {@link UserType}
+     * @param userType     用户类型（1 教师 / 2 学生 / 3 管理员），见 {@link UserType}
+     * @param tokenVersion token 版本（改密时自增）
      */
-    public String generate(Long userId, String username, Integer userType) {
+    public String generate(Long userId, String username, Integer userType, long tokenVersion) {
         return Jwts.builder()
                 .subject(String.valueOf(userId))
                 .claim("username", username)
                 .claim("userType", userType)
+                .claim("tv", tokenVersion)
                 .issuedAt(new Date())
                 .expiration(new Date(System.currentTimeMillis() + expireMs))
                 .signWith(key(), Jwts.SIG.HS256)
