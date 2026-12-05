@@ -63,8 +63,9 @@ pagehelper:
 
 # OpenAPI 文档（knife4j 中文增强 UI，底层 springdoc 2.3.x 由 knife4j 传递管理）
 # 统一入口：/api/doc.html（knife4j），OpenAPI JSON 在 /api/v3/api-docs。
-# 安全默认：主配置关闭文档，仅 dev profile（application-dev.yml）显式开启；
-# 生产无论是否忘记指定 profile，都不应暴露接口结构。
+# 安全默认：主配置关闭文档，仅 dev profile（application-dev.yml）显式开启。
+# 注意：spring.profiles.active 的默认值就是 dev（见上方），不指定 profile 启动同样会开启文档
+# 与调试日志；生产必须显式指定 prod（--spring.profiles.active=prod 或环境变量 SPRING_PROFILES_ACTIVE=prod）。
 springdoc:
   api-docs:
     enabled: false

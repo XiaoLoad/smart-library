@@ -8,9 +8,9 @@ knife4j:
 
 logging:
   level:
-    com.library: INFO
+    # com.library 下的全部日志器（含各模块的 com.library.<模块>.mapper）均为 INFO，
     # 禁止 SQL 参数日志进入生产日志文件
-    com.library.mapper: INFO
+    com.library: INFO
 
 app:
   ai:

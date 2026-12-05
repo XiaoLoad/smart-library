@@ -8,8 +8,16 @@ knife4j:
 
 logging:
   level:
-    # MyBatis mapper SQL 调试日志（含参数，仅供本地排错）
-    com.library.mapper: DEBUG
+    # MyBatis mapper SQL 调试日志（含参数，仅供本地排错）。
+    # mapper 已按模块分包到 com.library.<模块>.mapper，日志器按包逐个列出（不支持通配符）
+    com.library.user.mapper: DEBUG
+    com.library.book.mapper: DEBUG
+    com.library.borrow.mapper: DEBUG
+    com.library.notify.mapper: DEBUG
+    com.library.ops.mapper: DEBUG
+    com.library.recommend.mapper: DEBUG
+    com.library.ai.chat.mapper: DEBUG
+    com.library.ai.rag.mapper: DEBUG
 
 app:
   ai:
