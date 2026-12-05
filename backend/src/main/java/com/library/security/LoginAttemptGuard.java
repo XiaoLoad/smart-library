@@ -40,6 +40,13 @@ public class LoginAttemptGuard {
     @Value("${app.login-guard.enabled:true}")
     private boolean enabled;
 
+    /**
+     * 可信反向代理白名单（逗号分隔，IPv4 精确地址或 CIDR）。
+     * 为空表示不信任任何 X-Forwarded-For：直连部署时客户端可任意伪造该头绕过按 IP 的锁定。
+     */
+    @Value("${app.security.trusted-proxies:}")
+    private String trustedProxies;
+
     /** 失败计数与锁定状态：key → 记录 */
     private final Map<String, Attempt> attempts = new ConcurrentHashMap<>();
     /** 频率窗口：key → 最近一分钟内的时间戳队列 */
@@ -102,21 +109,77 @@ public class LoginAttemptGuard {
     /**
      * 提取客户端来源 IP。
      * <p>
-     * 优先取反向代理注入的 X-Forwarded-For 第一跳（信任内网反代场景），
-     * 无代理头时回落到直连地址。若部署在不可信网络环境直连暴露，
-     * 攻击者可伪造该头绕过按 IP 的锁定维度——但用户名维度仍有效，
-     * 且此时 JWT_SECRET 等机密同样暴露，风险等级不变。
+     * 只有在直连对端属于可信反向代理白名单（{@code app.security.trusted-proxies}）时，
+     * 才采信 {@code X-Forwarded-For} 第一跳；否则一律使用 {@code remoteAddr}。
+     * 直连部署保持白名单为空，避免攻击者伪造 XFF 绕过「用户名 + IP」的登录锁定。
      */
-    public static String clientIp() {
+    public String clientIp() {
         jakarta.servlet.http.HttpServletRequest req =
                 ((org.springframework.web.context.request.ServletRequestAttributes)
                         org.springframework.web.context.request.RequestContextHolder
                                 .currentRequestAttributes()).getRequest();
+        String remote = req.getRemoteAddr();
         String xff = req.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            return xff.split(",")[0].trim();
+        if (xff != null && !xff.isBlank() && isTrustedProxy(remote)) {
+            String first = xff.split(",")[0].trim();
+            if (!first.isEmpty()) {
+                return first;
+            }
         }
-        return req.getRemoteAddr();
+        return remote;
+    }
+
+    /** 直连对端是否在可信代理白名单内（支持 IPv4 精确地址与 CIDR） */
+    private boolean isTrustedProxy(String ip) {
+        if (trustedProxies == null || trustedProxies.isBlank() || ip == null || ip.isBlank()) {
+            return false;
+        }
+        for (String raw : trustedProxies.split(",")) {
+            String entry = raw.trim();
+            if (entry.isEmpty()) {
+                continue;
+            }
+            if (entry.equals(ip)) {
+                return true;
+            }
+            int slash = entry.indexOf('/');
+            if (slash <= 0) {
+                continue;
+            }
+            try {
+                int prefix = Integer.parseInt(entry.substring(slash + 1).trim());
+                if (matchesCidr(ip, entry.substring(0, slash).trim(), prefix)) {
+                    return true;
+                }
+            } catch (NumberFormatException ignored) {
+                // 配置项格式错误时跳过，不影响其余条目
+            }
+        }
+        return false;
+    }
+
+    private boolean matchesCidr(String ip, String network, int prefix) {
+        try {
+            byte[] addr = java.net.InetAddress.getByName(ip).getAddress();
+            byte[] net = java.net.InetAddress.getByName(network).getAddress();
+            if (addr.length != net.length || prefix < 0 || prefix > addr.length * 8) {
+                return false;
+            }
+            int full = prefix / 8;
+            int rem = prefix % 8;
+            for (int i = 0; i < full; i++) {
+                if (addr[i] != net[i]) {
+                    return false;
+                }
+            }
+            if (rem > 0) {
+                int mask = 0xFF << (8 - rem);
+                return (addr[full] & mask) == (net[full] & mask);
+            }
+            return true;
+        } catch (java.net.UnknownHostException e) {
+            return false;
+        }
     }
 
     /** 清理长时间无活动的记录，常规流量下近乎零开销 */
