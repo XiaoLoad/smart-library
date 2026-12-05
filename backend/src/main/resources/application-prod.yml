@@ -1,0 +1,21 @@
+# 生产 profile：显式关闭所有调试面。
+# 启动方式：--spring.profiles.active=prod（或环境变量 SPRING_PROFILES_ACTIVE=prod）。
+springdoc:
+  api-docs:
+    enabled: false
+knife4j:
+  enable: false
+
+logging:
+  level:
+    com.library: INFO
+    # 禁止 SQL 参数日志进入生产日志文件
+    com.library.mapper: INFO
+
+app:
+  ai:
+    log-requests: false
+    log-responses: false
+  outbound:
+    # 生产禁止访问内网/本机地址
+    allow-private: false

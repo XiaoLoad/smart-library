@@ -31,9 +31,10 @@ spring:
     password: ${DB_PASSWORD}        # 机密项：缺失即启动失败，真实值通过环境变量 / application-local.yml 注入
     driver-class-name: com.mysql.cj.jdbc.Driver
 
-  # 本地默认激活 dev profile（见 application-dev.yml，恢复 mapper SQL 调试日志）
+  # 默认本地开发 profile（见 application-dev.yml）；生产必须显式指定
+  # SPRING_PROFILES_ACTIVE=prod 或 --spring.profiles.active=prod。
   profiles:
-    active: dev
+    active: ${SPRING_PROFILES_ACTIVE:dev}
 
   # Flyway 数据库迁移：唯一的数据库结构/种子事实来源（classpath:db/migration）。
   # 全新库（无任何表）：V1~V8 自动建库表 + 灌种子数据（V8 为幂等种子），无需手动执行任何 SQL；
@@ -62,16 +63,13 @@ pagehelper:
 
 # OpenAPI 文档（knife4j 中文增强 UI，底层 springdoc 2.3.x 由 knife4j 传递管理）
 # 统一入口：/api/doc.html（knife4j），OpenAPI JSON 在 /api/v3/api-docs。
-# 说明：knife4j 4.x 装配依赖 springdoc 的 swagger-ui 组件，无法单独关闭原生 UI
-# （/swagger-ui.html 仍可访问，与 /doc.html 同源），团队约定只用 /doc.html 即可。
-# 生产部署（非 dev profile）应整体关闭防止接口结构泄露：
-# 将 springdoc.api-docs.enabled 与 knife4j.enable 均置 false（在 application-prod.yml 中覆盖）。
+# 安全默认：主配置关闭文档，仅 dev profile（application-dev.yml）显式开启；
+# 生产无论是否忘记指定 profile，都不应暴露接口结构。
 springdoc:
   api-docs:
-    enabled: true
+    enabled: false
 knife4j:
-  enable: true
-# 生产关闭示例：以 prod profile 启动时在 application-prod.yml 中将上述三项均置 false
+  enable: false
 
 # 自定义业务配置
 app:
@@ -84,15 +82,26 @@ app:
     allowed-origins: >-
       http://localhost:5173,
       http://127.0.0.1:5173
+  # 可信反向代理白名单（逗号分隔，IPv4 精确地址或 CIDR，如 127.0.0.1,10.0.0.0/8）。
+  # 为空表示不信任任何 X-Forwarded-For：直连部署保持为空，避免客户端伪造该头绕过登录锁定。
+  security:
+    trusted-proxies: ""
+  # 出站地址安全校验（管理员配置的 AI/ASR 接口由服务端发起请求，防 SSRF）。
+  # allowed-hosts 为空表示不限制域名，但仍拦截私网/回环/链路本地（含云元数据）地址。
+  outbound:
+    allowed-hosts: ""
+    # 本地自建模型（如 Ollama）等需要访问 127.0.0.1/内网时才开启；生产保持 false
+    allow-private: false
   # AI 接口限流（滑动窗口，每分钟请求数）
   rate-limit:
     ai-chat-per-minute: 10
     ai-confirm-per-minute: 20
     ai-asr-per-minute: 12
-  # 模型请求/响应日志（打印完整 prompt 与工具结果，含个人借阅数据，生产建议 false）
+  # 模型请求/响应日志（打印完整 prompt 与工具结果，含个人借阅数据）
+  # 安全默认关闭；仅 application-dev.yml 显式打开，生产禁止开启。
   ai:
-    log-requests: true
-    log-responses: true
+    log-requests: false
+    log-responses: false
 
 # 自定义 JWT 配置
 jwt:

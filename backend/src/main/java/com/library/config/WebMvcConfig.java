@@ -1,9 +1,12 @@
 package com.library.config;
 
 import com.library.security.JwtInterceptor;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.HandlerInterceptor;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
@@ -30,6 +33,10 @@ public class WebMvcConfig implements WebMvcConfigurer {
     @Value("${app.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173}")
     private String[] allowedOrigins;
 
+    /** OpenAPI 文档开关：主配置默认关闭，仅 dev profile 开启 */
+    @Value("${springdoc.api-docs.enabled:false}")
+    private boolean apiDocsEnabled;
+
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(jwtInterceptor)
@@ -38,6 +45,18 @@ public class WebMvcConfig implements WebMvcConfigurer {
                         // OpenAPI 文档（springdoc/knife4j）：生产环境由配置整体关闭（springdoc.*.enabled=false），
                         // 关闭后这些路径不再注册，白名单形同虚设，无泄露风险
                         "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html", "/doc.html", "/webjars/**");
+        // 文档关闭时，knife4j 的 doc.html 静态壳仍可能被静态资源处理器命中；
+        // 这里显式 404，确保生产连 UI 壳都不暴露。
+        if (!apiDocsEnabled) {
+            registry.addInterceptor(new HandlerInterceptor() {
+                @Override
+                public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+                    response.setStatus(HttpServletResponse.SC_NOT_FOUND);
+                    return false;
+                }
+            }).addPathPatterns("/doc.html", "/swagger-ui.html", "/swagger-ui/**",
+                    "/v3/api-docs/**", "/webjars/**");
+        }
         // 限流拦截器须在 JWT 之后注册：依赖 CurrentUser 识别用户身份做限流 key
         registry.addInterceptor(rateLimitInterceptor)
                 .addPathPatterns("/**");
