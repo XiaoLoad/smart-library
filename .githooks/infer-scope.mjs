@@ -7,13 +7,18 @@ import path from 'node:path'
 const [msgFile, gitDir = '.git'] = process.argv.slice(2)
 const repoRoot = path.resolve(gitDir, '..')
 
-// 与 commit-msg.mjs 保持一致的映射
+// 与 commit-msg.mjs 保持一致的映射（改动须两处同步；差异仅在此处不推断 .githooks/）
 const PATH_SCOPES = [
   [/^\.github\/workflows\//, 'ci'],
   [/^backend\/src\/main\/resources\/db\//, 'db'],
+  [/^backend\/src\/(main|test)\/java\/com\/library\/ai\/rag\//, 'rag'],
+  [/^backend\/src\/main\/resources\/mapper\/Rag[A-Za-z]*Mapper\.xml$/, 'rag'],
+  [/^backend\/src\/(main|test)\/java\/com\/library\/ai\//, 'ai'],
+  [/^backend\/src\/main\/resources\/mapper\/Ai[A-Za-z]*Mapper\.xml$/, 'ai'],
+  [/^backend\/src\/main\/resources\/prompts\//, 'ai'],
   [/^backend\//, 'backend'],
   [/^frontend\//, 'frontend'],
-  [/^miniprogram\//, 'miniprogram'],
+  [/^miniprogram-reader\//, 'miniprogram'],
   [/^(spider|rag-docs)\//, 'spider'],
   [/^(docs|.*\.md)$/, 'docs'],
 ]

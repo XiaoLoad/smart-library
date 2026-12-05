@@ -10,14 +10,22 @@ const repoRoot = path.resolve(gitDir, '..')
 const TYPES = ['feat', 'fix', 'perf', 'refactor', 'docs', 'test', 'build', 'ci', 'chore', 'revert']
 const SCOPES = ['backend', 'frontend', 'miniprogram', 'db', 'ai', 'rag', 'spider', 'docs', 'ci']
 
-// 路径 → scope 映射（顺序即优先级，先匹配者胜）
+// 路径 → scope 映射（顺序即优先级，先匹配者胜）。
+// db 与 ai/rag 必须排在 backend 之前：CONTRIBUTING 约定「db（Flyway 迁移）优先于 backend」、
+// 「AI/RAG 后端改动用 ai/rag」（ai/rag 子包优先于其余 ai 子包）。
+// 小程序目录是 miniprogram-reader/。
 const PATH_SCOPES = [
   [/^\.github\/workflows\//, 'ci'],
   [/^\.githooks\//, 'ci'],
   [/^backend\/src\/main\/resources\/db\//, 'db'],
+  [/^backend\/src\/(main|test)\/java\/com\/library\/ai\/rag\//, 'rag'],
+  [/^backend\/src\/main\/resources\/mapper\/Rag[A-Za-z]*Mapper\.xml$/, 'rag'],
+  [/^backend\/src\/(main|test)\/java\/com\/library\/ai\//, 'ai'],
+  [/^backend\/src\/main\/resources\/mapper\/Ai[A-Za-z]*Mapper\.xml$/, 'ai'],
+  [/^backend\/src\/main\/resources\/prompts\//, 'ai'],
   [/^backend\//, 'backend'],
   [/^frontend\//, 'frontend'],
-  [/^miniprogram\//, 'miniprogram'],
+  [/^miniprogram-reader\//, 'miniprogram'],
   [/^(spider|rag-docs)\//, 'spider'],
   [/^(docs|.*\.md)$/, 'docs'],
 ]
