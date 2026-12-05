@@ -26,13 +26,18 @@
 <script setup>
 import { reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useRouter } from 'vue-router'
 import { systemApi } from '@/api'
+import { useUserStore } from '@/stores/user'
 
 /**
  * 修改本人登录密码。
  * 后端 /system/change-password 按 token 里的本人 id 处理并校验原密码，
  * 因此管理员与读者共用同一套逻辑，差别只在放在哪个页面。
+ * 改密成功后后端会自增 token 版本，当前 token 立即失效，需清除登录态并重新登录。
  */
+const router = useRouter()
+const userStore = useUserStore()
 const formRef = ref(null)
 const loading = ref(false)
 const form = reactive({
@@ -75,8 +80,10 @@ const submit = () => {
         oldPassword: form.oldPassword,
         newPassword: form.newPassword,
       })
-      ElMessage.success(res.message || '密码修改成功')
+      ElMessage.success((res.message || '密码修改成功') + '，请使用新密码重新登录')
       reset()
+      userStore.logout()
+      router.replace('/login')
     } catch {
       // 错误已由拦截器提示
     } finally {

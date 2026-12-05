@@ -492,7 +492,7 @@
                 </div>
                 <div class="mail-field">
                   <label>发件密码 / 授权码</label>
-                  <el-input v-model="mail.password" type="password" show-password placeholder="SMTP 授权码" />
+                  <el-input v-model="mail.password" type="password" show-password placeholder="SMTP 授权码（留空表示不修改）" />
                 </div>
                 <div class="mail-field mail-field--wide">
                   <label>发件人地址</label>

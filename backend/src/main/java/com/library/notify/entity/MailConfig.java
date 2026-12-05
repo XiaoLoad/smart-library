@@ -14,7 +14,7 @@ public class MailConfig {
     private Integer smtpPort;
     @Schema(description = "发件认证账号")
     private String username;
-    @Schema(description = "认证密码/授权码（查询接口不回显）")
+    @Schema(description = "认证密码/授权码（查询接口不回显；保存留空表示保持不变）")
     private String password;
     @Schema(description = "发件人邮箱地址")
     private String fromAddr;

@@ -16,6 +16,7 @@ import com.library.notify.mapper.MailConfigMapper;
 import com.library.notify.mapper.NotificationLogMapper;
 import com.library.user.mapper.UserMapper;
 import com.library.security.CurrentUser;
+import com.library.security.OutboundUrlGuard;
 import com.library.ai.model.AiModelFactory;
 import com.library.ai.chat.AiService;
 import com.library.ai.model.AsrService;
@@ -115,6 +116,9 @@ public class SystemSettingController {
     @Autowired
     private NotificationScheduler notificationScheduler;
 
+    @Autowired
+    private OutboundUrlGuard outboundUrlGuard;
+
     /** 仅管理员可访问的设置项校验 */
     private void requireAdmin() {
         CurrentUser cu = CurrentUser.get();
@@ -143,6 +147,9 @@ public class SystemSettingController {
             throw new BusinessException("新密码长度不能少于 6 位");
         }
         userMapper.updatePassword(user.getId(), passwordEncoder.encode(req.getNewPassword()));
+        // 改密后自增 token 版本：包括当前请求使用的 token 在内的旧 token 全部立即失效，
+        // 前端收到成功提示后应清除登录态并跳转登录页。
+        userMapper.incrementTokenVersion(user.getId());
         return Result.success("密码修改成功", null);
     }
 
@@ -266,6 +273,7 @@ public class SystemSettingController {
         } else {
             throw new BusinessException(400, "请提供渠道信息");
         }
+        outboundUrlGuard.validate(endpoint, "AI 渠道接口");
         List<Map<String, String>> models = aiModelFactory.fetchAvailableModels(provider, apiKey, endpoint);
         List<AiModelItemVo> list = new ArrayList<>();
         for (Map<String, String> m : models) {
@@ -390,6 +398,7 @@ public class SystemSettingController {
         } else {
             throw new BusinessException(400, "请提供渠道信息");
         }
+        outboundUrlGuard.validate(channel.getEndpoint(), "转写接口");
         Map<String, Object> data = asrService.testChannel(channel);
         boolean ok = Boolean.TRUE.equals(data.get("ok"));
         AsrTestVo vo = new AsrTestVo();
@@ -515,20 +524,30 @@ public class SystemSettingController {
     /**
      * 邮件渠道配置（SMTP）。
      */
-    @Operation(summary = "邮件渠道配置（管理员）", description = "SMTP 服务器配置（单例）")
+    @Operation(summary = "邮件渠道配置（管理员）", description = "SMTP 服务器配置（单例）；密码字段不回显，仅表示是否已配置")
     @GetMapping("/mail-config")
     public Result<MailConfig> mailConfig() {
         requireAdmin();
-        return Result.success(mailConfigMapper.selectOne());
+        MailConfig cfg = mailConfigMapper.selectOne();
+        if (cfg != null) {
+            // 密码/授权码不下发前端：查询只返回其他配置项，保存时留空表示保持不变
+            cfg.setPassword(null);
+        }
+        return Result.success(cfg);
     }
 
     /**
      * 保存邮件渠道配置。
      */
-    @Operation(summary = "保存邮件渠道配置（管理员）")
+    @Operation(summary = "保存邮件渠道配置（管理员）", description = "password 留空表示保持原值不变")
     @PostMapping("/mail-config")
     public Result<Void> saveMailConfig(@RequestBody MailConfig cfg) {
         requireAdmin();
+        MailConfig existing = mailConfigMapper.selectOne();
+        if (cfg.getPassword() == null || cfg.getPassword().isBlank()) {
+            // 查询接口不回显密码，前端提交空值时必须沿用库中已保存的密码，避免误清空
+            cfg.setPassword(existing == null ? null : existing.getPassword());
+        }
         cfg.setId(1L);
         mailConfigMapper.update(cfg);
         return Result.success("邮件配置已保存", null);
