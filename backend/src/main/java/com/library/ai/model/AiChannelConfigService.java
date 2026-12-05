@@ -2,6 +2,7 @@ package com.library.ai.model;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.library.common.exception.BusinessException;
+import com.library.security.OutboundUrlGuard;
 import com.library.ai.dto.AiChannelRequest;
 import com.library.ops.entity.SystemSetting;
 import com.library.ops.mapper.SystemSettingMapper;
@@ -40,6 +41,8 @@ public class AiChannelConfigService {
     private SystemSettingMapper systemSettingMapper;
     @Autowired
     private ObjectMapper objectMapper;
+    @Autowired
+    private OutboundUrlGuard outboundUrlGuard;
 
     // 内存缓存
     private volatile List<LibraryConfigService.Channel> cachedChannels;
@@ -94,6 +97,7 @@ public class AiChannelConfigService {
         if (req.getApiKey() == null || req.getApiKey().isBlank()) {
             throw new BusinessException(400, "请填写 API Key");
         }
+        outboundUrlGuard.validate(req.getEndpoint(), "AI 渠道接口");
         ChannelStore store = loadStore();
         List<LibraryConfigService.Channel> channels = store.getChannels();
         LibraryConfigService.Channel c = new LibraryConfigService.Channel();
@@ -118,6 +122,7 @@ public class AiChannelConfigService {
         if (req.getId() == null) {
             throw new BusinessException(400, "渠道 ID 不能为空");
         }
+        outboundUrlGuard.validate(req.getEndpoint(), "AI 渠道接口");
         ChannelStore store = loadStore();
         LibraryConfigService.Channel target = store.getChannels().stream()
                 .filter(c -> c.getId().equals(req.getId()))

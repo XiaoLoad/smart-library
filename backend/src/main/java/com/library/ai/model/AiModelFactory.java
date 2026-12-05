@@ -3,6 +3,7 @@ package com.library.ai.model;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.library.common.exception.BusinessException;
+import com.library.security.OutboundUrlGuard;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import org.slf4j.Logger;
@@ -46,6 +47,7 @@ public class AiModelFactory {
 
     @Autowired private LibraryConfigService libraryConfigService;
     @Autowired private ObjectMapper objectMapper;
+    @Autowired private OutboundUrlGuard outboundUrlGuard;
 
     /** 缓存各渠道配置构建的流式模型（key = 配置 hash）。故障转移时多渠道并存复用，避免重复创建 OkHttpClient */
     private final Map<String, OpenAiStreamingChatModel> modelCache = new ConcurrentHashMap<>();
@@ -71,13 +73,18 @@ public class AiModelFactory {
         List<LibraryConfigService.Channel> channels = libraryConfigService.getEnabledChannels();
         List<AiConfig> configs = new ArrayList<>(channels.size());
         for (LibraryConfigService.Channel ch : channels) {
+            String endpoint = str(ch.getEndpoint(), "");
+            // 出站地址安全校验：防止历史配置或绕过保存校验的数据把请求导向内网
+            if (!endpoint.isBlank()) {
+                outboundUrlGuard.validate(endpoint, "AI 渠道接口");
+            }
             configs.add(new AiConfig(
                     ch.getId(),
                     str(ch.getName(), ""),
                     str(ch.getProvider(), ""),
                     str(ch.getApiKey(), ""),
                     str(ch.getModel(), ""),
-                    str(ch.getEndpoint(), ""),
+                    endpoint,
                     Boolean.TRUE.equals(ch.getThinkingEnabled())));
         }
         return configs;
@@ -280,6 +287,9 @@ public class AiModelFactory {
 
         if (key == null || key.isBlank()) {
             throw new BusinessException(400, "请先配置 API Key");
+        }
+        if (ep != null && !ep.isBlank()) {
+            outboundUrlGuard.validate(ep, "AI 渠道接口");
         }
 
         String modelsUrl = deriveModelsUrl(p, ep);

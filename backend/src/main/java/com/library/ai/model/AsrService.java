@@ -3,6 +3,7 @@ package com.library.ai.model;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.library.common.exception.BusinessException;
+import com.library.security.OutboundUrlGuard;
 import com.library.ops.service.LibraryConfigService.AsrChannel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,6 +61,8 @@ public class AsrService {
     private LibraryConfigService configService;
     @Autowired
     private ObjectMapper objectMapper;
+    @Autowired
+    private OutboundUrlGuard outboundUrlGuard;
 
     /** HttpClient 无状态可复用；连接池由 JDK 内部管理 */
     private final HttpClient http = HttpClient.newBuilder()
@@ -143,6 +146,8 @@ public class AsrService {
      * OpenAI 兼容端点按需读取，两类服务共用同一请求构造。
      */
     private String requestUpstream(AsrChannel channel, byte[] audio, String filename, String language) {
+        // 出站地址安全校验：防止渠道配置把请求导向内网/元数据地址
+        outboundUrlGuard.validate(channel.getEndpoint(), "转写接口");
         String boundary = "----AsrBoundary" + UUID.randomUUID().toString().replace("-", "");
         Map<String, String> fields = new LinkedHashMap<>();
         if (channel.getModel() != null && !channel.getModel().isBlank()) {

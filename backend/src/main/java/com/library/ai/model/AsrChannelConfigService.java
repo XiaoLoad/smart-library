@@ -2,6 +2,7 @@ package com.library.ai.model;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.library.common.exception.BusinessException;
+import com.library.security.OutboundUrlGuard;
 import com.library.ai.dto.AsrChannelRequest;
 import com.library.ops.entity.SystemSetting;
 import com.library.ops.mapper.SystemSettingMapper;
@@ -33,6 +34,8 @@ public class AsrChannelConfigService {
     private SystemSettingMapper systemSettingMapper;
     @Autowired
     private ObjectMapper objectMapper;
+    @Autowired
+    private OutboundUrlGuard outboundUrlGuard;
 
     private volatile List<LibraryConfigService.AsrChannel> cachedAsrChannels;
 
@@ -77,6 +80,7 @@ public class AsrChannelConfigService {
         if (req.getApiKey() == null || req.getApiKey().isBlank()) {
             throw new BusinessException(400, "请填写 API Key");
         }
+        outboundUrlGuard.validate(req.getEndpoint(), "转写接口");
         AsrChannelStore store = loadAsrStore();
         List<LibraryConfigService.AsrChannel> channels = store.getChannels();
         LibraryConfigService.AsrChannel c = new LibraryConfigService.AsrChannel();
@@ -100,6 +104,7 @@ public class AsrChannelConfigService {
         if (req.getId() == null) {
             throw new BusinessException(400, "渠道 ID 不能为空");
         }
+        outboundUrlGuard.validate(req.getEndpoint(), "转写接口");
         AsrChannelStore store = loadAsrStore();
         LibraryConfigService.AsrChannel target = store.getChannels().stream()
                 .filter(c -> c.getId().equals(req.getId()))
