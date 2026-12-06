@@ -33,7 +33,11 @@ split_commits = false
 protect_breaking_commits = true
 tag_pattern = "v[0-9].*"
 
+# 自上而下匹配，先命中者生效：前三条把不进变更日志的提交排除在外
 commit_parsers = [
+  { message = "^docs\\: 同步 README 版本徽章", skip = true },
+  { message = "^chore\\: 合并 ", skip = true },
+  { message = "^chore\\(release\\)", skip = true },
   { message = "^feat", group = "新功能" },
   { message = "^fix", group = "修复" },
   { message = "^perf", group = "性能优化" },

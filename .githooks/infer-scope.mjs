@@ -1,27 +1,12 @@
-// 根据暂存文件推断主要 scope，写入提交信息草稿首行占位
+// 根据暂存文件推断主要 scope，在提交信息草稿顶部写入提示行
 // 用法: node infer-scope.mjs <commit-msg-file> [git-dir]
 import { readFileSync, writeFileSync } from 'node:fs'
 import { execSync } from 'node:child_process'
 import path from 'node:path'
+import { inferScopes, mainScope } from './convention.mjs'
 
 const [msgFile, gitDir = '.git'] = process.argv.slice(2)
 const repoRoot = path.resolve(gitDir, '..')
-
-// 与 commit-msg.mjs 保持一致的映射（改动须两处同步；差异仅在此处不推断 .githooks/）
-const PATH_SCOPES = [
-  [/^\.github\/workflows\//, 'ci'],
-  [/^backend\/src\/main\/resources\/db\//, 'db'],
-  [/^backend\/src\/(main|test)\/java\/com\/library\/ai\/rag\//, 'rag'],
-  [/^backend\/src\/main\/resources\/mapper\/Rag[A-Za-z]*Mapper\.xml$/, 'rag'],
-  [/^backend\/src\/(main|test)\/java\/com\/library\/ai\//, 'ai'],
-  [/^backend\/src\/main\/resources\/mapper\/Ai[A-Za-z]*Mapper\.xml$/, 'ai'],
-  [/^backend\/src\/main\/resources\/prompts\//, 'ai'],
-  [/^backend\//, 'backend'],
-  [/^frontend\//, 'frontend'],
-  [/^miniprogram-reader\//, 'miniprogram'],
-  [/^(spider|rag-docs)\//, 'spider'],
-  [/^(docs|.*\.md)$/, 'docs'],
-]
 
 let staged = []
 try {
@@ -30,24 +15,16 @@ try {
 } catch { process.exit(0) }
 if (!staged.length) process.exit(0)
 
-const counts = {}
-for (const f of staged) {
-  const hit = PATH_SCOPES.find(([re]) => re.test(f.replace(/\\/g, '/')))
-  const s = hit ? hit[1] : 'chore'
-  counts[s] = (counts[s] || 0) + 1
+const counts = inferScopes(staged)
+const main = mainScope(counts)
+const others = [...counts.keys()].filter((s) => s !== main)
+
+let hint = '# >请填写: type: subject（改动未命中任何 scope 路径，省略 scope）'
+if (main) {
+  hint = `# >请填写: type(${main}): subject`
+  if (others.length) hint += `\n# >次要端: ${others.join(', ')}（在 body 说明）`
 }
-const mainScope = Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0]
-const others = Object.keys(counts).filter(s => s !== mainScope)
 
-let msg = readFileSync(msgFile, 'utf8')
-if (msg.includes('# >') || !/^(#|$)/.test(msg.trimStart().charAt(0) === '#' ? msg : msg)) {
-  // 已有占位则不重复
-}
-if (/# >\(type\)/.test(msg)) process.exit(0)
-
-const suggestion = others.length
-  ? `${mainScope}（次要端: ${others.join(', ')}，请在 body 说明）`
-  : mainScope
-
-msg = `# >请填写: type(${suggestion}): subject\n` + msg
-writeFileSync(msgFile, msg)
+const msg = readFileSync(msgFile, 'utf8')
+if (/# >请填写:/.test(msg)) process.exit(0) // 已有提示则不重复
+writeFileSync(msgFile, hint + '\n' + msg)

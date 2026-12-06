@@ -3,13 +3,16 @@
 # commit-msg 钩子：Conventional Commits 格式校验 + scope 一致性校验
 # 安装: sh .githooks/install.sh   临时跳过: SKIP_COMMIT_CHECK=1 git commit ...
 # ============================================================
-[ "$SKIP_COMMIT_CHECK" = "1" ] && exit 0
+if [ "$SKIP_COMMIT_CHECK" = "1" ]; then
+  echo "⚠ 已跳过提交信息校验（SKIP_COMMIT_CHECK=1，仅限极特殊情况）" >&2
+  exit 0
+fi
 
+# Git 默认的 Revert "…" 不豁免：约定写法是 revert(<scope>): <原提交 subject>，见 CONTRIBUTING「回滚」
 MSG_FILE="$1"
 HEAD_LINE=$(head -n 1 "$MSG_FILE")
 case "$HEAD_LINE" in
   Merge\ *) exit 0 ;;
-  Revert\ *) exit 0 ;;
   fixup!*) exit 0 ;;
   squash!*) exit 0 ;;
 esac
