@@ -5,7 +5,7 @@
 
   设计要点：
   · 按快照里的 type 字段分发；无 type 或未映射的类型回落到默认 JSON 视图（向后兼容）
-  · 组件按需引入，echarts 仅在需要图表时异步加载，不进主包
+  · 组件按需引入，统计图表交给 AiStatsCharts（echarts 仅在图表出现时异步加载，不进主包）
   · 视觉沿用项目设计语言（暖纸调 / 靛蓝主色 / 克制圆角）
 -->
 <template>
@@ -193,7 +193,7 @@
       <div v-if="!items.length" class="gi-empty">暂无操作结果</div>
     </div>
 
-    <!-- 统计看板（ECharts 图表） -->
+    <!-- 统计看板：指标卡 + 图表（分类藏书分布、借还趋势） -->
     <div v-else-if="type === 'stats_dashboard'" class="gi-stats">
       <div class="gi-stats-kpis">
         <div v-for="(k, ki) in kpis" :key="ki" class="gi-kpi">
@@ -201,8 +201,8 @@
           <div class="gi-kpi-label">{{ k.label }}</div>
         </div>
       </div>
-      <div v-if="chartOption" class="gi-chart" ref="chartRef"></div>
-      <div v-else-if="!kpis.length" class="gi-empty">暂无统计数据</div>
+      <AiStatsCharts v-if="chartSpecs.length" :specs="chartSpecs" />
+      <div v-if="!kpis.length && !chartSpecs.length" class="gi-empty">暂无统计数据</div>
     </div>
 
     <!-- 兜底：JSON 展开视图（与原有行为一致） -->
@@ -213,8 +213,9 @@
 </template>
 
 <script setup>
-import { computed, ref, reactive, watch, onBeforeUnmount, nextTick } from 'vue'
+import { computed, ref, reactive, onBeforeUnmount } from 'vue'
 import { useUserStore } from '@/stores/user'
+import AiStatsCharts from './AiStatsCharts.vue'
 
 const props = defineProps({
   // 快照对象（后端 tool 事件 data 解析后的结果）
@@ -420,34 +421,59 @@ const kpis = computed(() => {
   return list
 })
 
-/** 图表配置：由快照里的分类分布/趋势数据生成 */
-const chartOption = computed(() => {
+/** 图表清单：由快照里的分类藏书分布 / 借还趋势整理，交给 AiStatsCharts 绘制 */
+const fmtNum = (n) => Number(n || 0).toLocaleString('zh-CN')
+// 分类可能有二十来个：条形图只画前几名，其余并成一条
+const MAX_DIST_BARS = 8
+
+const chartSpecs = computed(() => {
   const s = props.snapshot || {}
+  const list = []
   // 分类藏书分布：categoryBookDist = [{ name, titles, copies, availableCopies }]
-  const dist = s.categoryBookDist || s.categoryDist || s.distribution
+  const dist = s.categoryBookDist
   if (Array.isArray(dist) && dist.length) {
-    return {
+    const rows = dist
+      .map((d) => ({
+        name: String(d?.name || d?.categoryName || '未命名'),
+        titles: Number(d?.titles) || 0,
+        copies: Number(d?.copies ?? d?.titles) || 0,
+        available: Number(d?.availableCopies) || 0,
+      }))
+      .sort((a, b) => b.copies - a.copies)
+    const head = rows.slice(0, MAX_DIST_BARS)
+    const rest = rows.slice(MAX_DIST_BARS)
+    if (rest.length) {
+      const sum = (key) => rest.reduce((n, d) => n + d[key], 0)
+      head.push({ name: `其余 ${rest.length} 类`, titles: sum('titles'), copies: sum('copies'), available: sum('available') })
+    }
+    list.push({
       kind: 'bar',
-      title: '分类藏书分布（种）',
-      data: dist.map((d) => ({
-        name: d.name || d.categoryName,
-        value: d.titles ?? d.count ?? d.value ?? d.copies ?? 0,
+      title: '分类藏书分布（册）',
+      data: head.map((d) => ({
+        name: d.name,
+        value: d.copies,
+        tip: `总册 <b>${fmtNum(d.copies)}</b> · 可借 <b>${fmtNum(d.available)}</b> · 共 ${fmtNum(d.titles)} 种`,
       })),
-    }
+    })
   }
-  // 借阅趋势：borrowTrend = [{ name/month, borrow/return/count }]
+  // 借还趋势：borrowTrend = { months: [], borrow: [], return: [] }（近 6 个月）；
+  // 兼容按月成数组的旧形态 [{ name/month, borrow/return }]
   const trend = s.borrowTrend || s.trend || s.monthlyTrend
-  if (Array.isArray(trend) && trend.length) {
-    return {
+  const rows = Array.isArray(trend)
+    ? trend.map((d) => ({ name: d?.name || d?.month, borrow: d?.borrow ?? d?.count ?? d?.value, returned: d?.returned ?? d?.return }))
+    : (Array.isArray(trend?.months) ? trend.months : []).map((mo, i) => ({ name: mo, borrow: trend.borrow?.[i], returned: trend.return?.[i] }))
+  if (rows.length) {
+    list.push({
       kind: 'line',
-      title: '借阅趋势',
-      data: trend.map((d) => ({
-        name: d.name || d.month,
-        value: d.borrow ?? d.count ?? d.value ?? 0,
-      })),
-    }
+      title: `近 ${rows.length} 个月借还趋势`,
+      x: rows.map((r) => r.name),
+      series: [
+        { name: '借出', data: rows.map((r) => Number(r.borrow) || 0) },
+        { name: '归还', data: rows.map((r) => Number(r.returned) || 0), dashed: true, alt: true },
+      ],
+    })
   }
-  return null
+  return list
 })
 
 /** 兜底 JSON 展示 */
@@ -456,79 +482,6 @@ const pretty = computed(() => {
     return JSON.stringify(props.snapshot, null, 2)
   } catch {
     return String(props.snapshot)
-  }
-})
-
-/* —— ECharts 图表：按需异步加载，不进主包 —— */
-const chartRef = ref(null)
-let chart = null
-let echartsMod = null
-
-const renderChart = async () => {
-  const opt = chartOption.value
-  if (!opt || !chartRef.value) return
-  try {
-    if (!echartsMod) {
-      echartsMod = await import('echarts/core')
-      const { BarChart, LineChart } = await import('echarts/charts')
-      const { GridComponent, TooltipComponent, LegendComponent, TitleComponent } = await import('echarts/components')
-      const { CanvasRenderer } = await import('echarts/renderers')
-      echartsMod.use([BarChart, LineChart, GridComponent, TooltipComponent, LegendComponent, TitleComponent, CanvasRenderer])
-    }
-    const echarts = echartsMod.default || echartsMod
-    if (!chart) chart = echarts.init(chartRef.value)
-    const isLine = opt.kind === 'line'
-    chart.setOption({
-      title: {
-        text: opt.title,
-        left: 0,
-        top: 0,
-        textStyle: { fontSize: 11, fontWeight: 500, color: 'rgba(140,130,120,0.95)' },
-      },
-      grid: { left: 8, right: 12, top: 34, bottom: 4, containLabel: true },
-      tooltip: { trigger: 'axis' },
-      xAxis: {
-        type: 'category',
-        data: opt.data.map((d) => d.name),
-        axisLine: { lineStyle: { color: 'rgba(140,130,120,0.35)' } },
-        axisLabel: { color: 'rgba(140,130,120,0.9)', fontSize: 11, interval: 0, rotate: opt.data.length > 5 ? 24 : 0 },
-      },
-      yAxis: {
-        type: 'value',
-        splitLine: { lineStyle: { color: 'rgba(140,130,120,0.14)' } },
-        axisLabel: { color: 'rgba(140,130,120,0.9)', fontSize: 11 },
-      },
-      series: [
-        {
-          type: isLine ? 'line' : 'bar',
-          data: opt.data.map((d) => d.value),
-          smooth: isLine,
-          barMaxWidth: 26,
-          itemStyle: { color: '#3a5a6b', borderRadius: [3, 3, 0, 0] },
-          lineStyle: { color: '#3a5a6b', width: 2 },
-          areaStyle: isLine ? { color: 'rgba(58,90,107,0.10)' } : undefined,
-        },
-      ],
-    })
-  } catch (e) {
-    // 图表加载失败不影响其余内容
-    console.warn('[生成式UI] 图表渲染失败', e)
-  }
-}
-
-watch(
-  () => [type.value, chartOption.value],
-  async () => {
-    await nextTick()
-    renderChart()
-  },
-  { deep: true }
-)
-
-onBeforeUnmount(() => {
-  if (chart) {
-    chart.dispose()
-    chart = null
   }
 })
 </script>
@@ -927,7 +880,6 @@ onBeforeUnmount(() => {
   line-height: 1.3;
 }
 .gi-kpi-label { font-size: 11px; color: var(--color-text-tertiary, #9c958d); margin-top: 2px; }
-.gi-chart { width: 100%; height: 180px; }
 
 /* —— 兜底 & 空态 —— */
 .gi-fallback pre {
