@@ -1,0 +1,164 @@
+/* AI 助手页 · 页面级样式
+ *
+ * 本文件不加 scoped：正文由 v-html 注入，scoped 选择器命不中里面的元素；
+ * 写操作档位的下拉面板会被传送到 body。所有规则都以 .ai-chat 或 .ac- 前缀隔离，不影响其它页面。
+ *
+ * 页面局部令牌建立在全站令牌之上：色彩、字体、明暗全部继承 design-tokens.css，
+ * 这里只补充本页专用的尺寸，以及由全站色派生的淡色底（color-mix）。 */
+.ai-chat {
+  --ai-col: 760px;                      /* 阅读列宽，中文约 42 字一行 */
+  --ai-side: 272px;                     /* 会话栏宽度 */
+  --ai-head: 56px;
+  --ai-r-s: 8px;
+  --ai-r-m: 14px;
+  --ai-r-l: 18px;
+  --ai-ink: var(--color-text);
+  --ai-ink-2: var(--color-text-secondary);
+  --ai-ink-3: var(--color-text-tertiary);
+  --ai-line: var(--color-border);
+  --ai-line-strong: var(--color-border-strong);
+  --ai-line-soft: var(--color-divider);
+  --ai-paper: var(--color-bg-elevated);
+  --ai-paper-2: var(--color-bg-subtle);
+  --ai-indigo: var(--color-primary);
+  --ai-indigo-deep: var(--color-primary-hover);
+  --ai-vermilion: var(--color-danger);
+  --ai-matcha: var(--color-success);
+  --ai-amber: var(--color-warning);
+  --ai-tint: color-mix(in srgb, var(--color-primary) 9%, transparent);
+  --ai-tint-strong: color-mix(in srgb, var(--color-primary) 16%, transparent);
+  --ai-vermilion-tint: color-mix(in srgb, var(--color-danger) 10%, transparent);
+  --ai-matcha-tint: color-mix(in srgb, var(--color-success) 13%, transparent);
+  --ai-amber-tint: color-mix(in srgb, var(--color-warning) 13%, transparent);
+}
+
+/* 键盘焦点始终可见 */
+.ai-chat :focus-visible {
+  outline: 2px solid var(--ai-indigo);
+  outline-offset: 2px;
+}
+
+/* —— 按钮（授权卡 / 录音面板 / 编辑框共用）—— */
+.ai-chat .ac-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--ai-line-strong);
+  border-radius: 999px;
+  background: var(--ai-paper);
+  color: var(--ai-ink-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-soft),
+    border-color var(--duration-fast) var(--ease-soft),
+    color var(--duration-fast) var(--ease-soft),
+    transform var(--duration-fast) var(--ease-soft);
+}
+.ai-chat .ac-btn:hover:not(:disabled) {
+  border-color: var(--ai-indigo);
+  color: var(--ai-indigo);
+}
+.ai-chat .ac-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.ai-chat .ac-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ai-chat .ac-btn.is-primary {
+  background: var(--ai-indigo);
+  border-color: var(--ai-indigo);
+  color: var(--color-text-inverse);
+}
+.ai-chat .ac-btn.is-primary:hover:not(:disabled) {
+  background: var(--ai-indigo-deep);
+  color: var(--color-text-inverse);
+}
+
+/* —— 文字动作（复制 / 编辑 / 重新生成 / 重试 / 去确认）—— */
+.ai-chat .ac-text-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ai-ink-3);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-soft);
+}
+.ai-chat .ac-text-btn:hover:not(:disabled) {
+  color: var(--ai-indigo);
+}
+.ai-chat .ac-text-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.ai-chat .ac-text-btn.is-strong {
+  color: var(--ai-indigo);
+  font-weight: 500;
+}
+.ai-chat .ac-text-btn.is-strong:hover:not(:disabled) {
+  color: var(--ai-indigo-deep);
+}
+
+/* —— 正文（v-html 注入，全局 .markdown 规则的页面级覆盖）—— */
+.ai-chat .markdown {
+  font-size: 15px;
+  line-height: 1.78;
+}
+.ai-chat .markdown table {
+  font-size: 13px;
+}
+.ai-chat .markdown .md-code {
+  border-radius: var(--ai-r-s);
+}
+/* 引用角标：实底的上标序号，与参考资料列表的编号一一对应 */
+.ai-chat .markdown .cite-badge {
+  min-width: 16px;
+  height: 16px;
+  margin: 0 2px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 4px;
+  background: var(--ai-tint-strong);
+  color: var(--ai-indigo);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ai-chat .markdown .cite-badge:hover {
+  background: var(--ai-indigo);
+  color: var(--color-text-inverse);
+}
+
+/* —— 写操作档位的下拉面板（传送到 body，scoped 样式够不到）—— */
+.ac-perm-popper .el-dropdown-menu__item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 232px;
+  padding: 9px 14px;
+  line-height: 1.4;
+}
+.ac-perm-popper .ac-perm-opt-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text);
+}
+.ac-perm-popper .ac-perm-opt-desc {
+  font-size: 12px;
+  color: var(--color-text-tertiary);
+}
+.ac-perm-popper .el-dropdown-menu__item.is-current .ac-perm-opt-label,
+.ac-perm-popper .el-dropdown-menu__item:not(.is-disabled):hover .ac-perm-opt-label {
+  color: var(--color-primary);
+}
