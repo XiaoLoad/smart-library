@@ -10,8 +10,10 @@ sh .githooks/install.sh
 
 该命令启用两个本地钩子：
 
-- **prepare-commit-msg**：`git commit`（无 `-m`）时根据暂存文件自动推断端 scope，写入草稿首行；
+- **prepare-commit-msg**：`git commit`（无 `-m`）时根据暂存文件自动推断端 scope，在草稿顶部写入提示行；
 - **commit-msg**：校验提交信息格式，并比对 scope 与实际改动文件是否一致。
+
+校验规则只在 `.githooks/convention.mjs` 定义一处，钩子与 CI 共用。`core.hooksPath` 是本地配置，重新克隆后需要再执行一次安装命令。
 
 临时跳过校验：`SKIP_COMMIT_CHECK=1 git commit ...`（仅限极特殊情况）。
 
@@ -24,25 +26,86 @@ sh .githooks/install.sh
 [footer]
 ```
 
-- **type**：`feat` `fix` `perf` `refactor` `docs` `test` `build` `ci` `chore` `revert`
-- **scope**（固定枚举）：`backend` `frontend` `miniprogram` `db` `ai` `rag` `spider` `docs` `ci`
-  - 一个 commit 跨多端时取**主要变更端**，次要端在 body 中说明
-  - `db`（Flyway 迁移）优先于 `backend`；AI/RAG 后端改动用 `ai`/`rag`
-  - 本地钩子按改动路径推断 scope，与所填 scope 不一致会拒绝提交：`backend/src/main/resources/db/migration/` → `db`；`ai/rag/` 子包与 `Rag*Mapper.xml` → `rag`；`ai/` 其余子包、`Ai*Mapper.xml`、`resources/prompts/` → `ai`；`miniprogram-reader/` → `miniprogram`
-- **subject**：中文动宾结构，≤60 字符，结尾不加句号
-- **破坏性变更**：type 后加 `!`，并在 footer 写 `BREAKING CHANGE: <迁移说明>`
+### type
 
-示例：
+| type | 用于 | 版本影响 |
+|---|---|---|
+| `feat` | 新增功能 | MINOR |
+| `fix` | 修正错误行为（含安全漏洞、并发缺陷） | PATCH |
+| `perf` | 行为不变，提升性能 | PATCH |
+| `refactor` | 既不修 bug 也不加功能的改动，含纯格式整理 | 不发版 |
+| `test` | 只动测试 | 不发版 |
+| `docs` | 只动文档 | 不发版 |
+| `build` | 构建系统与依赖（`pom.xml`、`package.json`） | 不发版 |
+| `ci` | 流水线、钩子、发版配置（`.github/`、`.githooks/`） | 不发版 |
+| `chore` | 其余：发版提交、合并提交、仓库配置 | 不发版 |
+| `revert` | 回滚先前的提交 | 随被回滚的类型 |
+
+### scope
+
+受影响的端或模块，固定枚举：`backend` `frontend` `miniprogram` `db` `ai` `rag` `spider` `docs` `ci` `release`
+
+- 改动代码的 type（`feat` `fix` `perf` `refactor` `test` `build`）必须带 scope，其余 type 可省略
+- 一个 commit 跨多端时取**主要变更端**（改动文件最多的那端），次要端在 body 中说明
+- `db`（Flyway 迁移）优先于 `backend`；AI/RAG 后端改动用 `ai`/`rag`
+- `release` 只用于发版提交（见「版本与发版」）
+- 本地钩子按改动路径推断 scope，与所填 scope 不一致会拒绝提交。下表自上而下匹配，先命中者生效：
+
+| 改动路径 | 推断为 |
+|---|---|
+| `.github/`、`.githooks/` | `ci` |
+| `backend/src/main/resources/db/` | `db` |
+| `backend/…/ai/rag/`、`Rag*Mapper.xml` | `rag` |
+| `backend/…/ai/` 其余子包、`Ai*Mapper.xml`、`resources/prompts/` | `ai` |
+| `backend/` 其余 | `backend` |
+| `frontend/` | `frontend` |
+| `miniprogram-reader/` | `miniprogram` |
+| `spider/`、`rag-docs/` | `spider` |
+| `docs/`、未归入其他端的 `*.md` | `docs` |
+| `VERSION` | `release` |
+| 其余（`.gitignore`、`LICENSE`、`.env.example` 等） | 不推断，省略 scope |
+
+### subject、body 与 footer
+
+- **subject**：中文动宾结构，说明「做了什么」，不超过 50 字符，结尾不加句号。整个首行建议不超过 72 列显示宽度（汉字算 2 列），超出时钩子告警
+- **body**（可选）：说明「为什么改」。建议写三段：背景与动机、分条列出的改动、验证结果。验证只写实际执行过的命令和结果，没有执行就写「未验证」。每行不超过 72 列
+- **footer**：`BREAKING CHANGE: <说明>`、`Closes #N`、`Refs #N`
+
+**破坏性变更**：`!` 与 `BREAKING CHANGE` 脚注必须同时写——`!` 让人在单行日志里一眼看到，脚注承载迁移方法，缺任何一处都会被钩子拒绝。
+
+**不署名**：AI 参与的提交不加 `Co-authored-by: <AI 工具>`、`Assisted-by:`、`Generated with` 之类的脚注，工具自动追加的在提交前删除（钩子按已知 AI 工具名单拦截）。人与人协作的 `Co-authored-by` 不受影响。
+
+**回滚**：写成 `revert(<scope>): <被回滚提交的 subject>`，正文写明被回滚的提交和原因。Git 默认的 `Revert "…"` 会被钩子拒绝，因为它不会进入变更日志的「回滚」分组：
 
 ```
-feat(miniprogram): 借阅页支持按状态筛选
+revert(frontend): 图书分类页改为索引栏加目录布局
 
+This reverts commit 6c92ffb.
+窄屏下索引栏遮挡列表，先恢复表格布局。
+```
+
+### 提交粒度
+
+一个提交只做一类事：重构与修复分开提交，格式整理不混进逻辑改动。同时符合多个 type 时先拆分；确实拆不开的，取对版本号影响更大的 type。
+
+### 示例
+
+```
 fix(backend): 修复归还确认后可用库存未回增的问题
-  Closes #42
 
-feat(rag)!: 知识库分段结构变更，需执行 V9 迁移
+归还确认成功后没有回增 available 字段，下次借阅仍显示旧库存。
 
-BREAKING CHANGE: rag_segments 表结构变更，旧数据需重建索引
+Closes #42
+```
+
+```
+feat(db)!: 借阅与罚款记录新增唯一键（V18）
+
+并发申请会写入重复的借阅记录，应用层校验挡不住。
+
+- V18 为 borrows、fines 增加唯一键
+
+BREAKING CHANGE: 旧库若已有重复记录，迁移会失败；升级前先按 README「升级须知」清理。
 ```
 
 ## 分支与合并
@@ -50,24 +113,51 @@ BREAKING CHANGE: rag_segments 表结构变更，旧数据需重建索引
 采用主干开发：`main` 是唯一长期分支，始终可发布，tag 只打在 main。本项目以单人维护为主，
 采取「维护者直推、外部贡献走 PR」的方式（2026-12 起；原先「main 仅接受 PR + Squash Merge」的规定与实际操作不符，已废止）。
 
-| 分支 | 用途 |
+`main` 是稳定分支：有写权限的维护者可直接推送（只允许快进）；其他贡献者通过 PR 合入。
+
+**何时开分支**
+
+| 改动 | 做法 |
 |---|---|
-| `main` | 稳定分支。有写权限的维护者可直接推送（只允许快进）；其他贡献者通过 PR 合入 |
-| `feat/xxx` `fix/xxx` `docs/xxx` | 短期开发分支（本地或 fork），合并后即删 |
-| `hotfix/vX.Y.Z` | 从 tag 切出的紧急修复，需同时合回 main |
+| 小改动：预计 1–2 个提交，一次做完 | 直接在 `main` 上提交 |
+| 大改动：3 个提交以上、跨多次会话、重构或有回退风险 | 从 `main` 切短期分支，合并后即删 |
+
+分支命名为 `<type>/<描述>`：前缀取 commit type（`feat` `fix` `refactor` `perf` `docs` `test` `build` `ci` `chore`），
+描述用小写 kebab-case 英文，不带日期，例如 `feat/ai-asr-cloud-channels`、`refactor/package-by-feature`。
+分支合并前先 rebase 到最新 `main` 并确认本地构建通过，合并后立即删除。
+
+**合并方式**
+
+- 单提交分支快进合入，不产生合并提交；
+- 多提交分支用 `git merge --no-ff`，合并提交作为一个功能的整体回滚单元保留；
+- 合并提交的信息写成 `chore: 合并 <分支名>（<一句话摘要>）`，例如 `chore: 合并 refactor/package-by-feature（后端 Package-by-Feature 模块化重构）`。
+
+**紧急修复**
+
+日常修复直接在 `main` 上做，随下一个 PATCH 版本发出。只有需要给已发布的旧版本单独出补丁时才用 `hotfix/vX.Y.Z`：
+从对应 tag 切出，提交 `fix(...)`，按「版本与发版」在该分支上完成发版提交与打 tag，最后用 `git cherry-pick` 把修复提交带回 `main`。
 
 直推 main 的要求：
 
-1. 先执行 `sh .githooks/install.sh` 启用本地钩子。直推不经过 CI 的 PR 标题校验，提交信息只由本地 `commit-msg` 钩子把关；
+1. 先执行 `sh .githooks/install.sh` 启用本地钩子（钩子路径是本地配置，重新克隆后要再执行一次）。直推不经过 CI 的 PR 标题校验，提交信息由本地 `commit-msg` 钩子把关；CI 在推送后扫描新提交并告警，不拦截；
 2. 只做快进推送（`git push origin main`），不强推、不改写已推送的历史；
 3. 发版前确认推送后的 CI 全绿（见「版本与发版」）。
 
 PR 要求（无写权限的贡献者）：
 
-1. PR 内每个提交都符合 Conventional Commits（CI 校验 PR 标题）；
+1. PR 标题符合 Conventional Commits（CI 校验标题），PR 内每个提交同样符合规范；
 2. CI 全绿（按改动路径自动运行对应 job：`backend/**`→后端构建、`frontend/**`→前端构建、`miniprogram-reader/**`→小程序语法检查）；
 3. 不要提交 `backend/uploads/`、`spider/data/`、`*.pyc` 等运行时/生成数据（卫生检查会拒绝）；
 4. 合并方式用 **Rebase and merge** 或 **Create a merge commit**，不要用 Squash Merge：变更日志由 git-cliff 按提交生成，压成一个提交会丢失逐条记录。仅当 PR 内提交信息不规范时才用 Squash，并把 PR 标题写成规范的 commit 信息。
+
+## AI 辅助开发
+
+使用 AI 编码助手开发时，除遵守以上规范外：
+
+1. **提交与推送由人决定**：助手不得自行执行 `git commit`、`git push`（含打 tag、发版），维护者明确同意后才可以；
+2. 提交信息的 scope 按实际改动的文件选择，不凭印象填写；
+3. body 的「验证」只写实际执行过的命令和结果；
+4. AI 参与的提交不署名（见「不署名」）。
 
 ## 后端包结构与模块依赖规则（Package-by-Feature）
 
@@ -106,8 +196,6 @@ AI 域内部已按内聚组件拆分：`AiSessionService`（会话/记忆）、`
 `AiBranchService`（分支）、`support/ModelOutputSanitizer`（输出消毒）。
 `AiService` 仅为门面 + chat() 编排主体，新功能不要往里加——会话/授权/追问/分支各有其位。
 
-详见 `docs/后端模块化重构方案.md`。
-
 ## 数据库变更
 
 - 只能新增 Flyway 迁移脚本 `backend/src/main/resources/db/migration/V{N}__desc.sql`，**禁止修改已发布的迁移**；
@@ -128,7 +216,8 @@ AI 域内部已按内聚组件拆分：`AiSessionService`（会话/记忆）、`
 
 1. 维护者确认 main CI 全绿；
 2. 更新 `VERSION`、`backend/pom.xml`、`frontend/package.json` 三处版本一致（`VERSION` 为纯文本、不带 BOM，否则一致性校验失败）；
-3. 提交 `chore: 发版 vX.Y.Z，同步三处版本号` 并打 tag，然后**分开推送，一次只推一个 tag**：
+3. 提交 `chore(release): 发版 vX.Y.Z，同步三处版本号` 并打 tag（新 tag 一律用附注 tag，历史上的轻量 tag 不改动），
+   然后**分开推送，一次只推一个 tag**：
 
    ```bash
    git tag -a vX.Y.Z -m "vX.Y.Z"
