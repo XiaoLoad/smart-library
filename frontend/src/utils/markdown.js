@@ -135,22 +135,29 @@ export const renderMarkdownStream = (content, sources) => renderMarkdown(complet
  * 代码块复制按钮的事件委托处理（挂在助手气泡的 click 委托上，
  * 与角标 handleCitationClick 同一入口，先处理复制再走角标逻辑）。
  *
+ * 必须保持同步：调用方靠返回值决定要不要继续角标逻辑。写成 async 的话
+ * 返回的永远是 Promise（真值），所有点击都会在这里被拦下，角标就点不动了。
+ * 剪贴板写入是异步的，拆到 copyCode 里单独做。
+ *
  * @returns {boolean} 命中复制按钮返回 true（调用方不再继续角标逻辑）
  */
-export const handleCodeCopyClick = async (e) => {
+export const handleCodeCopyClick = (e) => {
   const btn = e.target.closest('.md-code-copy')
   if (!btn) return false
-  const code = btn.closest('.md-code')?.querySelector('pre code')
-  if (code && code.textContent) {
-    try {
-      await navigator.clipboard.writeText(code.textContent)
-      btn.textContent = '已复制'
-    } catch {
-      btn.textContent = '复制失败'
-    }
-    setTimeout(() => {
-      btn.textContent = '复制'
-    }, 1500)
-  }
+  copyCode(btn)
   return true
+}
+
+const copyCode = async (btn) => {
+  const code = btn.closest('.md-code')?.querySelector('pre code')
+  if (!code || !code.textContent) return
+  try {
+    await navigator.clipboard.writeText(code.textContent)
+    btn.textContent = '已复制'
+  } catch {
+    btn.textContent = '复制失败'
+  }
+  setTimeout(() => {
+    btn.textContent = '复制'
+  }, 1500)
 }
