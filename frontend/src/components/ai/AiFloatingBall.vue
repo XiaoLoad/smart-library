@@ -518,11 +518,16 @@ watch(onAiPage, (onAi) => {
 
 const onResize = () => {
   if (!modalMounted.value || animating) return
-  const p = clampPos(parseFloat(ballWrapRef.value.style.left || '0'), parseFloat(ballWrapRef.value.style.top || '0'))
+  const ball = ballWrapRef.value
+  const modal = modalRef.value
+  // 面板开过之后进了 /ai 页：模板被 v-if 整体卸载，球与面板节点都不存在，
+  // 而 modalMounted 仍为 true，此时窗口尺寸变化无事可做
+  if (!ball || !modal) return
+  const p = clampPos(parseFloat(ball.style.left || '0'), parseFloat(ball.style.top || '0'))
   applyPos(p.x, p.y)
   modalState.x = Math.max(4, Math.min(window.innerWidth - modalState.w - 4, modalState.x))
   modalState.y = Math.max(60, Math.min(window.innerHeight - 48, modalState.y))
-  modalRef.value.style.transform = `translate(${modalState.x}px, ${modalState.y}px)`
+  modal.style.transform = `translate(${modalState.x}px, ${modalState.y}px)`
 }
 
 onBeforeUnmount(() => {
