@@ -116,7 +116,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          fetch-depth: 0
+      # 防护闸：tag 必须指向 main 的最新提交才允许改徽章，否则重推旧 tag 会把徽章改回旧版本
+      # （2026-11-16 的 v1.1.0 事故）。发版流程要求先推 main 再推 tag，正常发版时两者是同一个提交。
+      - name: Guard tag points at main tip
+        id: guard
+        run: |
+          git fetch origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          TAG_COMMIT=$(git rev-list -n 1 "refs/tags/${GITHUB_REF_NAME}")
+          if [ "$TAG_COMMIT" = "$(git rev-parse HEAD)" ]; then
+            echo "sync=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "sync=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::${GITHUB_REF_NAME} 指向 ${TAG_COMMIT:0:7}，不是 main 最新提交 $(git rev-parse --short HEAD)，跳过 README 徽章同步"
+          fi
       - name: Update version badge
+        if: steps.guard.outputs.sync == 'true'
         run: |
           VERSION="${{ needs.verify-version.outputs.version }}"
           # shields.io 徽章中字面量连字符需转义为 --（兼容预发布版本如 1.1.0-rc.1）
@@ -124,6 +139,7 @@ jobs:
           sed -E -i "s|badge/version-[0-9][0-9A-Za-z.-]*-0969DA|badge/version-${BADGE_VERSION}-0969DA|" README.md
           grep -q "badge/version-${BADGE_VERSION}-0969DA" README.md || { echo "::error::README 版本徽章更新失败"; exit 1; }
       - name: Commit and push
+        if: steps.guard.outputs.sync == 'true'
         run: |
           VERSION="${{ needs.verify-version.outputs.version }}"
           git config user.name "github-actions[bot]"
