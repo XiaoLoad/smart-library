@@ -2,7 +2,7 @@
  * AI 流式回答的自适应节流渲染器（借鉴 deepseek-ai/chat-demo 的
  * useThrottleMarkdownRender 思路）。
  *
- * 问题：delta 每次到达都全量 renderMarkdown + 赋值 msg.html，长回答时
+ * 问题：delta 每次到达都全量重渲染正文并写回消息，长回答时
  * markdown 解析频率高达每秒几十次，主线程被解析占满，滚动与交互掉帧。
  *
  * 方案：渲染调用与实际执行解耦——调用方每次 delta 到达时调 schedule()，
@@ -30,7 +30,7 @@ export function createStreamRenderer() {
    * 排程一次渲染。已有待执行任务时只刷新回调（旧的直接被替换），
    * 保证同一时刻至多一次渲染排队。
    *
-   * @param {() => void} fn 渲染函数（读取最新内容并写回 msg.html）
+   * @param {() => void} fn 渲染函数（读取最新内容并写回消息的渲染结果，如 msg.segments）
    */
   const schedule = (fn) => {
     pendingFn = fn

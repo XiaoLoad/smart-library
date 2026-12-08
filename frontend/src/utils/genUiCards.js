@@ -65,12 +65,15 @@ export const groupInlineGenCards = (toolEvents) => {
     }
   }
   return groups.map(({ ids, cards: g }) => {
-    const rep = g[0]
-    if (g.length === 1) return rep
+    // 没进最终版面的成员不算数（见 messageSegments.applyLayout）：合并视图只合并留下来的，都掉了视图也不显示
+    const kept = g.filter((c) => !c._dropped)
+    const members = kept.length ? kept : g
+    const rep = members[0]
+    if (members.length === 1) return rep
     const baseSnap = snapshotOf(rep) || {}
     const seen = new Set((baseSnap.items || []).map(itemKey))
     const merged = [...(baseSnap.items || [])]
-    for (const c of g.slice(1)) {
+    for (const c of members.slice(1)) {
       for (const b of snapshotOf(c)?.items || []) {
         const k = itemKey(b)
         if (!seen.has(k)) {
@@ -79,10 +82,17 @@ export const groupInlineGenCards = (toolEvents) => {
         }
       }
     }
+    const orders = members.map((c) => c._order).filter(Number.isInteger)
     return {
       ...rep,
+      // 合并后的卡片排在组内最早出现的位置，而不是最后一张的位置
+      anchor: Math.min(...members.map((c) => (Number.isInteger(c.anchor) ? c.anchor : 0))),
+      _order: orders.length ? Math.min(...orders) : undefined,
+      _dropped: !kept.length,
+      // 模型引用了组内任何一张（[卡片 cN]），合并视图都排在最早的那处
+      cardIds: members.map((c) => c.cardId),
       _mergedData: JSON.stringify({ ...baseSnap, items: merged }),
-      _mergeCount: g.length,
+      _mergeCount: members.length,
     }
   })
 }

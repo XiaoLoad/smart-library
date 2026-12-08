@@ -54,147 +54,7 @@
                 </div>
               </div>
 
-              <!-- 生成式 UI 一级内联卡片：带可视化 type 的工具快照默认平铺展开（与 /ai/chat 页一致） -->
-              <div
-                v-for="(card, gi) in inlineGenCards(m)"
-                :key="'gi-' + gi"
-                class="gen-ui-inline"
-                :data-gen-turn="card._turnMarker"
-              >
-                <div class="gen-ui-inline-label">
-                  <el-icon><DataBoard /></el-icon>
-                  <span>{{ genCardTitle(card) }}</span>
-                  <span v-if="genCardArgLabel(card)" class="gen-ui-args" :title="'检索参数：' + genCardArgLabel(card)">
-                    {{ genCardArgLabel(card) }}
-                  </span>
-                  <span v-if="card._mergeCount > 1" class="gen-ui-merged">已合并 {{ card._mergeCount }} 次检索</span>
-                  <span v-if="card._fromHistory" class="gen-ui-time">
-                    {{ formatSnapTime(card._snapshotTime) }} 查询
-                  </span>
-                </div>
-                <AiGenUi :snapshot="parseSnapshot(card._mergedData || card.data)" @detail="openBookDetail" @borrow="borrowFromCard" />
-              </div>
-
-              <!-- 写操作授权卡：含参数明细与有效期倒计时（与 /ai/chat 页一致，样式紧凑版）。
-                   M10：confirmCards 数组——同轮多个写操作各一张卡，互不覆盖 -->
-              <div
-                v-for="(card, ci) in m.confirmCards || []"
-                :key="'cc-' + ci"
-                class="confirm-card"
-                :class="card.state"
-              >
-                <div class="confirm-eyebrow">
-                  <el-icon><Lock /></el-icon>
-                  <span>{{ confirmEyebrow(card.state) }}</span>
-                </div>
-                <div class="confirm-title">{{ card.title }}</div>
-                <div v-if="card.rows && card.rows.length" class="confirm-rows">
-                  <div v-for="(r, ri) in card.rows" :key="ri" class="confirm-row">
-                    <span class="confirm-k">{{ r.key }}</span>
-                    <span class="confirm-v">{{ r.value }}</span>
-                  </div>
-                </div>
-                <div v-if="card.state === 'pending'" class="confirm-actions">
-                  <label class="confirm-allow" title="勾选后本会话内同类写操作不再弹卡，直接执行">
-                    <input
-                      v-model="card.alwaysAllow"
-                      type="checkbox"
-                      class="confirm-allow-box"
-                    />
-                    <span>始终允许此类操作</span>
-                  </label>
-                  <button class="confirm-btn primary" @click="onConfirmWrite(card)">确认办理</button>
-                  <button class="confirm-btn" @click="onCancelWrite(card)">取消</button>
-                  <span class="confirm-ttl">{{ card.remain ?? card.ttlSeconds }} 秒内有效</span>
-                </div>
-                <div v-else-if="card.state === 'submitting'" class="confirm-state">
-                  <el-icon class="is-loading"><Loading /></el-icon>
-                  <span>正在办理…</span>
-                </div>
-                <div v-else-if="card.state === 'confirmed'" class="confirm-state ok confirm-batch-result">
-                  <el-icon><Check /></el-icon>
-                  <span>{{ card.result?.message || '已确认并执行' }}</span>
-                  <!-- M10：逐项结果内联，替代回执文字 -->
-                  <div v-if="card.result?.results?.length" class="batch-result-list">
-                    <div
-                      v-for="(r, ri) in card.result.results"
-                      :key="ri"
-                      class="batch-result-item"
-                      :class="{ fail: r.success === false }"
-                    >
-                      <span class="batch-result-title">{{ r.borrowNo || r.title || r.tool }}</span>
-                      <span class="batch-result-msg">{{ r.message || (r.success ? '成功' : '失败') }}</span>
-                    </div>
-                  </div>
-                </div>
-                <div v-else-if="card.state === 'cancelled'" class="confirm-state muted">
-                  <el-icon><Close /></el-icon>
-                  <span>已取消本次操作</span>
-                </div>
-                <div v-else class="confirm-state err">
-                  <el-icon><Warning /></el-icon>
-                  <span>{{ card.error || '授权已失效，请重新发起' }}</span>
-                </div>
-              </div>
-
-              <!-- M7 批量授权卡（batch 档位）：本轮多个写操作合并一张卡，一次确认整批 -->
-              <div v-if="m.batchConfirmCard" class="confirm-card batch" :class="m.batchConfirmCard.state">
-                <div class="confirm-eyebrow">
-                  <el-icon><Lock /></el-icon>
-                  <span>{{ batchEyebrow(m.batchConfirmCard) }}</span>
-                </div>
-                <div class="confirm-title">{{ m.batchConfirmCard.title }}</div>
-                <div v-if="m.batchConfirmCard.rows && m.batchConfirmCard.rows.length" class="confirm-rows">
-                  <div v-for="(r, ri) in m.batchConfirmCard.rows" :key="ri" class="confirm-row">
-                    <span class="confirm-k">{{ r.key }}</span>
-                    <span class="confirm-v">{{ r.value }}</span>
-                  </div>
-                </div>
-                <div v-if="m.batchConfirmCard.state === 'pending'" class="confirm-actions">
-                  <button class="confirm-btn primary" @click="onConfirmBatch(m.batchConfirmCard)">
-                    全部确认（{{ m.batchConfirmCard.count }} 项）
-                  </button>
-                  <button class="confirm-btn" @click="onCancelBatch(m.batchConfirmCard)">取消</button>
-                  <span class="confirm-ttl">{{ m.batchConfirmCard.remain ?? m.batchConfirmCard.ttlSeconds }} 秒内有效</span>
-                </div>
-                <div v-else-if="m.batchConfirmCard.state === 'submitting'" class="confirm-state">
-                  <el-icon class="is-loading"><Loading /></el-icon>
-                  <span>正在批量办理…</span>
-                </div>
-                <div v-else-if="m.batchConfirmCard.state === 'confirmed'" class="confirm-state ok">
-                  <el-icon><Check /></el-icon>
-                  <span>{{ m.batchConfirmCard.result?.message || '批量办理完成' }}</span>
-                </div>
-                <div v-else-if="m.batchConfirmCard.state === 'cancelled'" class="confirm-state muted">
-                  <el-icon><Close /></el-icon>
-                  <span>已取消本批操作</span>
-                </div>
-                <div v-else class="confirm-state err">
-                  <el-icon><Warning /></el-icon>
-                  <span>{{ m.batchConfirmCard.error || '批量授权已失效，请重新发起' }}</span>
-                </div>
-              </div>
-
-              <!-- M9 历史授权卡（只读）：决策态落库，刷新后仍可见 -->
-              <div
-                v-for="(hc, hi) in m.historyCards || []"
-                :key="'hc-' + hi"
-                class="confirm-card history"
-                :class="hc.state"
-              >
-                <div class="confirm-eyebrow">
-                  <el-icon><Lock /></el-icon>
-                  <span>{{ historyCardEyebrow(hc) }}</span>
-                  <span class="confirm-ttl">{{ (hc.createTime || '').slice(5, 10) }}</span>
-                </div>
-                <div class="confirm-title">{{ hc.title }}</div>
-                <div v-if="hc.rows && hc.rows.length" class="confirm-rows">
-                  <div v-for="(r, ri) in hc.rows" :key="ri" class="confirm-row">
-                    <span class="confirm-k">{{ r.key }}</span>
-                    <span class="confirm-v">{{ r.value }}</span>
-                  </div>
-                </div>
-              </div>
+              <!-- 写操作授权卡不在这里：它是正文的一部分，随下面的分段视图排在回答中间（PanelConfirmCard） -->
 
               <!-- 参考资料：本轮注入的知识库来源（紧凑药丸条，点击展开片段摘要） -->
               <div v-if="m.ragSources && m.ragSources.length" class="rag-block">
@@ -233,7 +93,37 @@
                 <span class="thinking-text">正在结合参考资料思考…</span>
               </div>
 
-              <div class="msg-content markdown" v-html="m.html"></div>
+              <!-- 正文、数据卡与授权卡按出现顺序交替（与 /ai/chat 页一致）：
+                   卡片排在模型写下引用标记的位置，通常紧跟它前面那段引导语 -->
+              <template v-for="(seg, si) in m.segments || []" :key="'seg-' + si">
+                <div v-if="seg.type === 'text'" class="msg-content markdown" v-html="seg.html"></div>
+                <PanelConfirmCard
+                  v-else-if="seg.card.kind === 'auth'"
+                  :card="seg.card"
+                  :batch="!!(seg.card.batchFlag || seg.card.batch)"
+                  :history="!!seg.card._fromHistory"
+                  @confirm="onAuthConfirm(seg.card)"
+                  @cancel="onAuthCancel(seg.card)"
+                />
+                <div v-else class="gen-ui-inline" :data-gen-turn="seg.card._turnMarker">
+                  <div class="gen-ui-inline-label">
+                    <el-icon><DataBoard /></el-icon>
+                    <span>{{ genCardTitle(seg.card) }}</span>
+                    <span v-if="genCardArgLabel(seg.card)" class="gen-ui-args" :title="'检索参数：' + genCardArgLabel(seg.card)">
+                      {{ genCardArgLabel(seg.card) }}
+                    </span>
+                    <span v-if="seg.card._mergeCount > 1" class="gen-ui-merged">已合并 {{ seg.card._mergeCount }} 次检索</span>
+                    <span v-if="seg.card._fromHistory" class="gen-ui-time">
+                      {{ formatSnapTime(seg.card._snapshotTime) }} 查询
+                    </span>
+                  </div>
+                  <AiGenUi
+                    :snapshot="parseSnapshot(seg.card._mergedData || seg.card.data)"
+                    @detail="openBookDetail"
+                    @borrow="borrowFromCard"
+                  />
+                </div>
+              </template>
 
               <!-- 建议追问：最新回答下方的 ghost 灰字，点击直接作为新消息发送 -->
               <div v-if="m.followUps?.length && !m.pending" class="followup-chips">
@@ -304,7 +194,7 @@
  */
 import { ref, reactive, computed, nextTick, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
-import { Loading, Check, Close, Lock, Warning, DataBoard, Microphone } from '@element-plus/icons-vue'
+import { Loading, Check, Close, Lock, DataBoard, Microphone } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { aiApi, asrApi } from '@/api'
@@ -312,9 +202,11 @@ import { useAiSearchStore } from '@/stores/aiSearch'
 import { useBookEntryStore, ENTRY_SOURCES } from '@/stores/bookEntry'
 import AppIcon from '@/components/AppIcon.vue'
 import AiGenUi from '@/components/ai/AiGenUi.vue'
+import PanelConfirmCard from '@/components/ai/PanelConfirmCard.vue'
 import { createStreamRenderer } from '@/utils/streamRender'
-import { renderMarkdown, renderMarkdownStream, handleCodeCopyClick } from '@/utils/markdown'
-import { groupInlineGenCards, genCardArgLabel } from '@/utils/genUiCards'
+import { renderMessageSegments, handleCodeCopyClick } from '@/utils/markdown'
+import { applyLayout } from '@/utils/messageSegments'
+import { genCardArgLabel } from '@/utils/genUiCards'
 import { classifyAiError, describeWithAction, AiErrorKind } from '@/utils/aiErrors'
 import { MicRecorder } from '@/utils/recorder'
 
@@ -356,16 +248,9 @@ const toolLabel = (name) => TOOL_LABELS[name] || name
 
 /* —— 写操作授权卡 —— */
 
-// 授权卡眉标文案（与 /ai/chat 页保持一致）
-const CONFIRM_EYEBROWS = {
-  pending: '需要你的授权',
-  submitting: '正在办理',
-  confirmed: '已确认',
-  cancelled: '已取消',
-  expired: '授权失效',
-  failed: '办理失败',
-}
-const confirmEyebrow = (state) => CONFIRM_EYEBROWS[state] || '需要你的授权'
+// 授权卡上的两个按钮：单张走逐笔确认，批量卡走整批确认
+const onAuthConfirm = (card) => (card.batchFlag ? onConfirmBatch(card) : onConfirmWrite(card))
+const onAuthCancel = (card) => (card.batchFlag ? onCancelBatch(card) : onCancelWrite(card))
 
 // 确认执行：回传令牌与会话 ID，参数由服务端保存，客户端无法篡改
 const onConfirmWrite = async (card) => {
@@ -408,15 +293,6 @@ const onCancelWrite = (card) => {
 
 /* —— M7 批量授权卡 —— */
 
-const batchEyebrow = (card) => {
-  const state = card.state
-  if (state === 'pending') return `批量授权 · ${card.count} 项操作待确认`
-  if (state === 'submitting') return '正在批量办理'
-  if (state === 'confirmed') return '批量办理完成'
-  if (state === 'cancelled') return '已取消'
-  return '批量授权失效'
-}
-
 // 全部确认：只回传批次令牌，服务端按保存的批次顺序逐项执行
 const onConfirmBatch = async (card) => {
   if (!card || card.state !== 'pending') return
@@ -449,7 +325,8 @@ const onCancelBatch = (card) => {
   continueAfterConfirm(card.title || '本批写操作', { rejected: true })
 }
 
-// M9 上报授权卡决策态（展示层记录，失败不影响主流程）
+// M9 上报授权卡决策态（展示层记录，失败不影响主流程）。
+// anchor 是卡片在定稿正文里的位置：带着它，刷新后排回原处
 const reportCardDecision = (card, decision, batch = false) => {
   if (!card || !currentConvId) return
   aiApi.recordCardDecision({
@@ -460,6 +337,7 @@ const reportCardDecision = (card, decision, batch = false) => {
     title: card.title || '',
     rows: Array.isArray(card.rows) ? card.rows : [],
     batch,
+    anchor: card._final && Number.isInteger(card.anchor) ? card.anchor : undefined,
   }).catch(() => { /* 展示层记录失败不影响主流程 */ })
 }
 
@@ -490,18 +368,6 @@ const applyToolResult = (info) => {
   card.state = info.success === false ? 'failed' : 'confirmed'
   card.result = info
   if (info.success === false) card.error = info.message || '执行失败'
-}
-
-// M9 历史授权卡（只读）的眉标
-const historyCardEyebrow = (hc) => {
-  const prefix = hc.batch ? '批量授权' : '授权'
-  const stateText = {
-    confirmed: '已确认',
-    cancelled: '已取消',
-    expired: '已过期',
-    failed: '办理失败',
-  }[hc.state] || hc.state
-  return `${prefix} · ${stateText}`
 }
 
 // 授权过期：卡片灰态保留，说明发生过什么而非凭空消失
@@ -600,9 +466,6 @@ const GEN_CARD_TITLES = {
 const GEN_UI_TYPES = new Set(Object.keys(GEN_CARD_TITLES))
 const genCardTitle = (card) => GEN_CARD_TITLES[card._genType] || '数据卡片'
 
-/** B3：同轮多张 book_grid 卡按条目重叠率门控合并（与助手页共用同一实现） */
-const inlineGenCards = (m) => groupInlineGenCards(m.toolEvents)
-
 /** 快照时点展示（历史卡片角标）：今天显示时分，更早显示 月-日 时:分 */
 const formatSnapTime = (t) => {
   if (!t) return '历史'
@@ -618,7 +481,8 @@ const formatSnapTime = (t) => {
 
 /**
  * 解析落库的工具快照数组为 toolEvents 形态（历史消息重建内联卡片）。
- * 历史卡片标记 _fromHistory（时点角标判定）。
+ * 历史卡片标记 _fromHistory（时点角标判定）；anchor 是卡片在最终正文里的偏移，
+ * 决定卡片排在哪段文字后面，旧记录没有该字段时排在正文开头。
  */
 const parseStoredSnapshots = (snapshotsJson) => {
   if (!snapshotsJson || typeof snapshotsJson !== 'string') return []
@@ -628,12 +492,16 @@ const parseStoredSnapshots = (snapshotsJson) => {
     // M9：card_decision 记录走 historyCards 通道，不混入查询快照
     return arr
       .filter((rec) => rec && rec.kind !== 'card_decision')
-      .map((rec) => ({
+      .map((rec, i) => ({
         name: rec.tool || '',
         phase: 'end',
         data: rec.data ? JSON.stringify(rec.data) : null,
         _inlineGen: true,
         _genType: rec.type || '',
+        anchor: Number.isInteger(rec.anchor) && rec.anchor >= 0 ? rec.anchor : 0,
+        // 落库的偏移已是最终版面；快照按展示顺序存，数组下标即同一位置上的先后
+        _final: true,
+        _order: i,
         _fromHistory: true,
         _snapshotTime: rec.createTime || '',
       }))
@@ -642,7 +510,14 @@ const parseStoredSnapshots = (snapshotsJson) => {
   }
 }
 
-/** M9：从快照通道解析授权卡决策记录为只读历史卡片（与助手页一致） */
+/** 历史消息的正文按落库时的版面分段渲染：文本段与内联卡片交替（卡片位置取自快照的 anchor） */
+const withSegments = (msg) => {
+  msg.segments = renderMessageSegments(msg, { final: true })
+  return msg
+}
+
+/** M9：从快照通道解析授权卡决策记录为只读历史卡片（与助手页一致）。
+ *  anchor 是卡片在定稿正文里的位置（决策回执时回传）：有它的排回原处，旧记录没有，排在回答末尾 */
 const parseStoredCardDecisions = (snapshotsJson) => {
   if (!snapshotsJson || typeof snapshotsJson !== 'string') return []
   try {
@@ -650,14 +525,23 @@ const parseStoredCardDecisions = (snapshotsJson) => {
     if (!Array.isArray(arr)) return []
     return arr
       .filter((rec) => rec && rec.kind === 'card_decision')
-      .map((rec) => ({
-        tool: rec.tool || '',
-        title: rec.title || '',
-        rows: Array.isArray(rec.rows) ? rec.rows : [],
-        state: rec.state || 'expired',
-        batch: rec.batch === true,
-        createTime: rec.createTime || '',
-      }))
+      .map((rec, i) => {
+        const placed = Number.isInteger(rec.anchor) && rec.anchor >= 0
+        return {
+          kind: 'auth',
+          tool: rec.tool || '',
+          title: rec.title || '',
+          rows: Array.isArray(rec.rows) ? rec.rows : [],
+          state: rec.state || 'expired',
+          batch: rec.batch === true,
+          createTime: rec.createTime || '',
+          // 落库的偏移已是最终版面；同一位置上的几张按数组先后
+          anchor: placed ? rec.anchor : undefined,
+          _final: placed,
+          _order: i,
+          _fromHistory: true,
+        }
+      })
   } catch {
     return []
   }
@@ -672,6 +556,19 @@ const markInlineGen = (card) => {
       card._genType = snap.type
     }
   } catch { /* 截断/异常快照回落原折叠行为 */ }
+}
+
+/** 工具结果到了：记下卡片序号（流结束时对上后端的版面）；是可视化卡片就打标。去留待定的先不打标（与助手页一致） */
+const showCard = (card, info) => {
+  // 序号先记下：去留待定的卡片之后靠它对上后端的 card 事件
+  card.seq = info.seq
+  card.cardId = info.cardId
+  if (info.deferred) {
+    // 分类查询可能是查书的前置步骤：出不出卡片等后端的 card 事件
+    card._deferred = true
+    return
+  }
+  markInlineGen(card)
 }
 
 /** done 后滚动定位：本轮有内联卡片时滚到本轮第一张卡片。
@@ -794,9 +691,8 @@ const init = async () => {
     if (list.length) {
       currentConvId = list[0].id
       const md2 = await aiApi.messageList(currentConvId)
-      messages.value = (md2.list || []).map((m) => ({
+      messages.value = (md2.list || []).map((m) => withSegments({
         ...m,
-        html: renderMarkdown(m.content),
         // 工具快照落库后历史消息可重建内联生成式卡片（时点数据，卡片带时间角标）
         toolEvents: parseStoredSnapshots(m.toolSnapshots),
         // M9：历史授权卡（决策态）重建为只读卡片
@@ -968,7 +864,8 @@ const sendInternal = async (content, { continuation }) => {
     id: Date.now() + 1,
     role: 'assistant',
     content: '',
-    html: '',
+    // 正文与内联卡片的分段视图（见 utils/messageSegments.js），生成中随增量重算
+    segments: [],
     toolEvents: [],
     reasoningSegments: [],
     reasoningOpen: true,
@@ -1085,7 +982,7 @@ const sendInternal = async (content, { continuation }) => {
         // A1：delta 高频到达，渲染走自适应节流，done/final 时 flush 补尾。
         // 流式渲染前先补齐未闭合语法（裸 ** / 裸 ` / 未闭合围栏），终态用原始全文重渲染
         streamRenderer?.schedule(() => {
-          msg.html = renderMarkdownStream(msg.content, msg.ragSources)
+          msg.segments = renderMessageSegments(msg)
           scrollToBottom()
         })
       } else if (event === 'reset') {
@@ -1094,12 +991,31 @@ const sendInternal = async (content, { continuation }) => {
         msg.reasoningStreaming = false
         // 工具调用轮保持当前开合状态：新一轮 thinking 会续写展开，避免面板反复开合跳变
         msg.content = ''
-        msg.html = ''
+        msg.segments = []
       } else if (event === 'final') {
         // 权威全文：立即渲染替换（不走节流，避免与 flush 时序竞争）
         msg.content = data
-        msg.html = renderMarkdown(msg.content, msg.ragSources)
+        msg.segments = renderMessageSegments(msg, { final: true })
         scrollToBottom()
+      } else if (event === 'layout') {
+        // 版面定稿：后端下发去掉引用标记后的正文里各卡片的最终偏移与展示顺序。
+        // 模型整轮没写标记时，卡片在这一刻才按调用时机排进版面；没进版面的卡片不再显示。
+        // 只更新偏移，渲染交给紧随其后的 final
+        try {
+          applyLayout(msg, JSON.parse(data))
+        } catch { /* 解析失败：卡片留在流式时的位置 */ }
+      } else if (event === 'card') {
+        // 去留待定的卡片定了：inline=true 照常出卡片，false 只留时间线里的工具节点
+        //（如查书前先查的分类）
+        try {
+          const info = JSON.parse(data)
+          const card = info.inline && msg.toolEvents.find((e) => e.seq === info.seq)
+          if (card && card.data) {
+            card._deferred = false
+            markInlineGen(card)
+            msg.segments = renderMessageSegments(msg)
+          }
+        } catch { /* 解析失败：卡片保持待定 */ }
       } else if (event === 'tool') {
         msg.pending = false
         try {
@@ -1119,13 +1035,13 @@ const sendInternal = async (content, { continuation }) => {
               target.phase = info.phase
               if (info.phase === 'end' && info.data) {
                 target.data = info.data
-                markInlineGen(target)
+                showCard(target, info)
               }
             } else {
               const fbCard = { name: info.name || '', phase: info.phase }
               if (info.phase === 'end' && info.data) {
                 fbCard.data = info.data
-                markInlineGen(fbCard)
+                showCard(fbCard, info)
               }
               events.push(fbCard)
             }
@@ -1143,6 +1059,7 @@ const sendInternal = async (content, { continuation }) => {
             } catch (e) { console.warn('[AI联动] 快照解析失败', info.name, e) }
           }
         } catch { /* 忽略 */ }
+        // 卡片不在这里上屏：它要等模型在正文里写下引用标记，或流结束后的版面（见 utils/messageSegments.js）
         scrollToBottom()
       } else if (event === 'rag') {
         // 知识库来源：在调用 LLM 之前推送（早于 delta），按「编号或标题+摘要」去重后累计。
@@ -1173,6 +1090,10 @@ const sendInternal = async (content, { continuation }) => {
           if (!msg.confirmCards) msg.confirmCards = []
           msg.confirmCards.push({
             token: info.token,
+            kind: 'auth',
+            // 与数据卡共用的编号：模型写 [卡片 cN] 指定它在回答里的位置，流结束时按序号对上版面
+            seq: info.seq,
+            cardId: info.cardId,
             tool: info.tool,
             title: info.title || '写操作授权',
             rows: Array.isArray(info.rows) ? info.rows : [],
@@ -1189,8 +1110,8 @@ const sendInternal = async (content, { continuation }) => {
           })
           // M4：授权请求记入时间线
           msg.timeline.push({ kind: 'confirm', tool: info.tool || '' })
-          msg.content = msg.content || '请确认上方授权请求后继续。'
-          msg.html = renderMarkdown(msg.content, msg.ragSources)
+          msg.content = msg.content || '请确认授权请求后继续。'
+          msg.segments = renderMessageSegments(msg, { final: true })
           startConfirmCountdown(msg.confirmCards[msg.confirmCards.length - 1])
           scrollToBottom()
         } catch { /* 解析失败不影响对话 */ }
@@ -1203,6 +1124,7 @@ const sendInternal = async (content, { continuation }) => {
           const info = JSON.parse(data)
           msg.batchConfirmCard = {
             token: info.token,
+            kind: 'auth',
             title: info.title || '批量授权',
             count: info.count || 0,
             rows: Array.isArray(info.rows) ? info.rows : [],
@@ -1216,7 +1138,7 @@ const sendInternal = async (content, { continuation }) => {
           }
           msg.timeline.push({ kind: 'confirm', tool: 'batch:' + (info.count || 0) })
           msg.content = msg.content || `本轮共 ${info.count || 0} 项写操作待授权，请在下方批量卡上一并确认。`
-          msg.html = renderMarkdown(msg.content, msg.ragSources)
+          msg.segments = renderMessageSegments(msg, { final: true })
           startConfirmCountdown(msg.batchConfirmCard)
           scrollToBottom()
         } catch { /* 解析失败不影响对话 */ }
@@ -1239,7 +1161,7 @@ const sendInternal = async (content, { continuation }) => {
           if (info?.message) tip = info.message
         } catch { /* 解析失败用默认文案 */ }
         msg.content = msg.content ? `${msg.content}\n\n${tip}` : tip
-        msg.html = renderMarkdown(msg.content, msg.ragSources)
+        msg.segments = renderMessageSegments(msg, { final: true })
         scrollToBottom()
       } else if (event === 'done' || event === 'error') {
         if (event === 'done') doneReceived = true
@@ -1269,7 +1191,7 @@ const sendInternal = async (content, { continuation }) => {
           // 已有正文时保留原内容，错误说明追加其后（避免中途出错抹掉已流出的回答）
           const errTip = `⚠️ ${data || 'AI 请求出错'}`
           msg.content = msg.content ? `${msg.content}\n\n${errTip}` : errTip
-          msg.html = renderMarkdown(msg.content, msg.ragSources)
+          msg.segments = renderMessageSegments(msg, { final: true })
         }
         // 流结束滚动定位：本轮有内联生成式卡片时滚到本轮第一张卡片，否则维持滚底
         if (event === 'done' && (msg.toolEvents || []).some((e) => e._inlineGen)) {
@@ -1304,7 +1226,7 @@ const sendInternal = async (content, { continuation }) => {
       streamRenderer?.flush()
       const tip = '⚠️ 回复传输中断，以上内容可能不完整'
       assistantMsg.content = assistantMsg.content ? `${assistantMsg.content}\n\n${tip}` : tip
-      assistantMsg.html = renderMarkdown(assistantMsg.content, assistantMsg.ragSources)
+      assistantMsg.segments = renderMessageSegments(assistantMsg, { final: true })
     }
   } catch (e) {
     generating.value = false
@@ -1322,7 +1244,7 @@ const sendInternal = async (content, { continuation }) => {
         // 已有正文时保留原内容，错误说明追加其后
         const errTip = `⚠️ ${friendly}`
         assistantMsg.content = assistantMsg.content ? `${assistantMsg.content}\n\n${errTip}` : errTip
-        assistantMsg.html = renderMarkdown(assistantMsg.content, assistantMsg.ragSources)
+        assistantMsg.segments = renderMessageSegments(assistantMsg, { final: true })
       }
     }
   } finally {
@@ -1384,9 +1306,8 @@ const prefillConversation = async (convId) => {
   try {
     const md = await aiApi.messageList(convId)
     currentConvId = convId
-    messages.value = (md.list || []).map((m) => ({
+    messages.value = (md.list || []).map((m) => withSegments({
       ...m,
-      html: renderMarkdown(m.content),
       toolEvents: parseStoredSnapshots(m.toolSnapshots),
       historyCards: parseStoredCardDecisions(m.toolSnapshots),
       reasoningSegments: [],
@@ -1618,124 +1539,6 @@ defineExpose({ init, destroy, send, prefill, prefillConversation, ensureReady })
   background: var(--color-primary-light, rgba(58, 90, 107, 0.1));
 }
 
-/* 写操作授权卡（浮动面板简化版：卡片 + 靛蓝竖条，与工具 pill 形态区分） */
-.confirm-card {
-  margin-bottom: 8px;
-  padding: 10px 12px;
-  border-radius: 4px;
-  border: 1px solid var(--color-border, #e8e3dc);
-  border-left: 3px solid var(--color-primary, #3a5a6b);
-  background: var(--color-bg-elevated, #fff);
-}
-.confirm-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
-  color: var(--color-primary, #3a5a6b);
-}
-.confirm-title {
-  margin-top: 4px;
-  font-family: var(--font-serif, serif);
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--color-text, #2c2825);
-}
-.confirm-actions { margin-top: 10px; display: flex; align-items: center; gap: 8px; }
-.confirm-btn {
-  padding: 5px 14px;
-  border-radius: 4px;
-  border: 1px solid var(--color-border, #e8e3dc);
-  background: var(--color-bg-elevated, #fff);
-  color: var(--color-text-secondary, #6b6560);
-  font-size: 12px;
-  cursor: pointer;
-  transition: all 150ms cubic-bezier(0.25, 0.1, 0.25, 1);
-}
-.confirm-btn:hover { border-color: var(--color-border-strong, #d4cdc2); color: var(--color-text, #2c2825); }
-.confirm-btn.primary {
-  background: var(--color-primary, #3a5a6b);
-  border-color: var(--color-primary, #3a5a6b);
-  color: var(--color-text-inverse, #faf8f5);
-}
-.confirm-btn.primary:hover { background: var(--color-primary-hover, #2f4a59); }
-.confirm-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  color: var(--color-text-secondary, #6b6560);
-}
-.confirm-state.ok { color: var(--color-success, #5d8a6b); }
-.confirm-state.muted { color: var(--color-text-tertiary, #9c958d); }
-.confirm-state.err { color: var(--color-danger, #a85a4a); }
-.confirm-card.confirmed,
-.confirm-card.cancelled,
-.confirm-card.expired { border-left-color: var(--color-border-strong, #d4cdc2); }
-.confirm-card.confirmed .confirm-eyebrow { color: var(--color-success, #5d8a6b); }
-.confirm-card.cancelled .confirm-eyebrow { color: var(--color-text-tertiary, #9c958d); }
-.confirm-card.expired .confirm-eyebrow { color: var(--color-danger, #a85a4a); }
-.confirm-card.failed .confirm-eyebrow { color: var(--color-danger, #a85a4a); }
-
-/* 授权卡参数明细与有效期（/ai/chat 页样式的紧凑版，变量带兜底色） */
-.confirm-rows {
-  margin-top: 10px;
-  border-top: 1px solid var(--color-divider, #eae6df);
-}
-.confirm-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--color-divider, #eae6df);
-}
-.confirm-row:last-child { border-bottom: none; }
-.confirm-k {
-  flex-shrink: 0;
-  font-size: var(--fs-caption, 12px);
-  color: var(--color-text-tertiary, #9c958d);
-}
-.confirm-v {
-  font-size: var(--fs-caption, 12px);
-  color: var(--color-text, #2c2825);
-  text-align: right;
-  word-break: break-all;
-}
-.confirm-ttl {
-  margin-left: auto;
-  font-size: var(--fs-caption, 12px);
-  color: var(--color-text-tertiary, #9c958d);
-}
-/* M8 「始终允许」勾选项（面板紧凑版） */
-.confirm-allow {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-right: auto;
-  font-size: var(--fs-caption, 12px);
-  color: var(--color-text-secondary, #5c564f);
-  cursor: pointer;
-  user-select: none;
-}
-.confirm-allow-box {
-  accent-color: var(--color-primary, #2f6f4f);
-  cursor: pointer;
-}
-/* M9 历史授权卡（只读）：灰调、无交互 */
-.confirm-card.history {
-  opacity: 0.75;
-  pointer-events: none;
-}
-.confirm-card.history .confirm-eyebrow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 /* 知识库来源（紧凑药丸条，点击展开片段摘要） */
 .rag-block {
   display: flex;
@@ -1850,25 +1653,4 @@ defineExpose({ init, destroy, send, prefill, prefillConversation, ensureReady })
 .mic-btn .mic-sec { margin-left: 3px; font-variant-numeric: tabular-nums; }
 .asr-tip { color: var(--color-danger, #a85a4a); }
 @keyframes asr-pulse { 50% { opacity: 0.6; } }
-
-/* M10：授权卡结果内联（与 /ai/chat 页样式一致） */
-.confirm-batch-result {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-}
-.batch-result-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.batch-result-item {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-}
-.batch-result-item .batch-result-title { color: var(--color-text-secondary, #5c564f); flex-shrink: 0; }
-.batch-result-item .batch-result-msg { color: var(--color-success, #5d8a6b); text-align: right; word-break: break-all; }
-.batch-result-item.fail .batch-result-msg { color: var(--color-danger, #a85a4a); }
 </style>

@@ -237,10 +237,13 @@ public class AiConfirmationExecutor {
      * 追加到最后一条助手消息而非新建消息：卡片属于产生它的那轮回复的上下文。
      * 找不到助手消息（如首条消息授权且流未落库）时静默放弃——决策结果仍有
      * 系统回执文字记录，不丢事实。
+     * <p>
+     * anchor 是这张卡在回答正文里的位置（最终正文的字符偏移，由前端按定稿的版面回传）：
+     * 历史消息据此把只读授权卡排回原处，没有则排在回答末尾。
      */
     public void recordCardDecision(Long conversationId, Long userId, String decision,
                                    String tool, String title, List<Map<String, String>> rows,
-                                   boolean batch, String token) {
+                                   boolean batch, String token, Integer anchor) {
         // 取消决策时同步作废服务端令牌：否则令牌存活期内刷新页面，
         // pendingInteractions 会把已取消的卡恢复成可点击的待确认卡
         if ("cancelled".equalsIgnoreCase(decision) && token != null && !token.isBlank()) {
@@ -289,6 +292,9 @@ public class AiConfirmationExecutor {
             rec.put("title", title == null ? "" : title);
             rec.put("rows", rows == null ? List.of() : rows);
             rec.put("batch", batch);
+            if (anchor != null) {
+                rec.put("anchor", anchor);
+            }
             rec.put("createTime", LocalDateTime.now().toString());
             snapshots.add(rec);
             messageMapper.updateToolSnapshots(target.getId(),

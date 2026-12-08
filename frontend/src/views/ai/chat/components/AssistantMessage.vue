@@ -12,15 +12,17 @@
       <span>正在思考…</span>
     </div>
 
-    <GenCard v-for="(card, gi) in genCards" :key="gi" :card="card" />
-
-    <AuthCard v-for="(card, ci) in m.confirmCards || []" :key="'c' + ci" :card="card" />
-    <AuthCard v-if="m.batchConfirmCard" key="batch" :card="m.batchConfirmCard" batch />
-    <AuthCard v-for="(hc, hi) in m.historyCards || []" :key="'h' + hi" :card="hc" history />
-
     <SourceReferences v-if="m.ragSources && m.ragSources.length" ref="srcEl" :m="m" />
 
-    <div v-if="m.html" class="markdown ac-assist-body" @click="onBodyClick" v-html="m.html"></div>
+    <!-- 正文、数据卡与授权卡按出现顺序交替：卡片排在模型写下引用标记的位置，通常紧跟它前面那段引导语。
+         授权卡没被点名时排在末尾；它在这里而不是正文上方，才能跟着「为您办理…：」这句话走 -->
+    <div v-if="segments.length" class="ac-assist-body" @click="onBodyClick">
+      <template v-for="(seg, si) in segments" :key="si">
+        <div v-if="seg.type === 'text'" class="markdown" v-html="seg.html"></div>
+        <AuthCard v-else-if="seg.card.kind === 'auth'" :card="seg.card" :batch="!!seg.card.batchFlag" :history="!!seg.card._fromHistory" />
+        <GenCard v-else :card="seg.card" />
+      </template>
+    </div>
 
     <div v-if="m.degraded" class="ac-note is-warn" role="status">
       <AiIcon name="alert" :size="14" />
@@ -68,8 +70,8 @@ import AuthCard from './AuthCard.vue'
 import SourceReferences from './SourceReferences.vue'
 import { AiChatKey } from '../useAiChat'
 import { useSpeech } from '../useSpeech'
-import { groupInlineGenCards } from '@/utils/genUiCards'
 import { handleCodeCopyClick } from '@/utils/markdown'
+import { stripCardMarkers } from '@/utils/messageSegments'
 
 const props = defineProps({
   m: { type: Object, required: true },
@@ -83,8 +85,8 @@ const { currentStreaming, sendFollowUp, retryTurn } = chat
 const srcEl = ref(null)
 
 const hasProcess = computed(() => (props.m.timeline?.length || 0) > 0)
-// 按依赖缓存：只有工具事件变化时才重新聚合，不再是每次渲染都算
-const genCards = computed(() => groupInlineGenCards(props.m.toolEvents))
+// 正文与内联卡片的分段视图由 useAiChat 维护（流式增量、卡片到达、终态时重算）
+const segments = computed(() => props.m.segments || [])
 const streamingThis = computed(() => props.last && currentStreaming.value && !props.m.error)
 const followUps = computed(() =>
   !props.m.pending && !props.m.error && props.m.followUps?.length ? props.m.followUps : []
@@ -115,8 +117,10 @@ const fallbackCopy = (text) => {
   document.body.removeChild(ta)
   if (!ok) throw new Error('copy failed')
 }
+// 流被中断时正文里可能还留着没来得及清掉的卡片引用标记，复制与朗读不带它
+const plainText = computed(() => stripCardMarkers(props.m.content))
 const copy = async () => {
-  const text = props.m.content || ''
+  const text = plainText.value
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text)
@@ -133,7 +137,7 @@ const copy = async () => {
 /* 朗读：浏览器语音合成，没有中文语音的浏览器不显示入口 */
 const speech = useSpeech()
 const { supported: speechSupported, speakingId } = speech
-const toggleSpeak = () => speech.toggle(props.m.id, props.m.content)
+const toggleSpeak = () => speech.toggle(props.m.id, plainText.value)
 </script>
 
 <style scoped>
@@ -168,6 +172,12 @@ const toggleSpeak = () => speech.toggle(props.m.id, props.m.content)
 .ac-assist-body {
   color: var(--ai-ink);
   word-break: break-word;
+}
+/* 卡片夹在正文段之间：文本段的首尾外边距被 markdown 样式清零，前后的间距由卡片让出；
+   滚到第一张卡片时上方留出引导语的位置 */
+.ac-assist-body .ac-gen {
+  margin: 12px 0;
+  scroll-margin-top: 48px;
 }
 
 /* 等待指示：一条来回扫动的细线 + 状态文字 */

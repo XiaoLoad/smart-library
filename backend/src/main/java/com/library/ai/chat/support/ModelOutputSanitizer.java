@@ -44,6 +44,15 @@ public final class ModelOutputSanitizer {
             Pattern.compile("(?s)<(?:think|thinking|reason|reasoning|thought)>[\\s\\S]*?</(?:think|thinking|reason|reasoning|thought)>\\s*");
 
     public static String stripToolCallArtifacts(String text) {
+        return stripToolCallArtifacts(text, true);
+    }
+
+    /**
+     * @param stripLeadingNarration 是否执行第 5 步（M9 推理旁白剔除）。回答按内联卡片分段消毒时，
+     *                              只有整篇的开头一段传 true：该步骤会剥掉开头到第一个中文字符之前的英文，
+     *                              后续段若以英文书名、「ISBN 978…」开头会被误删
+     */
+    public static String stripToolCallArtifacts(String text, boolean stripLeadingNarration) {
         if (text == null || text.isBlank()) {
             return text;
         }
@@ -82,7 +91,7 @@ public final class ModelOutputSanitizer {
         //    以英文句子混在正文开头（"I'll first verify... processing the returns.两条记录都..."）。
         //    仅处理「正文以英文开头」的情况：剥掉开头至第一个 CJK 字符之前的英文推理段。
         //    正文以中文开头时不做任何处理——中英混排的正常回答（如书名 ISBN）不受影响。
-        if (!s.isEmpty() && isAsciiLetter(s.charAt(0))) {
+        if (stripLeadingNarration && !s.isEmpty() && isAsciiLetter(s.charAt(0))) {
             int cjk = firstCjkIndex(s);
             if (cjk > 0) {
                 s = s.substring(cjk).trim();

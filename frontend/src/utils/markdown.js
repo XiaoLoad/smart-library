@@ -13,6 +13,8 @@ import MarkdownIt from 'markdown-it'
 import hljs from 'highlight.js'
 import 'highlight.js/styles/github.css'
 import '../styles/ai-markdown.css'
+import { groupInlineGenCards } from './genUiCards'
+import { authCards, buildSegments } from './messageSegments'
 
 const md = new MarkdownIt({
   html: false, // 不允许内嵌 HTML（防止 XSS）
@@ -130,6 +132,23 @@ export const completeStreamMarkdown = (src) => {
 
 /** 流式渲染（delta 增量）：先补齐未闭合语法再走完整渲染 */
 export const renderMarkdownStream = (content, sources) => renderMarkdown(completeStreamMarkdown(content), sources)
+
+/**
+ * 助手消息分段渲染：正文与内联卡片按出现顺序排成「文本段 / 卡片段」。参与排位的卡片有两类——
+ * 查询结果的数据卡（重叠的图书卡合并成一张视图）和写操作的授权卡（单张、批量、历史只读）；
+ * 位置怎么来的见 utils/messageSegments.js。文本段各带 html；
+ * final 为真时按完整正文渲染（历史消息与终态），否则走流式补齐
+ */
+export const renderMessageSegments = (msg, { final = false } = {}) =>
+  buildSegments(msg.content, [...groupInlineGenCards(msg.toolEvents), ...authCards(msg)]).map((seg) =>
+    seg.type === 'text'
+      ? {
+          type: 'text',
+          text: seg.text,
+          html: (final ? renderMarkdown : renderMarkdownStream)(seg.text, msg.ragSources),
+        }
+      : seg,
+  )
 
 /**
  * 代码块复制按钮的事件委托处理（挂在助手气泡的 click 委托上，

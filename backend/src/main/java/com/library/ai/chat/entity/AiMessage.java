@@ -19,10 +19,11 @@ public class AiMessage {
     @Schema(description = "工具调用摘要：JSON 数组，按调用顺序记录工具名（如 [\"queryMyBorrows\",\"queryBooks\"]）")
     private String toolSummary;
     /**
-     * 工具快照数组：JSON（[{tool,type,data,createTime}]，仅含映射到可视化 type 的工具）。
+     * 工具快照数组：JSON（[{tool,type,data,createTime,anchor}]，仅含映射到可视化 type 的工具）。
      * 查询时点数据，前端据此重建历史消息的内联生成式卡片，并对历史卡片标注生成时间。
+     * anchor 为卡片之前的正文字符数，即该卡片在回答中的位置（旧记录没有该字段，卡片排在正文上方）。
      */
-    @Schema(description = "工具快照数组：JSON（[{tool,type,data,createTime}]），前端据此重建历史消息的内联卡片")
+    @Schema(description = "工具快照数组：JSON（[{tool,type,data,createTime,anchor}]），前端据此重建历史消息的内联卡片；anchor 为卡片之前的正文字符数")
     private String toolSnapshots;
     /**
      * 可见性：visible=正常渲染；hidden=系统机制消息（[系统回执]/[系统续跑]），
