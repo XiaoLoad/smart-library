@@ -7,6 +7,8 @@ import com.library.common.exception.BusinessException;
 import com.library.ai.chat.entity.AiConversation;
 import com.library.ai.chat.mapper.AiConversationMapper;
 import com.library.ai.chat.mapper.AiMessageMapper;
+import com.library.ai.chat.support.AnswerLayout;
+import com.library.ai.chat.support.ModelOutputSanitizer;
 import com.library.ops.entity.SystemSetting;
 import com.library.user.entity.User;
 import com.library.security.CurrentUser;
@@ -372,9 +374,56 @@ public class AiService {
         // 本次回复实际执行完成的工具调用（按顺序记录工具名），随助手消息落库为摘要
         java.util.List<String> toolCalls = new java.util.concurrent.CopyOnWriteArrayList<>();
 
-        // 本轮产生可视化卡片的工具快照（[{tool,type,data,createTime}]），随助手消息落库，
-        // 前端加载历史消息时据此重建内联生成式卡片。快照是查询时点数据，历史卡片由前端标注生成时间。
-        java.util.List<Map<String, Object>> toolSnapshots = new java.util.concurrent.CopyOnWriteArrayList<>();
+        // 本轮产生可视化卡片的工具快照（[{tool,type,data,createTime,anchor}]），随助手消息落库，
+        // 前端加载历史消息时据此重建内联生成式卡片及其在正文中的位置。快照是查询时点数据，历史卡片由前端标注生成时间。
+        // seq 是快照对应的卡片序号（见 cardAnchors），完成时换成它在最终正文里的偏移
+        record ToolSnapshot(Map<String, Object> record, int seq) {}
+        java.util.List<ToolSnapshot> toolSnapshots = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        // 本轮流式输出的全部正文（与前端收到的 delta 拼接结果一致，含模型写的卡片引用标记）。
+        // 落库时按卡片位置分段消毒后拼回：此前只存最后一轮的文本，工具轮之前写下的引导语刷新后就不见了
+        StringBuilder answerBuf = new StringBuilder();
+        // 正文长度单独计数：卡片到达时读它即「此前已有多少正文」，不必把整个缓冲转成字符串
+        java.util.concurrent.atomic.AtomicInteger answerLen = new java.util.concurrent.atomic.AtomicInteger(0);
+        // 每个带数据的工具事件（即前端的一张工具卡）到达时的正文长度，按到达先后排列；下标即随 tool 事件下发的 seq
+        java.util.List<Integer> cardAnchors = new java.util.concurrent.CopyOnWriteArrayList<>();
+        // 与 cardAnchors 对齐：该结果对应的卡片编号（如 c1），只有映射到可视化类型的工具有。
+        // 模型在回答里写 [卡片 c1] 引用它，卡片就排在那句话的位置（见 AnswerLayout）
+        java.util.List<String> cardIds = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        // 查书前先查分类：分类结果只是下一步检索的入参，不该出卡片。可它结束的那一刻还不知道后面
+        // 有没有图书检索（模型常在两次调用之间插一句旁白，不能靠「有没有写正文」判断），
+        // 所以先挂起，出不出卡片等后面两件事里先发生的那件（见 resolveCategory）
+        java.util.concurrent.atomic.AtomicInteger pendingCategorySeq = new java.util.concurrent.atomic.AtomicInteger(-1);
+        // 分类结果的序号：它们不参与「模型没点名就不出卡片」——分类卡只在作为查书前置步骤时才不出（见 resolveCategory）
+        java.util.Set<Integer> categorySeqs = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        // 逐笔确认档发出的授权卡的序号：与数据卡共用编号，模型同样用 [卡片 cN] 指定它在回答里的位置。
+        // 没被点名也不隐藏——用户必须点它，改为排到回答末尾（见 AnswerLayout 的 Fallback.END）
+        java.util.Set<Integer> authSeqs = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        // 定为前置步骤、不出卡片的序号：不进版面，也不落库为卡片
+        java.util.Set<Integer> hiddenSeqs = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        // 决定挂起的分类卡片去留：紧接着发起图书检索（或继续往下查分类）→ 前置步骤，不出卡片；
+        // 模型写下它的引用标记，或流结束都没等到图书检索 → 要展示它，照常出卡片
+        java.util.function.Consumer<Boolean> resolveCategory = inline -> {
+            int seq = pendingCategorySeq.getAndSet(-1);
+            if (seq < 0) {
+                return;
+            }
+            if (!inline) {
+                hiddenSeqs.add(seq);
+            }
+            Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("seq", seq);
+            payload.put("inline", inline);
+            try {
+                sendQuietly(emitter, SseEmitter.event().name("card")
+                        .data(objectMapper.writeValueAsString(payload)));
+            } catch (IOException e) {
+                // 客户端已断开，忽略
+            } catch (Exception e) {
+                log.warn("[AI] 卡片事件序列化失败: {}", e.getMessage());
+            }
+        };
 
         // 本轮工具循环轮次：与框架的计数口径严格一致。
         // <p>
@@ -394,9 +443,11 @@ public class AiService {
         // 都跑在同一条对话的流式线程上，且此处不做跨请求共享，无需额外同步。
         StringBuilder thoughtBuffer = new StringBuilder();
 
-        // 工具事件发射器：将工具调用过程通过 SSE 推送给前端
-        // 结构化输出：end 阶段携带 data 字段（工具返回的精简 JSON 快照）
+        // 工具事件发射器：将工具调用过程通过 SSE 推送给前端。
+        // 结构化输出：end 阶段携带 data 字段（工具返回的精简 JSON 快照）；
+        // 快照映射到可视化类型时返回卡片编号，工具层把它连同呈现说明附在给模型的结果里
         BaseLibraryTools.ToolEventEmitter emitterCb = (toolName, phase, detail, data) -> {
+            String cardId = null;
             try {
                 // 工具开始执行标志着一轮工具调用开始。
                 // M7 缺字修复：不再发送 reset 清空正文。此前工具开始时清空正文、
@@ -406,6 +457,36 @@ public class AiService {
                 // thought 事件供时间线展示（截短避免与正文重复刷屏）。
                 if ("start".equals(phase)) {
                     emitPendingThought(emitter, thoughtBuffer, trace);
+                    // 分类查询之后紧接着图书检索（或继续往下查分类）：前者只是前置步骤，不出卡片
+                    if (BaseLibraryTools.BOOK_SEARCH_TOOL.equals(toolName)
+                            || BaseLibraryTools.CATEGORY_TOOL.equals(toolName)) {
+                        resolveCategory.accept(false);
+                    }
+                }
+                // 带数据的工具结果即前端的一张工具卡：记下它到达时的正文长度（模型没引用它时的兜底位置）。
+                // 序号随事件下发，前端据此对上完成时 layout 事件里的最终偏移
+                Integer seq = null;
+                Map<?, ?> snapshot = null;
+                if (data != null) {
+                    seq = cardAnchors.size();
+                    cardAnchors.add(answerLen.get());
+                    if (data.contains("\"type\"")) {
+                        try {
+                            Map<?, ?> parsed = objectMapper.readValue(data, Map.class);
+                            if (parsed.get("type") instanceof String genType && !genType.isBlank()) {
+                                snapshot = parsed;
+                                cardId = "c" + (seq + 1);
+                            }
+                        } catch (Exception e) {
+                            log.warn("[AI] 快照解析失败 tool={}: {}", toolName, e.getMessage());
+                        }
+                    }
+                    cardIds.add(cardId);
+                    // 分类结果先挂起：去留等模型的下一个动作
+                    if (BaseLibraryTools.CATEGORY_TOOL.equals(toolName) && snapshot != null) {
+                        pendingCategorySeq.set(seq);
+                        categorySeqs.add(seq);
+                    }
                 }
                 // end 阶段计入摘要（成功执行完的工具；error 阶段不计）
                 if ("end".equals(phase)) {
@@ -413,20 +494,13 @@ public class AiService {
                     // M6a：工具序列记入轨迹
                     trace.recordTool(toolName);
                     // 快照带可视化 type 时收集落库（历史消息重建内联卡片用）
-                    if (data != null && data.contains("\"type\"")) {
-                        try {
-                            Map<?, ?> snap = objectMapper.readValue(data, Map.class);
-                            if (snap.get("type") instanceof String genType && !genType.isBlank()) {
-                                Map<String, Object> rec = new java.util.LinkedHashMap<>();
-                                rec.put("tool", toolName);
-                                rec.put("type", genType);
-                                rec.put("data", snap);
-                                rec.put("createTime", LocalDateTime.now().toString());
-                                toolSnapshots.add(rec);
-                            }
-                        } catch (Exception e) {
-                            log.warn("[AI] 快照解析失败 tool={}: {}", toolName, e.getMessage());
-                        }
+                    if (snapshot != null) {
+                        Map<String, Object> rec = new java.util.LinkedHashMap<>();
+                        rec.put("tool", toolName);
+                        rec.put("type", snapshot.get("type"));
+                        rec.put("data", snapshot);
+                        rec.put("createTime", LocalDateTime.now().toString());
+                        toolSnapshots.add(new ToolSnapshot(rec, seq));
                     }
                 }
                 Map<String, Object> payload = new java.util.LinkedHashMap<>();
@@ -435,6 +509,13 @@ public class AiService {
                 payload.put("detail", detail == null ? "" : detail);
                 if (data != null) {
                     payload.put("data", data);
+                    payload.put("seq", seq);
+                    if (cardId != null) {
+                        payload.put("cardId", cardId);
+                    }
+                    if (seq == pendingCategorySeq.get()) {
+                        payload.put("deferred", true);
+                    }
                 }
                 sendQuietly(emitter, SseEmitter.event().name("tool")
                         .data(objectMapper.writeValueAsString(payload)));
@@ -443,6 +524,7 @@ public class AiService {
             } catch (Exception e) {
                 log.warn("[AI] 工具事件序列化失败: {}", e.getMessage());
             }
+            return cardId;
         };
         commonTools.setEventEmitter(emitterCb);
         roleTools.setEventEmitter(emitterCb);
@@ -497,8 +579,16 @@ public class AiService {
                     rows == null ? List.of() : rows, args);
             batchItems.add(item);
             if (mode == PermissionMode.CONFIRM) {
-                emitSingleConfirm(emitter, conversationId, cu.getUserId(), toolName, title, rows, args);
+                // 授权卡与数据卡共用编号：模型可在回答里用 [卡片 cN] 指定它的位置，编号随工具返回告知模型
+                int seq = cardAnchors.size();
+                cardAnchors.add(answerLen.get());
+                String cardId = "c" + (seq + 1);
+                cardIds.add(cardId);
+                authSeqs.add(seq);
+                emitSingleConfirm(emitter, conversationId, cu.getUserId(), toolName, title, rows, args, seq, cardId);
+                return cardId;
             }
+            return null;
         };
         commonTools.setBatchCollector(batchCb);
         roleTools.setBatchCollector(batchCb);
@@ -593,7 +683,19 @@ public class AiService {
                                     // M4：同时累积到过渡语缓冲，等工具开始时改道为 thought 事件。
                                     // 缓冲内容若最终未被发出（模型直接给最终答案），在 onCompleteResponse 清空即可。
                                     thoughtBuffer.append(routed);
+                                    // 正文缓冲：各轮文字都算回答的一部分（见 answerBuf 注释）
+                                    answerBuf.append(routed);
+                                    answerLen.set(answerBuf.length());
                                     sendQuietly(emitter, SseEmitter.event().name("delta").data(routed));
+                                    // 模型用引用标记点名要展示挂起的分类卡片：它不是查书的前置步骤，照常出卡片。
+                                    // 只看正文末尾一小段：标记十来个字符，刚写完的才可能是它
+                                    int pending = pendingCategorySeq.get();
+                                    if (pending >= 0) {
+                                        int from = Math.max(0, answerBuf.length() - 64);
+                                        if (AnswerLayout.references(answerBuf.substring(from), "c" + (pending + 1))) {
+                                            resolveCategory.accept(true);
+                                        }
+                                    }
                                 }
                             })
                     .onCompleteResponse(response -> {
@@ -604,22 +706,75 @@ public class AiService {
                         // 否则回答结尾会缺字（残片滞留缓冲从未被发出）
                         String tail = thinkFilter.flush();
                         if (tail != null && !tail.isEmpty()) {
+                            answerBuf.append(tail);
+                            answerLen.set(answerBuf.length());
                             sendQuietly(emitter, SseEmitter.event().name("delta").data(tail));
                         }
-                        // 落库最终 AI 回答：取最终一轮模型响应的文本（不含工具轮过渡语），
-                        // 并剔除模型误输出到正文的工具调用代码块/函数调用片段
+                        // 落库正文 = 本轮全部轮次的文字（含工具轮之前写下的引导语），按卡片位置分段消毒后拼回，
+                        // 并剔除模型误输出到正文的工具调用代码块/函数调用片段。
+                        // 取不到流式正文时（模型没有走增量回调）退回最终一轮响应的文本
                         AiMessage finalAi = response.aiMessage();
-                        String answer = finalAi == null ? null : finalAi.text();
-                        String sanitized = stripToolCallArtifacts(answer);
-                        if (sanitized != null && !sanitized.isBlank()) {
-                            // 正文被消毒过：推送 final 事件替换前端已流式拼接的内容
-                            if (answer != null && !sanitized.equals(answer)) {
-                                sendQuietly(emitter, SseEmitter.event().name("final").data(sanitized));
+                        String streamed = answerBuf.toString();
+                        String rawAnswer = streamed.isEmpty() && finalAi != null && finalAi.text() != null
+                                ? finalAi.text()
+                                : streamed;
+                        // 流都结束了还没等到图书检索：挂起的分类卡片不是前置步骤，照常出卡片
+                        resolveCategory.accept(true);
+                        // 参与排位的卡片：定为前置步骤的不在内，模型为它写的引用标记一并抹掉。
+                        // 其余卡片按整轮判断（见 AnswerLayout）：模型点名了别的卡片、却没点它，就是没打算展示这次结果，
+                        // 不出卡片也不落库。两个例外：分类卡只在作为前置步骤时才不出，仍按调用时机排；
+                        // 授权卡用户必须看到，没被点名时排到回答末尾
+                        List<AnswerLayout.Card> cards = new java.util.ArrayList<>();
+                        List<Integer> cardSeqs = new java.util.ArrayList<>();
+                        int referenced = 0;
+                        for (int i = 0; i < cardAnchors.size(); i++) {
+                            if (!hiddenSeqs.contains(i)) {
+                                AnswerLayout.Fallback fallback = authSeqs.contains(i) ? AnswerLayout.Fallback.END
+                                        : categorySeqs.contains(i) ? AnswerLayout.Fallback.CALL_SITE : AnswerLayout.Fallback.DROP;
+                                cards.add(new AnswerLayout.Card(cardIds.get(i), cardAnchors.get(i), fallback));
+                                cardSeqs.add(i);
+                            }
+                        }
+                        AnswerLayout.Result layout = AnswerLayout.build(rawAnswer, cards,
+                                ModelOutputSanitizer::stripToolCallArtifacts);
+                        for (Boolean ref : layout.referenced()) {
+                            if (ref) {
+                                referenced++;
+                            }
+                        }
+                        if (!cards.isEmpty()) {
+                            // 模型对「[卡片 cN]」写法的遵循情况：点名的少，说明提示词或模型需要调整。
+                            // order 只含出卡片的下标：没点名的是模型探路或被后续查询取代的结果
+                            log.info("[AI] 卡片排位 conversationId={}：共 {} 张，模型点名 {} 张，未点名不出 {} 张",
+                                    conversationId, cards.size(), referenced, cards.size() - layout.order().size());
+                        }
+                        String content = layout.content();
+                        if (!content.isBlank()) {
+                            // 流结束时统一以下发的版面为准：正文去掉了卡片引用标记、卡片各就各位，
+                            // 实时视图与落库内容、历史回放一致
+                            if (!content.equals(rawAnswer) || !cards.isEmpty()) {
+                                if (!cards.isEmpty()) {
+                                    try {
+                                        // [卡片序号, 偏移] 的数组，数组顺序即展示顺序：偏移相同的两张卡片
+                                        // （引用标记写在相邻两行）靠它保持模型写下的先后
+                                        List<List<Integer>> placed = new java.util.ArrayList<>();
+                                        for (int k : layout.order()) {
+                                            placed.add(List.of(cardSeqs.get(k), layout.anchors().get(k)));
+                                        }
+                                        sendQuietly(emitter, SseEmitter.event().name("layout")
+                                                .data(objectMapper.writeValueAsString(placed)));
+                                    } catch (IOException e) {
+                                        // 客户端已断开，忽略
+                                    } catch (Exception e) {
+                                        log.warn("[AI] 版面事件序列化失败: {}", e.getMessage());
+                                    }
+                                }
+                                sendQuietly(emitter, SseEmitter.event().name("final").data(content));
                             }
                             com.library.ai.chat.entity.AiMessage aiMsg = new com.library.ai.chat.entity.AiMessage();
                             aiMsg.setConversationId(conversationId);
                             aiMsg.setRole("assistant");
-                            aiMsg.setContent(sanitized);
+                            aiMsg.setContent(content);
                             // A2：回复与同轮 user 消息共用分支组（分支导航聚合到同一轮）
                             aiMsg.setGroupKey(userMsg.getGroupKey());
                             aiMsg.setCreateTime(LocalDateTime.now());
@@ -633,10 +788,23 @@ public class AiService {
                                 ts.append(']');
                                 aiMsg.setToolSummary(ts.toString());
                             }
+                            // 快照写入所在卡片的最终偏移：前端据此把历史消息里的卡片排回原来的位置。
+                            // 按展示顺序落库（偏移相同的卡片靠数组先后保持顺序）；
+                            // 定为前置步骤的分类结果、模型没点名的结果都不落库为卡片
+                            List<Map<String, Object>> persistedSnapshots = new java.util.ArrayList<>();
+                            for (int k : layout.order()) {
+                                int seq = cardSeqs.get(k);
+                                for (ToolSnapshot snapshot : toolSnapshots) {
+                                    if (snapshot.seq() == seq) {
+                                        snapshot.record().put("anchor", layout.anchors().get(k));
+                                        persistedSnapshots.add(snapshot.record());
+                                    }
+                                }
+                            }
                             // 工具快照数组落库：前端加载历史消息时重建内联生成式卡片
-                            if (!toolSnapshots.isEmpty()) {
+                            if (!persistedSnapshots.isEmpty()) {
                                 try {
-                                    aiMsg.setToolSnapshots(objectMapper.writeValueAsString(toolSnapshots));
+                                    aiMsg.setToolSnapshots(objectMapper.writeValueAsString(persistedSnapshots));
                                 } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
                                     log.warn("[AI] 工具快照序列化失败: {}", e.getMessage());
                                 }
@@ -942,11 +1110,13 @@ public class AiService {
      * <p>
      * 收集器回调时逐项调用：每项写操作签发独立令牌并推一张独立授权卡
      * （confirm 事件），一轮内多本借阅等场景全部卡同时出现，用户逐张确认。
+     * 卡片编号与数据卡共用（seq / cardId 随事件下发）：模型可在回答里用 [卡片 cN] 指定它的位置。
      * 推送失败时作废令牌，避免「前端没收到卡、令牌却在服务端存活」的悬挂状态。
      */
     private void emitSingleConfirm(SseEmitter emitter, Long conversationId, Long userId,
                                    String toolName, String title,
-                                   List<Map<String, String>> rows, Map<String, Object> args) {
+                                   List<Map<String, String>> rows, Map<String, Object> args,
+                                   int seq, String cardId) {
         String token = null;
         try {
             token = aiConfirmService.issue(userId, conversationId, toolName, args, title, rows);
@@ -957,6 +1127,8 @@ public class AiService {
             payload.put("rows", rows == null ? List.of() : rows);
             payload.put("ttlSeconds", 60);
             payload.put("sessionAllow", true);
+            payload.put("seq", seq);
+            payload.put("cardId", cardId);
             sendQuietly(emitter, SseEmitter.event().name("confirm")
                     .data(objectMapper.writeValueAsString(payload)));
         } catch (IOException e) {
@@ -1057,8 +1229,8 @@ public class AiService {
     /** @see AiConfirmationExecutor#recordCardDecision */
     public void recordCardDecision(Long conversationId, Long userId, String decision,
                                    String tool, String title, List<Map<String, String>> rows,
-                                   boolean batch, String token) {
-        aiConfirmationExecutor.recordCardDecision(conversationId, userId, decision, tool, title, rows, batch, token);
+                                   boolean batch, String token, Integer anchor) {
+        aiConfirmationExecutor.recordCardDecision(conversationId, userId, decision, tool, title, rows, batch, token, anchor);
     }
 
     /** @see AiToolGateway#executeConfirmed */

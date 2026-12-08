@@ -47,4 +47,8 @@ public class AiCardDecisionRequest {
 
     @Schema(description = "是否为批量授权卡的决策回执", example = "false")
     private Boolean batch;
+
+    @Schema(description = "授权卡在回答正文中的位置（定稿正文的字符偏移）。历史消息据此把只读授权卡排回原处，"
+            + "没有则排在回答末尾", example = "128")
+    private Integer anchor;
 }

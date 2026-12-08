@@ -16,7 +16,8 @@ import { aiApi } from '@/api'
 import { useUserStore } from '@/stores/user'
 import { useBookEntryStore, ENTRY_SOURCES } from '@/stores/bookEntry'
 import { createStreamRenderer } from '@/utils/streamRender'
-import { renderMarkdown, renderMarkdownStream } from '@/utils/markdown'
+import { renderMessageSegments } from '@/utils/markdown'
+import { applyLayout } from '@/utils/messageSegments'
 import { classifyAiError, describeWithAction, withRetry, AiErrorKind } from '@/utils/aiErrors'
 import {
   markInlineGen, parseStoredSnapshots, parseStoredCardDecisions, anchorTime, dayKey, toolLabel,
@@ -34,26 +35,30 @@ export function useAiChat() {
   const isAdminUser = computed(() => userStore.isAdmin)
 
   /* ---------- 历史消息 → 视图模型 ---------- */
-  const enrichMsg = (m) => ({
-    ...m,
-    _fromHistory: true, // 分支导航 / 编辑重发只对服务端已落库的消息开放
-    html: renderMarkdown(m.content),
-    // 落库的工具快照可重建内联数据卡片
-    toolEvents: parseStoredSnapshots(m.toolSnapshots),
-    // 快照通道里 kind=card_decision 的记录重建为只读授权卡
-    historyCards: parseStoredCardDecisions(m.toolSnapshots),
-    // 思维链、参考资料、过程旁白都不落库，历史消息没有这些块
-    reasoningSegments: [],
-    reasoningOpen: false,
-    reasoningStreaming: false,
-    ragSources: [],
-    ragOpenIndex: -1,
-    timeline: [],
-    _timelineRunning: false,
-    _timelineOpen: false,
-    branchInfo: null,
-    error: null,
-  })
+  const enrichMsg = (m) => {
+    const msg = {
+      ...m,
+      _fromHistory: true, // 分支导航 / 编辑重发只对服务端已落库的消息开放
+      // 落库的工具快照可重建内联数据卡片（含它在正文中的位置）
+      toolEvents: parseStoredSnapshots(m.toolSnapshots),
+      // 快照通道里 kind=card_decision 的记录重建为只读授权卡
+      historyCards: parseStoredCardDecisions(m.toolSnapshots),
+      // 思维链、参考资料、过程旁白都不落库，历史消息没有这些块
+      reasoningSegments: [],
+      reasoningOpen: false,
+      reasoningStreaming: false,
+      ragSources: [],
+      ragOpenIndex: -1,
+      timeline: [],
+      _timelineRunning: false,
+      _timelineOpen: false,
+      branchInfo: null,
+      error: null,
+    }
+    // 正文按落库时的版面分段：文本段与内联卡片交替
+    msg.segments = renderMessageSegments(msg, { final: true })
+    return msg
+  }
 
   /* ---------- 会话与消息状态 ---------- */
   const conversations = ref([])
@@ -346,6 +351,7 @@ export function useAiChat() {
         if (settled) continue
         const card = {
           token: p.token,
+          kind: 'auth',
           tool: p.tool,
           title: p.title || '写操作授权',
           rows: Array.isArray(p.rows) ? p.rows : [],
@@ -360,6 +366,8 @@ export function useAiChat() {
         target.confirmCards.push(card)
         startConfirmCountdown(card)
       }
+      // 恢复出的卡片排在回答末尾：分段视图要重算才看得到
+      target.segments = renderMessageSegments(target, { final: true })
     } catch {
       // 恢复失败静默：令牌本身有有效期，过期自然失效
     }
@@ -612,7 +620,8 @@ export function useAiChat() {
     }
   }
 
-  /** 上报授权卡决策态（展示层记录，供历史消息重建只读卡；失败不影响主流程） */
+  /** 上报授权卡决策态（展示层记录，供历史消息重建只读卡；失败不影响主流程）。
+   *  anchor 是卡片在定稿正文里的位置：带着它，刷新后排回原处 */
   const reportCardDecision = (card, decision, convId, batch = false) => {
     const target = convId ?? currentConvId.value
     if (!card || !target) return
@@ -624,6 +633,7 @@ export function useAiChat() {
       title: card.title || '',
       rows: Array.isArray(card.rows) ? card.rows : [],
       batch,
+      anchor: card._final && Number.isInteger(card.anchor) ? card.anchor : undefined,
     }).catch(() => { /* 展示层记录失败不影响主流程 */ })
   }
 
@@ -861,7 +871,8 @@ export function useAiChat() {
       conversationId: convId,
       role: 'assistant',
       content: '',
-      html: '',
+      // 正文与内联卡片的分段视图（见 utils/messageSegments.js），生成中随增量重算
+      segments: [],
       // 工具调用（start / end / error 三态卡片）
       toolEvents: [],
       // 思维链按「思考轮次」分段（工具调用会产生多段）；reasoningStreaming 控制计时，_reasonSegOpen 标记当前段是否敞开
@@ -920,6 +931,18 @@ export function useAiChat() {
     }
     /** 结束等待指示：首个实际事件到达时调用 */
     const ensureAssistantMsg = () => assistantMsg
+    /** 工具结果到了：记下卡片序号（流结束时对上后端的版面）；是可视化卡片就打标。去留待定的先不打标 */
+    const showCard = (card, info) => {
+      // 序号先记下：去留待定的卡片之后靠它对上后端的 card 事件
+      card.seq = info.seq
+      card.cardId = info.cardId
+      if (info.deferred) {
+        // 分类查询可能是查书的前置步骤：出不出卡片等后端的 card 事件
+        card._deferred = true
+        return
+      }
+      markInlineGen(card)
+    }
     /** 滚动收口：仅当本流所属会话是当前视图会话时才滚动 */
     const scrollToBottomIfCurrent = () => {
       if (convId === currentConvId.value) scrollToBottom()
@@ -1007,7 +1030,7 @@ export function useAiChat() {
         msg.content += data
         // 高频增量走自适应节流；流式渲染前先补齐未闭合语法，终态用全文重渲染
         streamRenderer?.schedule(() => {
-          msg.html = renderMarkdownStream(msg.content, msg.ragSources)
+          msg.segments = renderMessageSegments(msg)
           scrollToBottomIfCurrent()
         })
       } else if (event === 'reset') {
@@ -1017,14 +1040,39 @@ export function useAiChat() {
         msg._reasonSegOpen = false
         msg.reasoningStreaming = false
         msg.content = ''
-        msg.html = ''
+        msg.segments = []
       } else if (event === 'final') {
         // 最终文本（已剔除误输出的工具调用代码），整体替换流式拼接内容。
         // final 是权威全文：立即渲染，不走节流
         const msg = ensureAssistantMsg()
         msg.content = data
-        msg.html = renderMarkdown(msg.content, msg.ragSources)
+        msg.segments = renderMessageSegments(msg, { final: true })
         scrollToBottomIfCurrent()
+      } else if (event === 'layout') {
+        // 版面定稿：后端下发去掉引用标记后的正文里各卡片的最终偏移与展示顺序。
+        // 模型整轮没写标记时，卡片在这一刻才按调用时机排进版面；没进版面的卡片不再显示。
+        // 紧随其后的 final 带权威全文
+        const msg = ensureAssistantMsg()
+        try {
+          applyLayout(msg, JSON.parse(data))
+        } catch {
+          // 解析失败的 layout 事件忽略，卡片留在流式时的位置
+        }
+      } else if (event === 'card') {
+        // 去留待定的卡片定了：inline=true 照常出卡片，false 只留过程块里的工具节点
+        //（如查书前先查的分类）
+        const msg = ensureAssistantMsg()
+        try {
+          const info = JSON.parse(data)
+          const card = info.inline && msg.toolEvents.find((e) => e.seq === info.seq)
+          if (card && card.data) {
+            card._deferred = false
+            markInlineGen(card)
+            msg.segments = renderMessageSegments(msg)
+          }
+        } catch {
+          // 解析失败的 card 事件忽略
+        }
       } else if (event === 'tool') {
         const msg = ensureAssistantMsg()
         msg.pending = false
@@ -1059,7 +1107,7 @@ export function useAiChat() {
               // end 阶段携带数据快照，可展开查看
               if (info.phase === 'end' && info.data) {
                 target.data = info.data
-                markInlineGen(target)
+                showCard(target, info)
               }
             } else {
               const fbCard = {
@@ -1069,7 +1117,7 @@ export function useAiChat() {
                 data: info.phase === 'end' ? (info.data || null) : null,
                 expanded: false,
               }
-              if (fbCard.data) markInlineGen(fbCard)
+              if (fbCard.data) showCard(fbCard, info)
               events.push(fbCard)
               msg.timeline.push({ kind: 'tool', card: fbCard })
             }
@@ -1077,6 +1125,7 @@ export function useAiChat() {
         } catch {
           // 忽略解析失败的 tool 事件
         }
+        // 卡片不在这里上屏：它要等模型在正文里写下引用标记，或流结束后的版面（见 utils/messageSegments.js）
         scrollToBottomIfCurrent()
       } else if (event === 'done') {
         doneReceived = true
@@ -1126,6 +1175,10 @@ export function useAiChat() {
           if (!msg.confirmCards) msg.confirmCards = []
           const card = {
             token: info.token,
+            kind: 'auth',
+            // 与数据卡共用的编号：模型写 [卡片 cN] 指定它在回答里的位置，流结束时按序号对上版面
+            seq: info.seq,
+            cardId: info.cardId,
             tool: info.tool,
             title: info.title || '写操作授权',
             rows: Array.isArray(info.rows) ? info.rows : [],
@@ -1141,7 +1194,7 @@ export function useAiChat() {
           msg.confirmCards.push(card)
           msg.timeline.push({ kind: 'confirm', tool: info.tool || '' })
           msg.content = msg.content || '这项操作需要你确认后才会执行。'
-          msg.html = renderMarkdown(msg.content, msg.ragSources)
+          msg.segments = renderMessageSegments(msg, { final: true })
           startConfirmCountdown(card)
           scrollToBottomIfCurrent()
         } catch {
@@ -1155,6 +1208,7 @@ export function useAiChat() {
           const info = JSON.parse(data)
           msg.batchConfirmCard = {
             token: info.token,
+            kind: 'auth',
             title: info.title || '批量授权',
             count: info.count || 0,
             rows: Array.isArray(info.rows) ? info.rows : [],
@@ -1167,7 +1221,7 @@ export function useAiChat() {
           }
           msg.timeline.push({ kind: 'confirm', tool: 'batch:' + (info.count || 0) })
           msg.content = msg.content || `本轮有 ${info.count || 0} 项操作等你确认，请在卡片上一并处理。`
-          msg.html = renderMarkdown(msg.content)
+          msg.segments = renderMessageSegments(msg, { final: true })
           startConfirmCountdown(msg.batchConfirmCard)
           scrollToBottomIfCurrent()
         } catch {

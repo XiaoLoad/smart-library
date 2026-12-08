@@ -214,7 +214,7 @@ public class AiController {
         CurrentUser cu = CurrentUser.get();
         aiService.recordCardDecision(req.getConversationId(), cu.getUserId(), req.getDecision(),
                 req.getTool(), req.getTitle(), req.getRows(), Boolean.TRUE.equals(req.getBatch()),
-                req.getToken());
+                req.getToken(), req.getAnchor());
         return Result.success("已记录", null);
     }
 

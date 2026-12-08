@@ -110,30 +110,39 @@ export const markInlineGen = (card) => {
   }
 }
 
-/** 落库的工具快照数组 → toolEvents 形态（历史消息据此重建内联卡片） */
+/** 落库的工具快照数组 → toolEvents 形态（历史消息据此重建内联卡片）。
+ *  anchor 是卡片之前的正文字符数，决定卡片排在哪段文字后面；旧记录没有该字段，排在正文开头。
+ *  kind=card_decision 的记录是授权决策（见 parseStoredCardDecisions），不是查询快照，不在此列 */
 export const parseStoredSnapshots = (snapshotsJson) => {
   if (!snapshotsJson || typeof snapshotsJson !== 'string') return []
   try {
     const arr = JSON.parse(snapshotsJson)
     if (!Array.isArray(arr)) return []
-    return arr.map((rec) => ({
-      name: rec.tool || '',
-      phase: 'end',
-      detail: '',
-      data: rec.data ? JSON.stringify(rec.data) : null,
-      _inlineGen: true,
-      _genType: rec.type || '',
-      // 快照是查询时点数据：历史卡片带时点角标，不参与检索联动
-      _fromHistory: true,
-      _snapshotTime: rec.createTime || '',
-      expanded: false,
-    }))
+    return arr
+      .filter((rec) => rec && rec.kind !== 'card_decision')
+      .map((rec, i) => ({
+        name: rec.tool || '',
+        phase: 'end',
+        detail: '',
+        data: rec.data ? JSON.stringify(rec.data) : null,
+        _inlineGen: true,
+        _genType: rec.type || '',
+        anchor: Number.isInteger(rec.anchor) && rec.anchor >= 0 ? rec.anchor : 0,
+        // 落库的偏移已是最终版面；快照按展示顺序存，数组下标即同一位置上的先后
+        _final: true,
+        _order: i,
+        // 快照是查询时点数据：历史卡片带时点角标，不参与检索联动
+        _fromHistory: true,
+        _snapshotTime: rec.createTime || '',
+        expanded: false,
+      }))
   } catch {
     return []
   }
 }
 
-/** 快照通道里 kind=card_decision 的记录 → 只读历史授权卡 */
+/** 快照通道里 kind=card_decision 的记录 → 只读历史授权卡。
+ *  anchor 是卡片在定稿正文里的位置（决策回执时回传）：有它的排回原处，旧记录没有，排在回答末尾 */
 export const parseStoredCardDecisions = (snapshotsJson) => {
   if (!snapshotsJson || typeof snapshotsJson !== 'string') return []
   try {
@@ -141,14 +150,23 @@ export const parseStoredCardDecisions = (snapshotsJson) => {
     if (!Array.isArray(arr)) return []
     return arr
       .filter((rec) => rec && rec.kind === 'card_decision')
-      .map((rec) => ({
-        tool: rec.tool || '',
-        title: rec.title || '',
-        rows: Array.isArray(rec.rows) ? rec.rows : [],
-        state: rec.state || 'expired',
-        batch: rec.batch === true,
-        createTime: rec.createTime || '',
-      }))
+      .map((rec, i) => {
+        const placed = Number.isInteger(rec.anchor) && rec.anchor >= 0
+        return {
+          kind: 'auth',
+          tool: rec.tool || '',
+          title: rec.title || '',
+          rows: Array.isArray(rec.rows) ? rec.rows : [],
+          state: rec.state || 'expired',
+          batch: rec.batch === true,
+          createTime: rec.createTime || '',
+          // 落库的偏移已是最终版面；同一位置上的几张按数组先后
+          anchor: placed ? rec.anchor : undefined,
+          _final: placed,
+          _order: i,
+          _fromHistory: true,
+        }
+      })
   } catch {
     return []
   }

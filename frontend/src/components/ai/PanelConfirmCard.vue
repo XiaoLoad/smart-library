@@ -1,6 +1,7 @@
 <template>
   <!--
-    写操作授权卡（悬浮球面板版）：含参数明细与有效期倒计时（与 /ai/chat 页一致，样式紧凑版）
+    悬浮球面板的写操作授权卡（紧凑版）：单笔 / 批量 / 历史只读三种共用，与助手页的 AuthCard 是同一组状态。
+    它是回答正文的一部分，排在模型写下引用标记的位置（见 utils/messageSegments.js），没被点名时排在末尾
   -->
   <div class="confirm-card" :class="[card.state, { batch, history }]">
     <div class="confirm-eyebrow">
@@ -15,49 +16,48 @@
         <span class="confirm-v">{{ r.value }}</span>
       </div>
     </div>
-    <div v-if="!history && state === 'pending'" class="confirm-actions">
-      <label v-if="!batch" class="confirm-allow" title="勾选后本会话内同类写操作不再弹卡，直接执行">
-        <input
-          v-model="card.alwaysAllow"
-          type="checkbox"
-          class="confirm-allow-box"
-        />
-        <span>始终允许此类操作</span>
-      </label>
-      <button v-if="!batch" class="confirm-btn primary" @click="emit('confirm', card)">确认办理</button>
-      <button v-if="batch" class="confirm-btn primary" @click="emit('confirm', card)">
-        全部确认（{{ card.count }} 项）
-      </button>
-      <button class="confirm-btn" @click="emit('cancel', card)">取消</button>
-      <span class="confirm-ttl">{{ card.remain ?? card.ttlSeconds }} 秒内有效</span>
-    </div>
-    <div v-else-if="!history && state === 'submitting'" class="confirm-state">
-      <el-icon class="is-loading"><Loading /></el-icon>
-      <span>{{ batch ? '正在批量办理…' : '正在办理…' }}</span>
-    </div>
-    <div v-else-if="!history && state === 'confirmed'" class="confirm-state ok" :class="{ 'confirm-batch-result': !batch }">
-      <el-icon><Check /></el-icon>
-      <span>{{ card.result?.message || (batch ? '批量办理完成' : '已确认并执行') }}</span>
-      <div v-if="!batch && card.result?.results?.length" class="batch-result-list">
-        <div
-          v-for="(r, ri) in card.result.results"
-          :key="ri"
-          class="batch-result-item"
-          :class="{ fail: r.success === false }"
-        >
-          <span class="batch-result-title">{{ r.borrowNo || r.title || r.tool }}</span>
-          <span class="batch-result-msg">{{ r.message || (r.success ? '成功' : '失败') }}</span>
+
+    <template v-if="!history">
+      <div v-if="state === 'pending'" class="confirm-actions">
+        <label v-if="!batch" class="confirm-allow" title="勾选后本会话内同类写操作不再弹卡，直接执行">
+          <input v-model="card.alwaysAllow" type="checkbox" class="confirm-allow-box" />
+          <span>始终允许此类操作</span>
+        </label>
+        <button class="confirm-btn primary" @click="emit('confirm')">
+          {{ batch ? `全部确认（${card.count} 项）` : '确认办理' }}
+        </button>
+        <button class="confirm-btn" @click="emit('cancel')">取消</button>
+        <span class="confirm-ttl">{{ card.remain ?? card.ttlSeconds }} 秒内有效</span>
+      </div>
+      <div v-else-if="state === 'submitting'" class="confirm-state">
+        <el-icon class="is-loading"><Loading /></el-icon>
+        <span>{{ batch ? '正在批量办理…' : '正在办理…' }}</span>
+      </div>
+      <div v-else-if="state === 'confirmed'" class="confirm-state ok" :class="{ 'confirm-batch-result': !batch }">
+        <el-icon><Check /></el-icon>
+        <span>{{ card.result?.message || (batch ? '批量办理完成' : '已确认并执行') }}</span>
+        <!-- M10：逐项结果内联，替代回执文字 -->
+        <div v-if="!batch && card.result?.results?.length" class="batch-result-list">
+          <div
+            v-for="(r, ri) in card.result.results"
+            :key="ri"
+            class="batch-result-item"
+            :class="{ fail: r.success === false }"
+          >
+            <span class="batch-result-title">{{ r.borrowNo || r.title || r.tool }}</span>
+            <span class="batch-result-msg">{{ r.message || (r.success ? '成功' : '失败') }}</span>
+          </div>
         </div>
       </div>
-    </div>
-    <div v-else-if="!history && state === 'cancelled'" class="confirm-state muted">
-      <el-icon><Close /></el-icon>
-      <span>{{ batch ? '已取消本批操作' : '已取消本次操作' }}</span>
-    </div>
-    <div v-else-if="!history" class="confirm-state err">
-      <el-icon><Warning /></el-icon>
-      <span>{{ card.error || (batch ? '批量授权已失效，请重新发起' : '授权已失效，请重新发起') }}</span>
-    </div>
+      <div v-else-if="state === 'cancelled'" class="confirm-state muted">
+        <el-icon><Close /></el-icon>
+        <span>{{ batch ? '已取消本批操作' : '已取消本次操作' }}</span>
+      </div>
+      <div v-else class="confirm-state err">
+        <el-icon><Warning /></el-icon>
+        <span>{{ card.error || (batch ? '批量授权已失效，请重新发起' : '授权已失效，请重新发起') }}</span>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -67,16 +67,16 @@ import { Check, Close, Loading, Lock, Warning } from '@element-plus/icons-vue'
 
 const props = defineProps({
   card: { type: Object, required: true },
-  /** M7 批量授权卡（batch 档位）：本轮多个写操作合并一张卡，一次确认整批 */
+  /** 批量授权卡：本轮多个写操作合并确认 */
   batch: { type: Boolean, default: false },
-  /** M9 历史授权卡（只读）：决策态落库，刷新后仍可见 */
+  /** 历史只读卡：决策已落库，刷新后重建 */
   history: { type: Boolean, default: false },
 })
 const emit = defineEmits(['confirm', 'cancel'])
 
-const state = computed(() => props.card.state)
+const state = computed(() => props.card.state || 'pending')
 
-// 授权卡眉标文案（与 /ai/chat 页保持一致）
+// 眉标文案（与助手页 AuthCard 是同一组状态，面板里另有一套措辞）
 const EYEBROWS = {
   pending: '需要你的授权',
   submitting: '正在办理',
@@ -85,27 +85,18 @@ const EYEBROWS = {
   expired: '授权失效',
   failed: '办理失败',
 }
-// M7 批量授权卡眉标
 const BATCH_EYEBROWS = {
   submitting: '正在批量办理',
   confirmed: '批量办理完成',
   cancelled: '已取消',
 }
-// M9 历史授权卡（只读）眉标的状态文案
-const HISTORY_TEXT = {
-  confirmed: '已确认',
-  cancelled: '已取消',
-  expired: '已过期',
-  failed: '办理失败',
-}
+const HISTORY_TEXT = { confirmed: '已确认', cancelled: '已取消', expired: '已过期', failed: '办理失败' }
 const eyebrow = computed(() => {
-  const card = props.card
   if (props.history) {
-    const prefix = card.batch ? '批量授权' : '授权'
-    return `${prefix} · ${HISTORY_TEXT[state.value] || state.value}`
+    return `${props.batch ? '批量授权' : '授权'} · ${HISTORY_TEXT[state.value] || state.value}`
   }
   if (props.batch) {
-    if (state.value === 'pending') return `批量授权 · ${card.count} 项操作待确认`
+    if (state.value === 'pending') return `批量授权 · ${props.card.count} 项操作待确认`
     return BATCH_EYEBROWS[state.value] || '批量授权失效'
   }
   return EYEBROWS[state.value] || '需要你的授权'
@@ -115,7 +106,7 @@ const eyebrow = computed(() => {
 <style scoped>
 /* 写操作授权卡（浮动面板简化版：卡片 + 靛蓝竖条，与工具 pill 形态区分） */
 .confirm-card {
-  margin-bottom: 8px;
+  margin: 8px 0;
   padding: 10px 12px;
   border-radius: 4px;
   border: 1px solid var(--color-border, #e8e3dc);

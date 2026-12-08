@@ -39,8 +39,9 @@ public abstract class BaseLibraryTools {
          * @param phase    阶段：start / end / error
          * @param detail   简短描述（如返回条数、错误信息）
          * @param data     结构化数据快照（JSON 字符串，仅 end 阶段非空；start/error 阶段为 null）
+         * @return 这次结果对应的卡片编号（如 c1，模型据此在回答里写引用标记）；不出卡片时为 null
          */
-        void emit(String toolName, String phase, String detail, String data);
+        String emit(String toolName, String phase, String detail, String data);
     }
 
     /**
@@ -99,7 +100,8 @@ public abstract class BaseLibraryTools {
     /** M8：当前会话 ID（会话白名单查询用），由 AiService 注入；null 表示无会话上下文 */
     private Long conversationId;
 
-    /** 批量授权收集器（batch 档位用）：本轮被拦截的写操作在此累积，由 AiService 在流结束前统一弹卡 */
+    /** 授权收集器：本轮被拦截的写操作在此上报——batch 档位累积到流结束合并成一张批量卡，
+     *  confirm 档位逐项立即发出独立授权卡（见 AiService） */
     public interface BatchCollector {
         /**
          * 收集一条待授权的写操作。
@@ -108,8 +110,9 @@ public abstract class BaseLibraryTools {
          * @param title    授权卡内该项标题（如「取书 BR202610280001」）
          * @param rows     该项参数明细
          * @param args     工具参数（服务端保存）
+         * @return confirm 档位下为发出的授权卡编号（如 c2），随工具返回告知模型；batch 档位不单独发卡，返回 null
          */
-        void collect(String toolName, String title, List<Map<String, String>> rows, Map<String, Object> args);
+        String collect(String toolName, String title, List<Map<String, String>> rows, Map<String, Object> args);
     }
 
     private BatchCollector batchCollector;
@@ -228,14 +231,20 @@ public abstract class BaseLibraryTools {
         // 模型收到统一的「已收集」提示后停轮，用户把全部卡处理完后前端聚合发起一次续跑。
         // 相比旧「一次拦截弹一张卡」，多本借阅等场景一轮弹齐，不再确认一次续跑一次。
         if (batchCollector != null) {
-            batchCollector.collect(name, title, rows, args);
+            String cardId = batchCollector.collect(name, title, rows, args);
             Map<String, Object> pending = new LinkedHashMap<>();
             pending.put("success", false);
             pending.put("awaitingConfirm", true);
             pending.put("queued", true);
-            pending.put("message", "本操作已进入本轮待授权清单（用户界面已出现对应授权卡）。"
+            pending.put("message", "本操作已进入本轮待授权清单（用户界面上已出现对应授权卡）。"
                     + "若任务链还有其他待授权写操作，请在本轮继续逐个调用工具发起；全部发起完后停止回复等待用户确认。"
                     + "操作尚未执行：只有用户逐张确认后才会执行，绝不可宣称任何一项已完成");
+            // 授权卡与数据卡共用编号：告诉模型怎么在回答里指定它的位置（卡片位置由模型决定，见 AnswerLayout）
+            if (cardId != null) {
+                pending.put("_presentation", presentation(cardId, "授权卡 " + cardId + " 已发给用户。"
+                        + "在回答中希望这张授权卡出现的位置单独写一行 [卡片 " + cardId + "]"
+                        + "（如紧跟在说明要办理什么的那句话之后），不写的话授权卡排在回答末尾。"));
+            }
             return pending;
         }
         // 收集器缺失（装配异常）退回同步弹卡，保持 fail-safe
@@ -273,16 +282,53 @@ public abstract class BaseLibraryTools {
         }
         try {
             R r = action.apply(null);
+            String cardId = null;
             if (eventEmitter != null) {
-                eventEmitter.emit(name, "end", describeResult(r), snapshotData(r, name));
+                cardId = eventEmitter.emit(name, "end", describeResult(r), snapshotData(r, name));
             }
-            return r;
+            return withPresentation(r, name, cardId);
         } catch (RuntimeException e) {
             if (eventEmitter != null) {
                 eventEmitter.emit(name, "error", e.getMessage(), null);
             }
             throw e;
         }
+    }
+
+    /** 查书前常先查的分类：它的卡片去留要看后面有没有图书检索（见 AiService） */
+    public static final String CATEGORY_TOOL = "queryCategories";
+    /** 分类查询之后紧跟着的图书检索：说明前一步只是为它取 categoryId */
+    public static final String BOOK_SEARCH_TOOL = "queryBooks";
+
+    /**
+     * 给模型的工具返回附上卡片编号与呈现说明（只对会生成可视化卡片的查询工具）。
+     * <p>
+     * 卡片不会自动出现，要靠模型在回答里写出引用标记（如 [卡片 c1]）。说明写进工具返回而不只写在
+     * 系统提示词里，是因为它紧挨着使用处，模型照做的概率高得多。
+     */
+    @SuppressWarnings("unchecked")
+    static <R> R withPresentation(R result, String toolName, String cardId) {
+        if (cardId == null || !(result instanceof Map<?, ?> m)) {
+            return result;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : m.entrySet()) {
+            out.put(String.valueOf(e.getKey()), e.getValue());
+        }
+        out.put("_presentation", presentation(cardId, "该结果已生成可视化卡片 " + cardId + "，卡片不会自动出现："
+                + "在回答中希望它出现的位置单独写一行 [卡片 " + cardId + "]，不写就不会显示；"
+                + "正文不要逐条复述卡片里已有的数据，只写结论、推荐理由与下一步引导。"
+                + (CATEGORY_TOOL.equals(toolName)
+                        ? "若这次查询只是为了拿到 categoryId 再查书，就不要写这行标记，卡片也不会显示。" : "")));
+        return (R) out;
+    }
+
+    /** 给模型看的呈现说明：卡片编号 + 在回答里引用它的写法 */
+    private static Map<String, Object> presentation(String cardId, String note) {
+        Map<String, Object> presentation = new LinkedHashMap<>();
+        presentation.put("card", cardId);
+        presentation.put("note", note);
+        return presentation;
     }
 
     /** 根据工具返回值生成简短的完成描述（卡片摘要展示用） */
