@@ -64,7 +64,7 @@ export const groupInlineGenCards = (toolEvents) => {
       groups.push({ ids, cards: [card] })
     }
   }
-  return groups.map(({ ids: _ids, cards: g }) => {
+  return groups.map(({ cards: g }) => {
     // 没进最终版面的成员不算数（见 messageSegments.applyLayout）：合并视图只合并留下来的，都掉了视图也不显示
     const kept = g.filter((c) => !c._dropped)
     const members = kept.length ? kept : g

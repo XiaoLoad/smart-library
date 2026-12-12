@@ -7,7 +7,7 @@
       class="rec-card"
       :data-book-id="book.bookId"
       href="javascript:void(0)"
-      @click="onCardClick(book, $event)"
+      @click="onCardClick(book)"
     >
       <div class="rec-cover" :class="{ 'no-img': !book.coverUrl || brokenCovers.has(book.bookId) }">
         <img
@@ -53,7 +53,7 @@
           :data-book-id="book.bookId"
           href="javascript:void(0)"
           :draggable="false"
-          @click="onCardClick(book, $event)"
+          @click="onCardClick(book)"
         >
           <div class="rec-cover" :class="{ 'no-img': !book.coverUrl || brokenCovers.has(book.bookId) }">
             <img
@@ -177,7 +177,7 @@ function onLeave() {
  * 2. 采样图书信息写入入口来源 store：面包屑/返回/侧栏高亮按来源分发
  * 3. 导航走全局路由淡入淡出过渡
  */
-function onCardClick(book, _e) {
+function onCardClick(book) {
   if (isDragging.value) return // 拖拽后 260ms 窗口已由 onClickCapture 拦截，这里兜底
   paused.value = true
   entryStore.enter({

@@ -113,7 +113,7 @@ import { useVoiceInput } from '../useVoiceInput'
 
 const chat = inject(AiChatKey)
 const {
-  input, send, currentStreaming, stopGenerate, queuedForCurrent: _queuedForCurrent, cancelQueued, hasPendingConfirm,
+  input, send, currentStreaming, stopGenerate, cancelQueued, hasPendingConfirm,
   permMode, permOptions, switchPermMode, isAdminUser, isAutoFollow, scrollToBottom, focusPendingCard,
 } = chat
 

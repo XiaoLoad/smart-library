@@ -338,7 +338,9 @@ const submitUser = async () => {
     userLoading.value = true
     try {
       if (userForm.mode === 'edit') {
-        const { password: _password, ...rest } = userForm
+        // 编辑不提交密码：密码框只在新增时出现，更新接口不带该字段
+        const rest = { ...userForm }
+        delete rest.password
         const res = await userApi.update(rest)
         ElMessage.success(res.message || '编辑成功')
       } else {

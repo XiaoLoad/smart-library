@@ -70,11 +70,11 @@ jobs:
       - name: Install
         working-directory: frontend
         run: pnpm install --frozen-lockfile
-      # ESLint：0 error 硬门禁；warn 为存量告警（魔数、文件长度及少量 Vue 正确性提示，当前 398 条），
+      # ESLint：0 error 硬门禁；warn 为存量告警（魔数、文件长度及少量 Vue 正确性提示，当前 397 条），
       # 新增告警超过基线即失败。修掉存量告警后把这里的数字同步调小。
       - name: Lint
         working-directory: frontend
-        run: pnpm lint --max-warnings=398
+        run: pnpm lint --max-warnings=397
       - name: Build
         working-directory: frontend
         run: pnpm build
