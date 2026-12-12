@@ -54,22 +54,38 @@ mvn package -DskipTests && java -jar target/*.jar --spring.profiles.active=prod
 
 启动后 Flyway 自动完成建库建表与种子数据，无需手动执行任何 SQL。
 
+### 代码检查
+
+`mvn verify` 会在 validate 阶段执行 Checkstyle，检查魔数与文件/方法长度，不通过则构建失败。只做检查可单独运行：
+
+```bash
+mvn checkstyle:check
+```
+
+规则在 `checkstyle.xml`，存量豁免在 `checkstyle-suppressions.xml`；口径见 [CONTRIBUTING.md](../CONTRIBUTING.md)「代码规范检查」。
+
 ## 架构分层
 
 ```text
 backend/
-├── src/main/java/com/library/
-│   ├── controller/    # REST 接口，共 15 个（auth/book/borrow/fine/user/
-│   │                  #   category/dashboard/announcement/notification/
-│   │                  #   system-setting/ai/ai-agent-trace/rag/wechat-auth/file）
-│   ├── service/       # 业务逻辑（AI 会话编排在此层）
-│   ├── mapper/        # MyBatis 接口
-│   ├── entity/        # 实体
-│   ├── security/      # JWT 鉴权、登录锁定、出站 URL 校验（SSRF 防护）
-│   └── config/        # 安全、MyBatis、Web、LangChain4j 等配置
-└── src/main/resources/
-    ├── db/migration/  # Flyway 迁移（V1~V19，见下方规则）
-    └── mapper/        # MyBatis XML
+├── checkstyle.xml               # Checkstyle 规则：魔数 + 文件/方法长度
+├── checkstyle-suppressions.xml  # 存量豁免清单（按「检查项 × 文件」逐条列出）
+└── src/main/
+    ├── java/com/library/        # 按业务模块分包，模块内为 controller / service / mapper / entity / dto
+    │   ├── user/                # 登录、微信登录、账号资料
+    │   ├── book/                # 图书、分类、公告、文件素材
+    │   ├── borrow/              # 借阅状态机、罚款、取书码
+    │   ├── recommend/           # 推荐引擎、图书向量
+    │   ├── notify/              # 站内信、邮件、调度推送
+    │   ├── ops/                 # 统计看板、系统设置、数据初始化
+    │   ├── ai/                  # LLM / ASR / RAG / 工具调用（内部按 chat / confirm / tools / model / rag / prompt 分域）
+    │   ├── common/              # 统一返回体、分页、状态常量、异常
+    │   ├── config/              # 异步线程池、OpenAPI、AI 限流、MVC 配置
+    │   └── security/            # JWT 鉴权、登录锁定、出站 URL 校验（SSRF 防护）
+    └── resources/
+        ├── db/migration/        # Flyway 迁移（V1~V19，见下方规则）
+        ├── mapper/              # MyBatis XML
+        └── prompts/             # AI 人设提示词
 ```
 
 ## AI 模块
