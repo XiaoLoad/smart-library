@@ -918,6 +918,9 @@ setTimeout(() => { settled.value = true }, 1000)
 .cell-state { grid-area: state; }
 .cell-ops { grid-area: ops; justify-self: end; }
 
+/* 表头操作列与行内按钮同靠右对齐 */
+.col-ops { justify-self:center; }
+
 .col-book,
 .col-flow,
 .col-state,
