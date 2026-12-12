@@ -35,7 +35,7 @@ Vue 3 管理端 + 读者端单页应用
 
 ### 环境要求
 
-- Node.js 20+
+- Node.js 20.19+ 或 22.12+（Vite 8 的 engines 要求）
 - pnpm
 - 运行中的后端服务（默认 `http://127.0.0.1:8090`，见 [backend/README.md](../backend/README.md)）
 
@@ -57,11 +57,21 @@ pnpm build     # 产物输出至 dist/
 pnpm preview   # 本地预览构建产物（含 /api 代理）
 ```
 
+### 代码检查
+
+```bash
+pnpm lint       # ESLint：魔数与文件长度（.js / .vue 不超过 800 有效行）
+pnpm lint:fix   # 自动修复可修复的问题；魔数与文件长度无法自动修复，需手工改
+```
+
+存量超标的文件列在 `eslint.config.js` 的基线块里。CI 以当前告警数为上限运行 `pnpm lint`，新增告警会失败；规则口径见 [CONTRIBUTING.md](../CONTRIBUTING.md)「代码规范检查」。
+
 ## 目录结构
 
 ```text
 frontend/
 ├── vite.config.js         # 别名 @ → src；dev/preview 的 /api 代理
+├── eslint.config.js       # ESLint 规则与存量豁免基线（魔数 + 文件长度）
 └── src/
     ├── api/               # 接口封装（request.js 为 axios 实例与拦截器）
     ├── views/             # 页面（ai / announcement / book / borrow / dashboard /

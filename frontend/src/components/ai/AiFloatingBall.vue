@@ -274,7 +274,7 @@ const onBallEnter = () => {
 }
 
 /* ---------- 变形动画 ---------- */
-const COLLAPSE_POS_KEY = 'ai_float_collapse_pos'
+const _COLLAPSE_POS_KEY = 'ai_float_collapse_pos'
 let animating = false
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -358,7 +358,7 @@ const expand = async () => {
   }
 }
 
-const collapse = async (silent = false) => {
+const collapse = async (_silent = false) => {
   if (!modalMounted.value || animating || !modalOpen.value) return
   animating = true
   modalOpen.value = false

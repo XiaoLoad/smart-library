@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<!DOCTYPE module PUBLIC
+    "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN"
+    "https://checkstyle.org/dtds/configuration_1_3.dtd">
+
+<!--
+  项目代码规范检查（方案 B：只做魔数与长度两类规则，不引入全量风格检查）。
+  规则口径见 CONTRIBUTING.md「代码规范检查」一节。
+  存量豁免在 checkstyle-suppressions.xml，按「改到哪里收到哪里」逐步移除。
+-->
+<module name="Checker">
+  <!-- UTF-8 兼容：允许文件尾单换行差异，不作为错误 -->
+  <property name="charset" value="UTF-8"/>
+  <property name="severity" value="error"/>
+
+  <!-- 文件级：单文件不超过 600 行 -->
+  <module name="FileLength">
+    <property name="max" value="600"/>
+    <property name="fileExtensions" value="java"/>
+  </module>
+
+  <module name="TreeWalker">
+    <!-- 方法级：单个方法不超过 100 行（不含空行与注释行） -->
+    <module name="MethodLength">
+      <property name="max" value="100"/>
+      <property name="countEmpty" value="false"/>
+    </module>
+
+    <!-- 魔数：禁止在逻辑代码中直接写业务数字字面量。
+         豁免：-1/0/1/2 常见哨兵值、static final 定义处、hashCode/equals、数组下标、
+         以及 HTTP 状态码（400/401/403/404/409/429/500/502/504 等）——
+         本项目通过 new BusinessException(code, msg) 抛出业务错误，状态码语义由
+         全局异常处理器统一解释，与 URL 级魔法数字不同；其余数字必须提取常量。
+         BigDecimal 构造以字符串传入本就不受此规则约束。 -->
+    <module name="MagicNumber">
+      <property name="ignoreNumbers" value="-1, 0, 1, 2, 100, 101, 200, 400, 401, 403, 404, 405, 409, 429, 500, 502, 503, 504"/>
+      <property name="ignoreHashCodeMethod" value="true"/>
+      <property name="ignoreAnnotation" value="true"/>
+      <property name="ignoreFieldDeclaration" value="true"/>
+      <property name="constantWaiverParentToken" value="TYPECAST, ARRAY_INIT, ASSIGN, UNARY_PLUS, UNARY_MINUS"/>
+    </module>
+  </module>
+</module>

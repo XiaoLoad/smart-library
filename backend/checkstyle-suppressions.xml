@@ -1,0 +1,63 @@
+<?xml version="1.0"?>
+<!DOCTYPE suppressions PUBLIC
+    "-//Checkstyle//DTD SuppressionFilter Configuration 1.2//EN"
+    "https://checkstyle.org/dtds/suppressions_1_2.dtd">
+
+<!-- 存量技术债豁免清单。收敛口径与 CONTRIBUTING.md 一致：重构触达这些文件时按规则拆分/提取常量并移除对应条目。
+     - FileLength：单文件超过 600 行
+     - MagicNumber：魔数，按整文件豁免——存量逐处提取收益低，先豁免全部存量文件；
+       新文件不受豁免，修改豁免文件中新增的代码行同样需要遵守规则——豁免按文件粒度，触达时优先收敛
+     - MethodLength：单方法超过 100 行
+     条目数不在这里统计，新增豁免追加在对应分组末尾。 -->
+<suppressions>
+  <!-- ===== 文件长度豁免 ===== -->
+  <!-- 已知技术债：AI 门面类，文档标注"新功能不要往里加"，待拆分会话/编排子域后移除 -->
+  <suppress checks="FileLength" files="AiService\.java"/>
+  <!-- BorrowService：借阅状态机主体，待拆分罚款/序列子域后移除 -->
+  <suppress checks="FileLength" files="BorrowService\.java"/>
+  <!-- SystemSettingController：系统设置的各类接口集中在一个控制器，超出文件长度上限 -->
+  <suppress checks="FileLength" files="SystemSettingController\.java"/>
+
+  <!-- ===== 魔数豁免（存量收敛清单，改造一个移除一个） =====
+       说明：豁免按整文件生效，列于此处的文件新写代码也应尽量提取常量，下次触达时移除条目。 -->
+  <suppress checks="MagicNumber" files="AsrService\.java"/>
+  <suppress checks="MagicNumber" files="LoginAttemptGuard\.java"/>
+  <suppress checks="MagicNumber" files="AiService\.java"/>
+  <suppress checks="MagicNumber" files="OutboundUrlGuard\.java"/>
+  <suppress checks="MagicNumber" files="FileController\.java"/>
+  <suppress checks="MagicNumber" files="RecommendService\.java"/>
+  <suppress checks="MagicNumber" files="AiModelFactory\.java"/>
+  <suppress checks="MagicNumber" files="ImageBase64Service\.java"/>
+  <suppress checks="MagicNumber" files="BaseLibraryTools\.java"/>
+  <suppress checks="MagicNumber" files="StatsService\.java"/>
+  <suppress checks="MagicNumber" files="ModelOutputSanitizer\.java"/>
+  <suppress checks="MagicNumber" files="NotificationService\.java"/>
+  <suppress checks="MagicNumber" files="BorrowStatus\.java"/>
+  <suppress checks="MagicNumber" files="CommonTools\.java"/>
+  <suppress checks="MagicNumber" files="RateLimitInterceptor\.java"/>
+  <suppress checks="MagicNumber" files="AiBatchConfirmService\.java"/>
+  <suppress checks="MagicNumber" files="AiConfirmService\.java"/>
+  <suppress checks="MagicNumber" files="BookEmbeddingService\.java"/>
+  <suppress checks="MagicNumber" files="MailService\.java"/>
+  <suppress checks="MagicNumber" files="AdminTools\.java"/>
+  <suppress checks="MagicNumber" files="AiFollowUpService\.java"/>
+  <suppress checks="MagicNumber" files="AiSessionService\.java"/>
+  <suppress checks="MagicNumber" files="AnswerLayout\.java"/>
+  <suppress checks="MagicNumber" files="AiController\.java"/>
+  <suppress checks="MagicNumber" files="RagController\.java"/>
+  <suppress checks="MagicNumber" files="RagConfigService\.java"/>
+  <suppress checks="MagicNumber" files="RagSource\.java"/>
+  <suppress checks="MagicNumber" files="ReaderTools\.java"/>
+  <suppress checks="MagicNumber" files="BorrowService\.java"/>
+  <suppress checks="MagicNumber" files="PageClamp\.java"/>
+  <suppress checks="MagicNumber" files="UserType\.java"/>
+  <suppress checks="MagicNumber" files="AsyncConfig\.java"/>
+  <suppress checks="MagicNumber" files="WebMvcConfig\.java"/>
+  <suppress checks="MagicNumber" files="SystemSettingController\.java"/>
+  <suppress checks="MagicNumber" files="RecommendController\.java"/>
+  <suppress checks="MagicNumber" files="JwtInterceptor\.java"/>
+  <suppress checks="MagicNumber" files="PasswordEncoderConfig\.java"/>
+
+  <!-- ===== 方法长度豁免（AiService 已知技术债） ===== -->
+  <suppress checks="MethodLength" files="AiService\.java"/>
+</suppressions>

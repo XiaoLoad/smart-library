@@ -146,9 +146,42 @@ BREAKING CHANGE: 旧库若已有重复记录，迁移会失败；升级前先按
 PR 要求（无写权限的贡献者）：
 
 1. PR 标题符合 Conventional Commits（CI 校验标题），PR 内每个提交同样符合规范；
-2. CI 全绿（按改动路径自动运行对应 job：`backend/**`→后端构建、`frontend/**`→前端构建、`miniprogram-reader/**`→小程序语法检查）；
+2. CI 全绿（按改动路径自动运行对应 job：`backend/**`→后端构建含 Checkstyle、`frontend/**`→前端 lint 与构建、`miniprogram-reader/**`→小程序语法检查）；
 3. 不要提交 `backend/uploads/`、`spider/data/`、`*.pyc` 等运行时/生成数据（卫生检查会拒绝）；
 4. 合并方式用 **Rebase and merge** 或 **Create a merge commit**，不要用 Squash Merge：变更日志由 git-cliff 按提交生成，压成一个提交会丢失逐条记录。仅当 PR 内提交信息不规范时才用 Squash，并把 PR 标题写成规范的 commit 信息。
+
+## 代码规范检查（魔数与文件长度）
+
+项目通过工具强制两类代码规范，规则口径前后端对齐：
+
+| 端 | 工具 | 配置 | 触发时机 |
+|---|---|---|---|
+| backend | Maven Checkstyle | `backend/checkstyle.xml`（规则）+ `checkstyle-suppressions.xml`（存量豁免） | `mvn verify`（validate 阶段）；只做检查可用 `mvn checkstyle:check` |
+| frontend | ESLint 9 flat config | `frontend/eslint.config.js`（规则与存量豁免在同一文件） | `pnpm lint`；CI 以 `--max-warnings=<上限>` 锁定基线，上限见 `.github/workflows/ci.yml` |
+
+### 规则
+
+1. **文件长度**：后端 Java 单文件 ≤600 行；前端 `.js`/`.vue`（SFC 三段一体）≤800 行（按去注释、去空行后的有效行数计）。
+2. **方法长度**：后端单方法 ≤100 行（不含空行与注释）。
+3. **魔数**：逻辑代码中不得直接写业务语义的数字字面量，必须提取为 `static final` 常量（后端）/ `const` 具名常量（前端）或移入配置。豁免：哨兵值 `-1/0/1/2`、HTTP 状态码（本项目 `BusinessException(code, msg)` 抛出，语义由全局异常处理器统一解释）、字段声明处、数组下标、prop 默认值；豁免的数值以两份配置文件为准。前端模板/样式中的布局尺寸数字不受约束。
+
+### 检查范围
+
+只检查以上两类。换行、自闭合、属性顺序等书写格式不纳入检查：后端没有启用任何风格规则，前端关闭了 ESLint Vue 预设带进的格式类规则，不要为此类问题单独提交格式化改动。前端另保留少量正确性规则作为兜底（`no-undef`、`eqeqeq`、`vue/no-v-html` 等）。
+
+### 存量豁免与收敛
+
+存量超标代码不要求一次性整改，按「改到哪里收到哪里」收敛：
+
+- **后端**：豁免清单在 `checkstyle-suppressions.xml`，按「检查项 × 文件」逐条列出。重构触达豁免文件时，把该文件内可整改的部分收掉并**移除对应条目**；
+- **前端**：豁免清单在 `eslint.config.js` 的两个存量基线块（文件超长、魔数），清单内的文件这两条规则降为 warn，清单外为 error。CI 用 `--max-warnings` 锁定告警总数，上限等于当前告警数——**新增告警会直接挂 CI**，修复存量告警后应同步调小该数字；
+- 豁免条目数与告警数不写进文档，以配置文件和 CI 配置为准；改动到清单里的文件时，已不再超标的直接移出清单；
+- 新增文件（不在任何豁免清单中）从第一天起受全部规则约束。
+
+### 例外
+
+- 数值语义由注释/常量名承载、且仅出现一次的布局调参（前端动画时长、缓动系数等）进入基线清单逐步收敛，新文件不得再写；
+- `BusinessException`/HTTP 状态码是协议约定值，不算魔数；文件头魔数校验（`FileController`）中的字节签名是安全需求，已在常量中定义。
 
 ## AI 辅助开发
 
@@ -157,7 +190,8 @@ PR 要求（无写权限的贡献者）：
 1. **提交与推送由人决定**：助手不得自行执行 `git commit`、`git push`（含打 tag、发版），维护者明确同意后才可以；
 2. 提交信息的 scope 按实际改动的文件选择，不凭印象填写；
 3. body 的「验证」只写实际执行过的命令和结果；
-4. AI 参与的提交不署名（见「不署名」）。
+4. AI 参与的提交不署名（见「不署名」）；
+5. 改完代码跑一遍对应端的规范检查（前端 `pnpm lint`，后端 `mvn verify`），结果写进提交说明的「验证」。
 
 ## 后端包结构与模块依赖规则（Package-by-Feature）
 

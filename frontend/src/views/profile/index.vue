@@ -169,7 +169,7 @@ import ChangePasswordForm from '@/components/ChangePasswordForm.vue'
 const userStore = useUserStore()
 
 const isAdmin = computed(() => userStore.isAdmin)
-const isStudent = computed(() => userStore.isStudent)
+const _isStudent = computed(() => userStore.isStudent)
 
 const profile = ref(null)
 const quota = ref(null)

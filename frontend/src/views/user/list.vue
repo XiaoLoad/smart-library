@@ -338,7 +338,7 @@ const submitUser = async () => {
     userLoading.value = true
     try {
       if (userForm.mode === 'edit') {
-        const { password, ...rest } = userForm
+        const { password: _password, ...rest } = userForm
         const res = await userApi.update(rest)
         ElMessage.success(res.message || '编辑成功')
       } else {

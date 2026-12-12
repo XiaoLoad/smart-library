@@ -72,7 +72,7 @@
 - **读者管理**：教师 / 学生 / 管理员三类角色，新增 / 编辑 / 状态维护、读者详情。
 - **数据可视化**：管理员与读者双视角仪表盘（概览指标、借阅趋势、在办状态、馆藏分类、借阅热门、馆讯）。
 - **数据库版本化**：Flyway 迁移是库结构唯一事实来源（V1–V19，含种子数据，首次启动自动建库），借阅/罚款链路由条件更新 + 唯一键 + CHECK 约束保证并发一致性。
-- **工程化**：约定式提交钩子、CI 校验、tag 触发构建与自动 Release、深色主题与响应式布局。
+- **工程化**：前后端代码规范检查（ESLint / Checkstyle，管魔数与文件长度）、约定式提交钩子、CI 校验、tag 触发构建与自动 Release、深色主题与响应式布局。
 
 ## 技术架构
 
@@ -138,7 +138,7 @@ flowchart LR
 | 端 | 技术 |
 |---|---|
 | 后端 | Java 22 · Spring Boot 3.3 · MyBatis · MySQL 8 · Flyway · LangChain4j 1.22 · JJWT · JavaMail |
-| Web 前端 | Vue 3 · Vite 8 · Element Plus · Pinia · ECharts 6 · markdown-it |
+| Web 前端 | Vue 3 · Vite 8 · Element Plus · Pinia · ECharts 6 · markdown-it · ESLint 9 |
 | 小程序 | 微信原生小程序（自定义 tabBar、分包加载，维护节奏较慢） |
 
 ## 快速开始
@@ -219,7 +219,7 @@ pnpm dev
 | 端 | 依赖清单文件 | 关键依赖 |
 |---|---|---|
 | 后端 | [backend/pom.xml](./backend/pom.xml) | Spring Boot 3.3.5、mybatis-spring-boot-starter 3.0.4、pagehelper 2.1.0、flyway-core/mysql、mysql-connector-j、jjwt 0.12.6、langchain4j 1.22.0、langchain4j-embeddings-bge-small-zh-v15-q、spring-boot-starter-mail |
-| Web 前端 | [frontend/package.json](./frontend/package.json) + `pnpm-lock.yaml` | vue 3.5、vite 8、element-plus 2.14、pinia 4、echarts 6、gsap 3、axios、markdown-it、highlight.js、qrcode |
+| Web 前端 | [frontend/package.json](./frontend/package.json) + `pnpm-lock.yaml` | vue 3.5、vite 8、element-plus 2.14、pinia 4、echarts 6、gsap 3、axios、markdown-it、highlight.js、qrcode；开发依赖 eslint 9、eslint-plugin-vue（代码规范检查） |
 | 小程序 | [miniprogram-reader/package.json](./miniprogram-reader/package.json) | 微信原生运行时；唯一第三方依赖 `marked`（Markdown 渲染，可选，缺失时降级纯文本），`miniprogram_npm/` 由开发者工具「构建 npm」生成，不入库 |
 
 ### 端口与网络
@@ -242,27 +242,33 @@ AI 助手需要至少一条可用渠道，否则对话会返回未配置提示�
 
 ```text
 smart-library/
-├── backend/            # Spring Boot 后端
+├── backend/                         # Spring Boot 后端：按业务模块分包，模块内为 controller / service / mapper / entity / dto
+│   ├── checkstyle.xml               # Checkstyle 规则：魔数 + 文件/方法长度
+│   ├── checkstyle-suppressions.xml  # 存量豁免清单
 │   └── src/main/
 │       ├── java/com/library/
-│       │   ├── controller/    # REST + SSE 接口
-│       │   ├── service/       # 业务服务（借阅、AI、RAG、统计…）
-│       │   ├── mapper/        # MyBatis Mapper
-│       │   ├── entity/ dto/   # 领域对象
-│       │   ├── security/ config/ common/
+│       │   ├── user/                # 登录、微信登录、账号资料
+│       │   ├── book/                # 图书、分类、公告、文件素材
+│       │   ├── borrow/              # 借阅状态机、罚款、取书码
+│       │   ├── recommend/           # 推荐引擎、图书向量
+│       │   ├── notify/              # 站内信、邮件、调度推送
+│       │   ├── ops/                 # 统计看板、系统设置、数据初始化
+│       │   ├── ai/                  # LLM / ASR / RAG / 工具调用
+│       │   └── common/ config/ security/   # 跨模块横切：统一返回体与异常、JWT、限流
 │       └── resources/
-│           ├── db/migration/  # Flyway 迁移脚本（自动建库 + 种子数据）
-│           ├── mapper/        # MyBatis XML
-│           └── prompts/       # AI 人设提示词
-├── frontend/           # Vue 3 管理端 + 读者端 Web
+│           ├── db/migration/        # Flyway 迁移脚本（自动建库 + 种子数据）
+│           ├── mapper/              # MyBatis XML
+│           └── prompts/             # AI 人设提示词
+├── frontend/                        # Vue 3 管理端 + 读者端 Web
+│   ├── eslint.config.js             # ESLint 规则与存量豁免基线：魔数 + 文件长度
 │   └── src/
-│       ├── views/      # 页面（仪表盘、图书、借阅、AI 助手、系统设置等）
-│       ├── components/ # 通用组件与 AI 组件
+│       ├── views/                   # 页面（仪表盘、图书、借阅、AI 助手、系统设置等）
+│       ├── components/              # 通用组件与 AI 组件
 │       ├── stores/ api/ router/ layout/ styles/
-├── miniprogram-reader/ # 微信小程序读者端（低频维护，可选部署）
-├── .githooks/          # 提交规范钩子（自动 scope 推断 + 校验）
-├── .github/            # CI/CD 工作流与 git-cliff 配置
-└── docs/images/        # 图片资源（logo 等；设计文档不入库）
+├── miniprogram-reader/              # 微信小程序读者端（低频维护，可选部署）
+├── .githooks/                       # 提交规范钩子（自动 scope 推断 + 校验）
+├── .github/                         # CI/CD 工作流与 git-cliff 配置
+└── docs/images/                     # 图片资源（logo 等；设计文档不入库）
 ```
 
 ## 团队信息
@@ -282,6 +288,8 @@ sh .githooks/install.sh    # 启用提交规范钩子（首次克隆后执行一
 ```
 
 提交信息遵循约定式提交（`feat` / `fix` / `perf` / `refactor` / `docs` / `test` / `build` / `ci` / `chore` / `revert`），scope 固定枚举并由钩子自动推断，CHANGELOG 由 [git-cliff](https://github.com/orhun/git-cliff) 在发版时自动生成。详见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+
+代码规范由工具强制：前端 `pnpm lint`，后端随 `mvn verify` 执行 Checkstyle，只管魔数与文件长度，口径见 CONTRIBUTING 的「代码规范检查」一节。
 
 ## 更新日志
 
