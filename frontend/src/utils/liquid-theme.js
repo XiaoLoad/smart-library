@@ -246,7 +246,7 @@ export function liquidReveal(opts) {
   const pourBottom = vh - 6 // 液柱到达的底部
   const pourDur = duration * 0.32
   const riseDur = duration * 0.62
-  const settleDur = duration * 0.06
+  const _settleDur = duration * 0.06
 
   /* ===== 单 rAF 循环：只更新 path d ===== */
   let raf = 0
@@ -374,7 +374,7 @@ export function liquidReveal(opts) {
   }
 
   /** 边缘轮廓（stroke 用）：液柱两侧线 + 波浪液面顶线 + 液滴圆环 */
-  function buildEdgePath(elapsed, p) {
+  function buildEdgePath(elapsed, _p) {
     const segs = []
     const pourP = Math.min(1, elapsed / pourDur)
     const ease = 1 - Math.pow(1 - pourP, 2.2)

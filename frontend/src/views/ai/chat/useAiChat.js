@@ -77,7 +77,7 @@ export function useAiChat() {
   }
   // 当前会话投影：组件读写都落到 convStates
   const messages = computed(() => convStates.get(currentConvId.value)?.messages ?? [])
-  const loadedCount = computed(() => convStates.get(currentConvId.value)?.loadedCount ?? 0)
+  const _loadedCount = computed(() => convStates.get(currentConvId.value)?.loadedCount ?? 0)
   const totalMessages = computed(() => convStates.get(currentConvId.value)?.totalMessages ?? 0)
   const oldestLoadedId = computed(() => convStates.get(currentConvId.value)?.oldestLoadedId ?? null)
   const hasMore = computed(() => convStates.get(currentConvId.value)?.hasMore ?? false)
