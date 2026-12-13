@@ -238,11 +238,13 @@ const TOOL_LABELS = {
   applyBorrow: '提交借阅申请',
   renewMyBorrow: '续借图书',
   requestReturn: '申请归还图书',
+  cancelMyBorrow: '取消借阅',
   adminQueryBorrows: '查询全馆借阅',
   adminQueryFines: '查询全馆罚款',
   adminQueryUsers: '查询读者信息',
   adminQueryStats: '馆藏统计概览',
   adminCounterProcess: '柜台办理业务',
+  adminCancelPickup: '取消待取书借阅',
 }
 const toolLabel = (name) => TOOL_LABELS[name] || name
 
