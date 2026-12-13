@@ -313,11 +313,13 @@ const TOOL_LABELS = {
   applyBorrow: '借阅申请',
   renewMyBorrow: '续借申请',
   requestReturn: '归还申请',
+  cancelMyBorrow: '取消借阅',
   adminQueryBorrows: '全馆借阅',
   adminQueryFines: '全馆罚款',
   adminQueryUsers: '读者名录',
   adminQueryStats: '运营统计',
   adminCounterProcess: '柜台办理',
+  adminCancelPickup: '取消待取书',
 }
 const toolLabel = (name) => TOOL_LABELS[name] || name
 

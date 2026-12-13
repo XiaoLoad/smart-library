@@ -20,7 +20,7 @@ import com.library.ai.chat.AiService;
 
 /**
  * 读者工具（仅非管理员注册）：本人借阅/罚款/额度/通知查询，
- * 以及借阅申请、续借、归还申请三个自助写操作。
+ * 以及借阅申请、续借、归还申请、取消借阅四个自助写操作。
  * <p>
  * 写操作的调用前确认由系统提示词的核心规则约束（必须先复述书名/借阅码并获用户明确同意）。
  */
@@ -400,6 +400,37 @@ public class ReaderTools extends BaseLibraryTools {
         m.put("bookTitle", b.getBookTitle());
         m.put("status", statusLabel(b.getStatus()));
         m.put("message", "归还申请已提交，请将图书送至服务台由管理员确认");
+        return m;
+    }
+
+    /**
+     * 取消本人待取书的借阅记录（写操作）。
+     */
+    @Tool("【取消借阅·写操作】当用户表达取消借阅/不借了/放弃取书意图时，应调用本工具取消尚在「待取书」的借阅记录。"
+            + "系统会在执行前弹出授权卡，由用户在卡片上确认后才真正生效——你无需先向用户索要确认，直接调用即可。"
+            + "仅状态为「待取书」的记录可取消，取消后占用的库存与借阅额度立即恢复；"
+            + "已取书的记录（借阅中/已逾期/待确认归还）不能取消，只能走归还流程")
+    public Map<String, Object> cancelMyBorrow(@P("借阅码（如 BR202609090001），来自 queryMyBorrows 返回，禁止猜测") String borrowNo) {
+        return withWriteEvent("cancelMyBorrow", "取消取书 " + borrowNo,
+                List.of(row("借阅码", borrowNo)),
+                Map.of("borrowNo", borrowNo == null ? "" : borrowNo),
+                v -> doCancel(borrowNo));
+    }
+
+    /** 执行已确认的取消（授权卡确认后由 {@link AiService} 调用，绕过门禁） */
+    public Map<String, Object> cancelMyBorrowConfirmed(String borrowNo) {
+        return doCancel(borrowNo);
+    }
+
+    /** 取消的实际业务逻辑（门禁与确认后执行共用） */
+    private Map<String, Object> doCancel(String borrowNo) {
+        Borrow b = ctx.borrowService.cancel(userId, userType, null, borrowNo, null);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("success", true);
+        m.put("borrowNo", b.getBorrowNo());
+        m.put("bookTitle", b.getBookTitle());
+        m.put("status", statusLabel(b.getStatus()));
+        m.put("message", "已取消《" + b.getBookTitle() + "》的借阅，占用的库存与额度已恢复");
         return m;
     }
 }

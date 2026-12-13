@@ -24,15 +24,17 @@ public final class AiToolRegistry {
     /**
      * 需要用户授权的写工具集合。
      * <p>
-     * 涵盖四个会改变业务数据的工具：读者侧借阅/续借/归还申请，管理员侧柜台办理。
+     * 读者侧借阅/续借/归还申请/取消借阅，管理员侧柜台办理/催还/取消借阅。
      */
     public static final Set<String> WRITE_TOOLS = Set.of(
             "applyBorrow",
             "renewMyBorrow",
             "requestReturn",
+            "cancelMyBorrow",
             "adminCounterProcess",
             "adminCounterProcessBatch",
-            "adminUrgeOverdue"
+            "adminUrgeOverdue",
+            "adminCancelPickup"
     );
 
     private AiToolRegistry() {

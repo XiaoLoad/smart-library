@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 import com.library.borrow.dto.BatchProcessRequest;
 import com.library.borrow.dto.BorrowApplyRequest;
+import com.library.borrow.dto.BorrowCancelRequest;
 import com.library.borrow.dto.BorrowPickupRequest;
 import com.library.borrow.dto.BorrowQuotaVo;
 import com.library.borrow.dto.BorrowRenewRequest;
@@ -29,7 +30,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 /**
  * 借阅控制器
  */
-@Tag(name = "借阅管理", description = "借阅申请、取书、归还、归还确认、续借与额度查询；读者与管理员按角色分流")
+@Tag(name = "借阅管理", description = "借阅申请、取书、取消、归还、归还确认、续借与额度查询；读者与管理员按角色分流")
 @RestController
 @RequestMapping("/borrow")
 public class BorrowController {
@@ -70,6 +71,15 @@ public class BorrowController {
             nos = List.of(req.getBorrowNo());
         }
         return Result.success("取书成功", borrowService.pickup(nos));
+    }
+
+    @Operation(summary = "取消借阅（待取书）",
+            description = "按角色分流：读者只能取消本人记录，管理员可取消任意记录。仅待取书状态可取消；"
+                    + "取消后恢复图书库存，借阅额度随记录离开待取书自动释放。"
+                    + "记录不是待取书、或已被取书/取消时返回 409，调用方应提示刷新后重试")
+    @PostMapping("/cancel")
+    public Result<Borrow> cancel(@RequestBody BorrowCancelRequest req) {
+        return Result.success("借阅已取消，库存已恢复", borrowService.cancel(req.getId(), req.getBorrowNo(), req.getReason()));
     }
 
     @Operation(summary = "归还图书",

@@ -2,6 +2,7 @@ package com.library.borrow.service;
 
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
+import com.library.book.service.BookService;
 import com.library.common.BorrowStatus;
 import com.library.common.EnabledStatus;
 import com.library.common.FineStatus;
@@ -55,6 +56,8 @@ public class BorrowService {
     @Autowired
     private BookMapper bookMapper;
     @Autowired
+    private BookService bookService;
+    @Autowired
     private FineMapper fineMapper;
     /** 馆内规则（逾期罚款费率等），管理员可在系统设置中调整 */
     @Autowired
@@ -63,6 +66,9 @@ public class BorrowService {
     /** 借阅申请需要在事务内按死锁退避重试，故用编程式事务而非注解 */
     @Autowired
     private PlatformTransactionManager transactionManager;
+
+    /** 取消原因的长度上限：remark 列是 VARCHAR(100)，要留出身份前缀和分隔符的余量 */
+    private static final int CANCEL_REASON_MAX_LEN = 50;
 
     /**
      * 同步借阅状态
@@ -332,6 +338,75 @@ public class BorrowService {
         if (rows == 0) {
             throw new BusinessException("该记录已被处理，请刷新后重试");
         }
+    }
+
+    /**
+     * 取消待取书记录（以当前登录人身份）。读者只能取消本人记录，管理员可取消任意记录。
+     *
+     * @param id       借阅记录 ID（与 borrowNo 二选一）
+     * @param borrowNo 借阅码（与 id 二选一）
+     * @param reason   取消原因（可空，写入备注）
+     * @throws BusinessException(403) 非管理员取消他人记录
+     * @throws BusinessException(400) 记录不存在 / 取消原因过长
+     * @throws BusinessException(409) 非待取书状态 / 已被取书或取消
+     */
+    @Transactional
+    public Borrow cancel(Long id, String borrowNo, String reason) {
+        CurrentUser cu = CurrentUser.get();
+        return cancel(cu.getUserId(), cu.getUserType(), id, borrowNo, reason);
+    }
+
+    /**
+     * 取消待取书记录（显式操作人，供AI工具在无 ThreadLocal 的异步线程中调用）。
+     * 先用条件更新把状态从待取书改为已取消，影响行数为 1 才恢复库存；影响为 0 行说明已被取书确认
+     * 超期任务或另一次取消抢先处理，此时不做任何后续写入
+     * 借阅额度按照【待取书/借阅中/待确认归还】的记录数实时统计，记录离开待取书后自动释放，无需单独处理。
+     *
+     * @param operatorUserId    操作人用户 ID
+     * @param operatorUserType  操作人类型（3=管理员可取消任意记录，否则仅限本人记录）
+     * @param id    借阅记录 ID（与 borrowNo 二选一）
+     * @param borrowNo  借阅码（与 id 二选一）
+     * @param reason   取消原因（可空，写入备注）
+     * @return 返回记录
+     */
+    @Transactional
+    public Borrow cancel(Long operatorUserId, Integer operatorUserType, Long id, String borrowNo, String reason) {
+        Borrow record = findRecord(id, borrowNo);
+        // 非管理员只能操作本人记录
+        if (operatorUserType != UserType.ADMIN && !record.getUserId().equals(operatorUserId)) {
+            throw new BusinessException(403, "只能取消本人的借阅记录");
+        }
+        if (reason != null && reason.length() > CANCEL_REASON_MAX_LEN) {
+            throw new BusinessException(400, "取消原因不能超过" + CANCEL_REASON_MAX_LEN + "字");
+        }
+        // 读到的状态只用来给出明确提示；真正决定能否取消的是下面条件更新的影响行数
+        if (record.getStatus() != BorrowStatus.PENDING_PICKUP) {
+            throw new BusinessException(409, "该记录非待取书状态，无法取消");
+        }
+        String remark = cancelRemark(operatorUserType, reason);
+        int rows = borrowMapper.cancelPendingPickup(record.getId(), remark);
+        if (rows == 0) {
+            throw new BusinessException(409, "该记录已被取书或取消，请刷新后重试");
+        }
+        // 跨模块不直接用别人的 Mapper：库存的增减走图书模块自己的服务方法
+        int stockRows = bookService.restoreAvailable(record.getBookId(), 1);
+        if (stockRows == 0) {
+            // 正常不会发生：可借数已等于馆藏总数，说明库存数据此前已异常，记录告警供排查
+            log.warn("取消后库存未回增（可能已经达到馆藏上限）: borrowId={}, bookId={}", record.getId(), record.getBookId());
+        }
+        record.setStatus(BorrowStatus.CANCELLED);
+        record.setRemark(remark);
+        return record;
+    }
+
+    /** 取消备注：按照操作人身份区分【读者主动取消】和【管理员取消】，原因（如有）追加在后 */
+    private String cancelRemark(Integer operatorUserType, String reason) {
+        String base = operatorUserType == UserType.ADMIN ? "管理员取消" : "读者主动取消";
+        if (reason == null || reason.isBlank()) {
+            return base;
+        }
+        // 分隔符与 rejectReturn 写备注的写法保持一致
+        return base + "：" + reason.trim();
     }
 
     /**

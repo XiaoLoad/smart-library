@@ -28,9 +28,9 @@ public final class ModelOutputSanitizer {
     private static final List<String> TOOL_NAMES = List.of(
             "queryCategories", "queryBooks", "queryHotBooks", "queryAnnouncements",
             "queryMyBorrows", "queryMyFines", "queryBorrowQuota", "queryMyNotifications",
-            "applyBorrow", "renewMyBorrow", "requestReturn",
+            "applyBorrow", "renewMyBorrow", "requestReturn", "cancelMyBorrow",
             "adminQueryBorrows", "adminQueryFines", "adminQueryUsers",
-            "adminQueryStats", "adminCounterProcess");
+            "adminQueryStats", "adminCounterProcess", "adminCancelPickup");
 
     /** 围栏代码块（``` ... ```） */
     private static final Pattern FENCED_BLOCK = Pattern.compile("```[\\s\\S]*?```");

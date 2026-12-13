@@ -158,6 +158,7 @@
               <button v-if="userStore.isAdmin" type="button" class="act act--ink" @click="onPickup(row)">
                 取书确认
               </button>
+              <button type="button" class="act act--warn" @click="onCancel(row)">取消</button>
             </template>
             <template v-else-if="row.status === 1">
               <button type="button" class="act" @click="onRenew(row)">续借</button>
@@ -338,7 +339,8 @@ const stateNote = (row) => {
   }
   if (s === 2) return row.returnTime ? `${formatDate(row.returnTime)} 回库` : '已回库'
   if (s === 5) return row.returnRequestTime ? `${formatDate(row.returnRequestTime)} 提交` : '等待柜台核对'
-  return '申请未取书即作废'
+  // 已取消：超期自动取消、读者或管理员主动取消，原因都记在备注里；早期数据没有备注才退回通用说法
+  return row.remark || '申请未取书即作废'
 }
 
 /* ---------- 选择：管理员仅在可办理状态上勾选 ---------- */
@@ -479,6 +481,40 @@ const onPickup = async (row) => {
     if (e !== 'cancel') {
       // 错误已由拦截器提示
     }
+  }
+}
+
+// 取消待取书的借阅（0 → 4）：借阅码随即失效，占用的库存与借阅额度一并恢复。
+// 读者只能取消本人的记录，弹确认框；管理员可代为取消并填写原因，弹输入框
+const onCancel = async (row) => {
+  try {
+    let reason = ''
+    if (userStore.isAdmin) {
+      const { value } = await ElMessageBox.prompt(
+        `取消后，「${row.userName}」的《${row.bookTitle}》借阅码立即失效，占用的库存与借阅额度随之恢复。`,
+        '取消借阅',
+        {
+          type: 'warning',
+          confirmButtonText: '确认取消',
+          cancelButtonText: '再想想',
+          inputPlaceholder: '取消原因（选填，不超过 50 字）',
+        }
+      )
+      reason = value?.trim() || ''
+    } else {
+      await ElMessageBox.confirm(
+        `取消后，《${row.bookTitle}》的借阅码立即失效，占用的库存与借阅额度随之恢复，需要时可重新申请。`,
+        '取消借阅',
+        { type: 'warning', confirmButtonText: '确认取消', cancelButtonText: '再想想' }
+      )
+    }
+    const res = await borrowApi.cancel({ id: row.id, reason })
+    ElMessage.success(res.message || '借阅已取消，库存已恢复')
+    load()
+  } catch (e) {
+    // 拦截器只把提示语带给调用方、不带状态码，区分不出「已被取书或取消」的冲突；
+    // 既然取消失败，记录状态多半已变，干脆刷新列表，免得用户对着一条过期行再点一次
+    if (e !== 'cancel') load()
   }
 }
 

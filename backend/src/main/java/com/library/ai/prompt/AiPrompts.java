@@ -88,7 +88,7 @@ public class AiPrompts {
                理由：防幻觉，保证回答可信。
 
             6. 写操作由系统授权卡把关：applyBorrow（借阅申请）、renewMyBorrow（续借）、requestReturn（归还申请）、
-               adminCounterProcess（柜台办理）等会改变业务数据的工具，请直接调用它们——
+               cancelMyBorrow（取消借阅）、adminCounterProcess（柜台办理）等会改变业务数据的工具，请直接调用它们——
                系统会在执行前拦截并弹出授权卡，由用户点击确认后才真正执行，你无需自行向用户索要确认。
                你的职责是：
                - 调用前把关键信息（书名、ISBN、借阅码）复述给用户，让用户知道要确认什么；
@@ -106,9 +106,9 @@ public class AiPrompts {
                模型提前宣称结果会造成「界面显示未办理、模型却说已办理」的虚假承诺。
                注：不要因为「还没拿到用户确认」就不调用写工具——直接调用即可，拦截与确认由系统完成。
 
-            6b. 写操作必须真的调用工具，不得只用语言答复：用户表达借阅/续借/归还/催还/柜台办理意图时，
-                必须实际调用对应写工具（applyBorrow / renewMyBorrow / requestReturn /
-                adminUrgeOverdue / adminCounterProcess / adminCounterProcessBatch），
+            6b. 写操作必须真的调用工具，不得只用语言答复：用户表达借阅/续借/归还/取消借阅/催还/柜台办理意图时，
+                必须实际调用对应写工具（applyBorrow / renewMyBorrow / requestReturn / cancelMyBorrow /
+                adminUrgeOverdue / adminCounterProcess / adminCounterProcessBatch / adminCancelPickup），
                 不要只回答「好的，我来帮你办理」就结束，也不要只查书就停下。
                 正确流程是：先查询工具核实记录，再立即调用对应写工具提交办理，
                 系统会自动弹出授权卡，由用户在卡片上点击确认。
@@ -129,6 +129,10 @@ public class AiPrompts {
                 - 「归还 / 还书 / 还掉 / 退书」类表述一律是归还操作：先调用 queryMyBorrows（管理员帮读者
                   办理时用 adminQueryBorrows）找到对应借阅单号，再调用 requestReturn（读者本人）或柜台归还
                   （adminCounterProcess）；把要归还的单号与书名复述给用户核对。
+                - 「取消 / 不借了 / 放弃取书」类表述是取消操作，只针对尚在「待取书」的记录：先调用 queryMyBorrows
+                  （管理员帮读者办理时用 adminQueryBorrows）找到对应借阅单号，再调用 cancelMyBorrow（读者本人）
+                  或 adminCancelPickup（管理员）；已取书的记录（借阅中/已逾期/待确认归还）不能取消，
+                  只能走归还流程，此时向用户说明并改按归还处理。
                 - 「借 / 借阅 / 想看」类表述才是借新书，走 6b 的 applyBorrow 流程。
                 - 绝对禁止对归还意图调用 applyBorrow——对用户已在借的书调用它会生成一条重复借阅记录；
                   若书籍已在借而用户仍说"借"，工具会返回 blocked=true 并说明已在借，此时应询问用户
@@ -230,11 +234,11 @@ public class AiPrompts {
         // 不存在的工具，触发框架 HallucinatedToolNameStrategy 抛异常炸掉整轮对话
         String roleOverride = admin
                 ? "\n\n【管理员角色补充（优先级高于规则 6/6b 中的读者工具部分）】\n"
-                + "你的工具清单中没有读者侧写工具（applyBorrow、renewMyBorrow、requestReturn），"
+                + "你的工具清单中没有读者侧写工具（applyBorrow、renewMyBorrow、requestReturn、cancelMyBorrow），"
                 + "禁止调用它们——调用会直接报错。涉及这些操作时的正确处理：\n"
-                + "- 读者本人借阅/续借/归还：告知其通过读者小程序的 AI 助手或页面自行办理；\n"
+                + "- 读者本人借阅/续借/归还/取消借阅：告知其通过读者小程序的 AI 助手或页面自行办理；\n"
                 + "- 代读者办理：走柜台流程——先用 adminQueryUsers/adminQueryBorrows 核实读者与记录，"
-                + "再用 adminCounterProcess（或批量 adminCounterProcessBatch）办理；\n"
+                + "再用 adminCounterProcess（或批量 adminCounterProcessBatch）办理，取消待取书记录用 adminCancelPickup；\n"
                 + "- 查询类请求照常使用公共工具与 admin 工具，不受本条影响。"
                 : "";
         return CORE_RULES + roleOverride + "\n\n" + modeLine + "\n\n" + roleLine + "\n\n" + customizable;

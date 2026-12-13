@@ -45,7 +45,7 @@ public interface BorrowMapper {
     void updateStatusAndTimes(Borrow borrow);
 
     /**
-     * 定时任务取消超期未取书：仅当记录仍为待取书时生效。
+     * 取消待取书（定时任务的超期取消、读者与管理员的主动取消共用）：仅当记录仍为待取书时生效。
      *
      * @return 影响行数；0 表示已被取书/取消，调用方不得再恢复库存
      */

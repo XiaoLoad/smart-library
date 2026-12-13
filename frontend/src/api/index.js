@@ -49,6 +49,8 @@ export const borrowApi = {
   fineList: () => get('/fine/list'),
   apply: (data) => post('/borrow/apply', data),
   pickup: (data) => post('/borrow/pickup', data),
+  // 取消待取书的借阅：读者只能取消本人的，管理员可代为取消并附原因
+  cancel: (data) => post('/borrow/cancel', data),
   return: (data) => post('/borrow/return', data),
   confirmReturn: (data) => post('/borrow/return/confirm', data),
   rejectReturn: (data) => post('/borrow/return/reject', data),

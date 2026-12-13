@@ -119,8 +119,8 @@
                 #{status}, #{remark}, #{qrPayload})
     </insert>
 
-    <!-- 定时任务：取消超期未取书。仅当记录仍为待取书时生效，
-         影响行数为 1 才由调用方恢复库存，避免与取书确认并发时误取消。 -->
+    <!-- 取消待取书（定时任务的超期取消、读者与管理员的主动取消共用）。仅当记录仍为待取书时生效：
+             并发下只有一个操作能影响 1 行，由它恢复库存；其余影响 0 行，不得恢复库存，避免与取书确认撞车时误取消 -->
     <update id="cancelPendingPickup">
         UPDATE borrows SET status = 4, remark = #{remark}
         WHERE id = #{id} AND status = 0

@@ -2,6 +2,7 @@ package com.library.borrow.service;
 
 import com.library.book.entity.Book;
 import com.library.book.mapper.BookMapper;
+import com.library.book.service.BookService;
 import com.library.borrow.entity.Borrow;
 import com.library.borrow.entity.BorrowLimit;
 import com.library.borrow.mapper.BorrowLimitMapper;
@@ -39,14 +40,19 @@ import static org.mockito.Mockito.when;
  * <p>
  * 用 Mockito 替身 Mapper，不依赖数据库。用户、额度、逾期、同书查重等前置校验一律配置为通过，
  * 只观察上架状态这一条规则与扣减失败时的表现。
+ * <p>
+ * 待取书取消：权限、状态前置校验，以及条件更新影响 0 行时不恢复库存。
  */
 class BorrowServiceTest {
 
     private static final long USER_ID = 1L;
     private static final long BOOK_ID = 10L;
+    private static final long BORROW_ID = 100L;
+    private static final long OTHER_USER_ID = 2L;
 
     private BorrowService service;
     private BookMapper bookMapper;
+    private BookService bookService;
     private BorrowMapper borrowMapper;
 
     @BeforeEach
@@ -55,6 +61,7 @@ class BorrowServiceTest {
         UserMapper userMapper = mock(UserMapper.class);
         BorrowLimitMapper borrowLimitMapper = mock(BorrowLimitMapper.class);
         bookMapper = mock(BookMapper.class);
+        bookService = mock(BookService.class);
         borrowMapper = mock(BorrowMapper.class);
 
         ReflectionTestUtils.setField(service, "userMapper", userMapper);
@@ -63,6 +70,7 @@ class BorrowServiceTest {
         ReflectionTestUtils.setField(service, "borrowLimitMapper", borrowLimitMapper);
         ReflectionTestUtils.setField(service, "fineMapper", mock(FineMapper.class));
         ReflectionTestUtils.setField(service, "transactionManager", mock(PlatformTransactionManager.class));
+        ReflectionTestUtils.setField(service, "bookService", bookService);
 
         // 用户、额度、逾期、同书查重：全部放行
         User user = new User();
@@ -153,5 +161,119 @@ class BorrowServiceTest {
         book(EnabledStatus.DISABLED, 2);
 
         assertThat(service.checkBorrowable(USER_ID, BOOK_ID)).contains("已下架");
+    }
+
+    /** 登记一条待取书记录并让 selectById 返回它 */
+    private Borrow pendingPickup(long ownerId) {
+        Borrow record = new Borrow();
+        record.setId(BORROW_ID);
+        record.setUserId(ownerId);
+        record.setBookId(BOOK_ID);
+        record.setStatus(BorrowStatus.PENDING_PICKUP);
+        when(borrowMapper.selectById(BORROW_ID)).thenReturn(record);
+        return record;
+    }
+
+    @Test
+    @DisplayName("读者取消本人的待取书记录：状态改为已取消，并恢复库存")
+    void readerCanCancelOwnPendingPickup() {
+        pendingPickup(USER_ID);
+        when(borrowMapper.cancelPendingPickup(BORROW_ID, "读者主动取消")).thenReturn(1);
+        when(bookService.restoreAvailable(BOOK_ID, 1)).thenReturn(1);
+
+        Borrow record = service.cancel(USER_ID, UserType.STUDENT, BORROW_ID, null, null);
+
+        assertThat(record.getStatus()).isEqualTo(BorrowStatus.CANCELLED);
+        assertThat(record.getRemark()).isEqualTo("读者主动取消");
+        verify(bookService).restoreAvailable(BOOK_ID, 1);
+    }
+
+    @Test
+    @DisplayName("读者不能取消他人的记录：403，且不改状态、不动库存")
+    void readerCannotCancelOthersRecord() {
+        pendingPickup(OTHER_USER_ID);
+
+        assertThatThrownBy(() -> service.cancel(USER_ID, UserType.STUDENT, BORROW_ID, null, null))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(403));
+
+        verify(borrowMapper, never()).cancelPendingPickup(anyLong(), any());
+        verify(bookService, never()).restoreAvailable(anyLong(), anyInt());
+    }
+
+    @Test
+    @DisplayName("非待取书状态不能取消：409，且不改状态、不动库存")
+    void nonPendingPickupCannotBeCancelled() {
+        Borrow record = pendingPickup(USER_ID);
+        record.setStatus(BorrowStatus.BORROWING);
+
+        assertThatThrownBy(() -> service.cancel(USER_ID, UserType.STUDENT, BORROW_ID, null, null))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+
+        verify(borrowMapper, never()).cancelPendingPickup(anyLong(), any());
+        verify(bookService, never()).restoreAvailable(anyLong(), anyInt());
+    }
+
+    @Test
+    @DisplayName("条件更新影响 0 行（已被取书或取消）：返回 409，且不恢复库存")
+    void alreadyProcessedRecordIsReportedAsConflict() {
+        pendingPickup(USER_ID);
+        when(borrowMapper.cancelPendingPickup(BORROW_ID, "读者主动取消")).thenReturn(0);
+
+        assertThatThrownBy(() -> service.cancel(USER_ID, UserType.STUDENT, BORROW_ID, null, null))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+
+        verify(bookService, never()).restoreAvailable(anyLong(), anyInt());
+    }
+
+    @Test
+    @DisplayName("取消原因超过上限：400，且不改状态")
+    void tooLongReasonIsRejected() {
+        pendingPickup(USER_ID);
+
+        assertThatThrownBy(() -> service.cancel(USER_ID, UserType.STUDENT, BORROW_ID, null, "长".repeat(51)))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400));
+
+        verify(borrowMapper, never()).cancelPendingPickup(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("管理员可取消任意读者的记录，原因写入备注")
+    void adminCanCancelAnyRecordWithReason() {
+        pendingPickup(OTHER_USER_ID);
+        when(borrowMapper.cancelPendingPickup(BORROW_ID, "管理员取消：读者已离校")).thenReturn(1);
+        when(bookService.restoreAvailable(BOOK_ID, 1)).thenReturn(1);
+
+        Borrow record = service.cancel(7L, UserType.ADMIN, BORROW_ID, null, "读者已离校");
+
+        assertThat(record.getStatus()).isEqualTo(BorrowStatus.CANCELLED);
+        assertThat(record.getRemark()).isEqualTo("管理员取消：读者已离校");
+        verify(bookService).restoreAvailable(BOOK_ID, 1);
+    }
+
+    @Test
+    @DisplayName("取消原因正好等于上限：应当通过")
+    void reasonAtMaxLengthIsAccepted() {
+        pendingPickup(USER_ID);
+        when(borrowMapper.cancelPendingPickup(BORROW_ID, "读者主动取消：" + "长".repeat(50))).thenReturn(1);
+        when(bookService.restoreAvailable(BOOK_ID, 1)).thenReturn(1);
+
+        Borrow record = service.cancel(USER_ID, UserType.STUDENT, BORROW_ID, null, "长".repeat(50));
+
+        assertThat(record.getStatus()).isEqualTo(BorrowStatus.CANCELLED);
+        verify(bookService).restoreAvailable(BOOK_ID, 1);
+    }
+
+    @Test
+    @DisplayName("不传 ID、只传借阅码：按借阅码查到记录并取消")
+    void cancelByBorrowNoInsteadOfId() {
+        Borrow owned = pendingPickup(USER_ID);
+        when(borrowMapper.selectByBorrowNo("BR202612120001")).thenReturn(owned);
+        when(borrowMapper.cancelPendingPickup(BORROW_ID, "读者主动取消")).thenReturn(1);
+        when(bookService.restoreAvailable(BOOK_ID, 1)).thenReturn(1);
+
+        Borrow record = service.cancel(USER_ID, UserType.STUDENT, null, "BR202612120001", null);
+
+        assertThat(record.getStatus()).isEqualTo(BorrowStatus.CANCELLED);
+        verify(bookService).restoreAvailable(BOOK_ID, 1);
     }
 }

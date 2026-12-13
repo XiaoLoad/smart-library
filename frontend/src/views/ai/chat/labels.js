@@ -16,6 +16,7 @@ export const TOOL_LABELS = {
   applyBorrow: '提交借阅申请',
   renewMyBorrow: '续借图书',
   requestReturn: '申请归还',
+  cancelMyBorrow: '取消借阅',
   // 管理员工具
   adminQueryBorrows: '查询全馆借阅',
   adminQueryFines: '查询全馆罚款',
@@ -24,6 +25,7 @@ export const TOOL_LABELS = {
   adminCounterProcess: '办理柜台业务',
   adminCounterProcessBatch: '批量办理柜台业务',
   adminUrgeOverdue: '催还逾期',
+  adminCancelPickup: '取消待取书记录',
 }
 export const toolLabel = (name) => TOOL_LABELS[name] || name
 
@@ -41,6 +43,7 @@ const TOOL_KINDS = {
   applyBorrow: '提交借阅',
   renewMyBorrow: '办理续借',
   requestReturn: '办理归还',
+  cancelMyBorrow: '取消借阅',
   adminQueryBorrows: '查询借阅',
   adminQueryFines: '查询罚款',
   adminQueryUsers: '查询读者',
@@ -48,6 +51,7 @@ const TOOL_KINDS = {
   adminCounterProcess: '柜台办理',
   adminCounterProcessBatch: '批量办理',
   adminUrgeOverdue: '催还逾期',
+  adminCancelPickup: '取消借阅',
 }
 const toolKind = (name) => TOOL_KINDS[name] || toolLabel(name)
 
