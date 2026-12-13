@@ -9,15 +9,15 @@ import java.util.Map;
  * 状态流转：
  * <pre>
  * 0 待取书 ──取书──▶ 1 借阅中 ──归还申请──▶ 5 待确认归还 ──确认──▶ 2 已归还
- *    │                  │                    │
- *    │超期              │超期                 │驳回
+ *    │                 │                    │
+ *    │超期/主动取消       │超期                 │驳回
  *    ▼                  ▼                    ▼
  * 4 已取消          3 已逾期 ──────────────▶（驳回后回落 1/3，逾期继续计）
  * </pre>
  */
 public final class BorrowStatus {
 
-    /** 待取书：申请通过，等待读者到馆取书（超期由定时任务自动取消并恢复库存） */
+    /** 待取书：申请通过，等待读者到馆取书（超期由定时任务自动取消，读者或管理员也可主动取消，均恢复库存） */
     public static final int PENDING_PICKUP = 0;
     /** 借阅中：已取书，书在读者手上 */
     public static final int BORROWING = 1;
@@ -25,7 +25,7 @@ public final class BorrowStatus {
     public static final int RETURNED = 2;
     /** 已逾期：借阅中超过应还时间（仍是「书在手」，归还/续借等按逾期规则拦截） */
     public static final int OVERDUE = 3;
-    /** 已取消：待取书超期未取，系统自动取消并恢复库存 */
+    /** 已取消：待取书被取消（超期由定时任务自动取消，或由读者/管理员主动取消），库存已恢复 */
     public static final int CANCELLED = 4;
     /** 待确认归还：读者发起归还申请，书未回库，待管理员核对确认（罚款以申请时间为基准结算） */
     public static final int PENDING_RETURN_CONFIRM = 5;

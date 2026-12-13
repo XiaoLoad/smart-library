@@ -182,4 +182,13 @@ public class BookService {
         }
         return bookMapper.selectById(id);
     }
+
+    /**
+     * 回增图书可借阅数：借阅取消、归还后恢复库存时由借阅模块调用
+     *
+     * @return 影响行数；0 表示可借数已经到了馆藏上限（库存数据异常），调用方记录告警
+     */
+    public int restoreAvailable(Long bookId, int count) {
+        return bookMapper.increaseAvailable(bookId, count);
+    }
 }
