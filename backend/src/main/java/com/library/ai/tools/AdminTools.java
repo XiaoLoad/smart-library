@@ -21,7 +21,7 @@ import com.library.ai.chat.AiService;
 
 /**
  * 管理员工具（仅 userType=3 时注册，普通读者的模型上下文中不可见）：
- * 全馆借阅/罚款/读者查询、运营统计概览、柜台统一办理。
+ * 全馆借阅/罚款/读者查询、运营统计概览、柜台统一办理、取消待取书借阅。
  */
 public class AdminTools extends BaseLibraryTools {
 
@@ -319,6 +319,54 @@ public class AdminTools extends BaseLibraryTools {
         m.put("success", true);
         m.put("message", "催还通知已下发");
         m.put("result", r);
+        return m;
+    }
+
+    /**
+     * 取消待取书的借阅记录（管理员，写操作）。
+     * <p>
+     * 借阅码必须来自实际核对或 adminQueryBorrows 查询结果，禁止猜测。
+     */
+    @Tool("【管理员】取消一条待取书的借阅记录（写操作）：当管理员要取消某位读者的借阅/取书码时调用本工具。"
+            + "系统会弹出授权卡，管理员在卡片上确认后才真正生效——你无需先向管理员索要确认，直接调用即可。"
+            + "仅待取书(0)记录可取消；取消后库存与该读者的借阅额度立即恢复，借阅码随之失效。"
+            + "借阅码必须来自实际核对或 adminQueryBorrows 查询结果，禁止猜测；"
+            + "reason 为取消原因（可省略，不超过 50 字），会写入记录备注")
+    public Map<String, Object> adminCancelPickup(
+            @P("借阅码（如 BR202609090001），必须实际核对，禁止猜测") String borrowNo,
+            @P(value = "取消原因（可省略，不超过 50 字），写入记录备注", required = false) String reason) {
+        String no = blankToNull(borrowNo);
+        String cause = blankToNull(reason);
+        List<Map<String, String>> rows = new ArrayList<>();
+        rows.add(row("借阅码", no));
+        if (cause != null) {
+            rows.add(row("取消原因", cause));
+        }
+        Map<String, Object> args = new LinkedHashMap<>();
+        args.put("borrowNo", no == null ? "" : no);
+        args.put("reason", cause == null ? "" : cause);
+        return withWriteEvent("adminCancelPickup", "取消取书 " + no, rows, args, v -> doCancelPickup(no, cause));
+    }
+
+    /** 执行已确认的取消（授权卡确认后由 {@link AiService} 调用，绕过门禁） */
+    public Map<String, Object> adminCancelPickupConfirmed(String borrowNo, String reason) {
+        return doCancelPickup(blankToNull(borrowNo), blankToNull(reason));
+    }
+
+    /** 取消的实际业务逻辑（门禁与确认后执行共用） */
+    private Map<String, Object> doCancelPickup(String no, String reason) {
+        if (no == null) {
+            throw new BusinessException("请提供借阅码");
+        }
+        Borrow b = ctx.borrowService.cancel(userId, userType, null, no, reason);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("success", true);
+        m.put("borrowNo", b.getBorrowNo());
+        m.put("userName", b.getUserName());
+        m.put("bookTitle", b.getBookTitle());
+        m.put("status", statusLabel(b.getStatus()));
+        m.put("remark", b.getRemark());
+        m.put("message", "已取消 " + b.getUserName() + " 的借阅《" + b.getBookTitle() + "》，库存与额度已恢复");
         return m;
     }
 

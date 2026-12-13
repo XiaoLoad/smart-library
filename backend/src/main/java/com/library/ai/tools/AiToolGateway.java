@@ -103,6 +103,13 @@ public class AiToolGateway {
                 if (!admin) throw new BusinessException(403, "仅管理员可执行催还");
                 yield adminTools(userId).adminUrgeOverdueConfirmed(str(args.get("borrowNos")));
             }
+            case "cancelMyBorrow" -> readerTools(userId).cancelMyBorrowConfirmed(str(args.get("borrowNo")));
+            case "adminCancelPickup" -> {
+                if (!admin) throw new BusinessException(403, "仅管理员可取消借阅");
+                yield adminTools(userId).adminCancelPickupConfirmed(
+                        str(args.get("borrowNo")), blankToNull(str(args.get("reason"))));
+            }
+
             default -> throw new BusinessException(400, "不支持的授权操作：" + toolName);
         };
     }
