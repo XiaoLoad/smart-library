@@ -230,6 +230,13 @@ AI 域内部已按内聚组件拆分：`AiSessionService`（会话/记忆）、`
 `AiBranchService`（分支）、`support/ModelOutputSanitizer`（输出消毒）。
 `AiService` 仅为门面 + chat() 编排主体，新功能不要往里加——会话/授权/追问/分支各有其位。
 
+## 后端日志
+
+类的 Logger 一律用 Lombok 的 `@Slf4j` 声明，不手写 `LoggerFactory.getLogger(...)`，也不用 `System.out` / `printStackTrace`。
+
+- **为什么**：两种写法生成的字段相同，都是 `private static final org.slf4j.Logger log`，日志器名都是所在类名，`logging.level` 按包配置的方式不受影响。2026-12 之前没有约定，两种写法并存，已全部统一为注解——Lombok 本就是项目依赖，注解比手写少样板代码。
+- **例外**：`@Slf4j` 生成的是 `private` 字段，子类访问不到。只有需要被子类共用的 Logger 才手写 `protected static final Logger log = LoggerFactory.getLogger(当前类.class);`，并在注释里写明原因。
+
 ## 数据库变更
 
 - 只能新增 Flyway 迁移脚本 `backend/src/main/resources/db/migration/V{N}__desc.sql`，**禁止修改已发布的迁移**；
