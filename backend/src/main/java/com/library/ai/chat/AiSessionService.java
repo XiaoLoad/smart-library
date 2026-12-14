@@ -14,6 +14,7 @@ import com.library.common.EnabledStatus;
 import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
 import com.library.security.CurrentUser;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
@@ -28,10 +29,9 @@ import java.util.List;
  * 职责域：会话 CRUD 与权限档位、历史消息加载（带缓存）、窗口记忆构建。
  * 只依赖会话/消息两个 Mapper 与 CacheManager，是 AI 域内依赖最少的组件。
  */
+@Slf4j
 @Service
 public class AiSessionService {
-
-    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AiSessionService.class);
 
     /** 单会话保留的最大历史消息条数（窗口记忆） */
     public static final int MAX_MEMORY_MESSAGES = 40;

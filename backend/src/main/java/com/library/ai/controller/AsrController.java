@@ -5,8 +5,7 @@ import com.library.ai.dto.AsrStatusVo;
 import com.library.ai.dto.AsrTranscribeVo;
 import com.library.ai.model.AsrService;
 import com.library.ops.service.LibraryConfigService;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -30,12 +29,11 @@ import java.util.Map;
  * 音频为用户语音（PII），仅在内存中转发：不落盘、不记录内容日志。
  * 所有接口均需登录（JwtInterceptor 全局拦截），无需管理员身份。
  */
+@Slf4j
 @Tag(name = "AI 语音输入", description = "录音转文字；音频仅在内存中转发，不落盘")
 @RestController
 @RequestMapping("/ai/asr")
 public class AsrController {
-
-    private static final Logger log = LoggerFactory.getLogger(AsrController.class);
 
     @Autowired
     private AsrService asrService;

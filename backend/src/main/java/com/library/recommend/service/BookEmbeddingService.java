@@ -16,8 +16,7 @@ import dev.langchain4j.store.embedding.EmbeddingMatch;
 import dev.langchain4j.store.embedding.EmbeddingSearchRequest;
 import dev.langchain4j.store.embedding.inmemory.InMemoryEmbeddingStore;
 import jakarta.annotation.PostConstruct;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
@@ -42,10 +41,9 @@ import com.library.ai.rag.RagIndexService;
  * 向量化文本 = 书名 + 作者 + 出版社 + 分类名 + 简介，让自然语言描述
  * （"类似三体的硬科幻"）能通过语义相似度命中关键词匹配不到的图书。
  */
+@Slf4j
 @Service
 public class BookEmbeddingService {
-
-    private static final Logger log = LoggerFactory.getLogger(BookEmbeddingService.class);
 
     @Autowired
     private BookEmbeddingMapper embeddingMapper;

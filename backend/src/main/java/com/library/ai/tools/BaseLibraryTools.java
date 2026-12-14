@@ -1,8 +1,5 @@
 package com.library.ai.tools;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,6 +10,7 @@ import com.library.ai.confirm.AiSessionAllowService;
 import com.library.common.BorrowStatus;
 import com.library.common.FineStatus;
 import com.library.common.UserType;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * AI 工具基类：持有会话用户身份与依赖上下文，提供统一的工具事件发射、
@@ -26,9 +24,8 @@ import com.library.common.UserType;
  * 工具调用过程通过 {@link ToolEventEmitter} 回调向前端 SSE 推送 tool 事件，
  * 用于在 UI 上展示「正在调用工具 / 工具返回」状态；end 阶段携带精简数据快照。
  */
+@Slf4j
 public abstract class BaseLibraryTools {
-
-    private static final Logger log = LoggerFactory.getLogger(BaseLibraryTools.class);
 
     /** 工具调用事件发射器（可选，未设置时不发送事件） */
     public interface ToolEventEmitter {

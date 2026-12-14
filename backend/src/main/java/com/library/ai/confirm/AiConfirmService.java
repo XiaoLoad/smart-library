@@ -2,8 +2,7 @@ package com.library.ai.confirm;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.library.common.exception.BusinessException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -30,10 +29,9 @@ import com.library.ai.chat.AiService;
  * <b>存储选型</b>：当前用内存 {@link ConcurrentHashMap}。项目为单实例部署，够用。
  * 若后续多实例部署，需换成 Redis（用 TTL 实现过期）——这一取舍会在技术文档中说明。
  */
+@Slf4j
 @Service
 public class AiConfirmService {
-
-    private static final Logger log = LoggerFactory.getLogger(AiConfirmService.class);
 
     /** 令牌有效期（秒）：超过即失效，需用户重新发起 */
     private static final long TOKEN_TTL_SECONDS = 60L;

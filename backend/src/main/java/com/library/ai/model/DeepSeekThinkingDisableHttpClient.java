@@ -8,8 +8,7 @@ import dev.langchain4j.http.client.jdk.JdkHttpClientBuilder;
 import dev.langchain4j.http.client.sse.HttpStreamingEvent;
 import dev.langchain4j.http.client.sse.ServerSentEventParser;
 import dev.langchain4j.http.client.sse.ServerSentEventListener;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
 import java.util.concurrent.Flow;
@@ -31,9 +30,8 @@ import java.util.regex.Pattern;
  * 注意：思考模式开启时不使用本装饰器——reasoning_content 的解析与多轮回传
  * 由 LangChain4j 1.20 的 returnThinking/sendThinking 原生处理。
  */
+@Slf4j
 public class DeepSeekThinkingDisableHttpClient implements HttpClient {
-
-    private static final Logger log = LoggerFactory.getLogger(DeepSeekThinkingDisableHttpClient.class);
 
     /** 从请求体提取 model 字段值 */
     private static final Pattern MODEL_PATTERN = Pattern.compile("\"model\"\\s*:\\s*\"([^\"]+)\"");

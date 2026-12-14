@@ -7,8 +7,7 @@ import com.library.ai.dto.AsrChannelRequest;
 import com.library.ops.entity.SystemSetting;
 import com.library.ops.mapper.SystemSettingMapper;
 import lombok.Data;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -23,10 +22,9 @@ import com.library.ops.service.LibraryConfigService;
  * 数据类型 {@link LibraryConfigService.AsrChannel} 保留在门面（嵌套类型限定名被
  * 多处引用），本服务直接引用门面类型。
  */
+@Slf4j
 @Service
 public class AsrChannelConfigService {
-
-    private static final Logger log = LoggerFactory.getLogger(AsrChannelConfigService.class);
 
     public static final String KEY_ASR_CHANNELS = "asr_channels";
 

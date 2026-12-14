@@ -1,8 +1,7 @@
 package com.library.ai.prompt;
 
 import com.library.common.exception.BusinessException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 
@@ -22,10 +21,9 @@ import com.library.ops.service.LibraryConfigService;
  * 通过文件最后修改时间 + 文件大小检测变更，避免每次请求读文件。
  * 核心业务规则（工具调用、数据完整性等）硬编码在 {@link AiPrompts}，不受此文件影响。
  */
+@Slf4j
 @Service
 public class PromptSegmentConfigService {
-
-    private static final Logger log = LoggerFactory.getLogger(PromptSegmentConfigService.class);
 
     /** Prompt 模板文件名（classpath 内置 + 外部覆盖） */
     private static final String PROMPT_RESOURCE_PATH = "prompts/library-system-prompt.txt";

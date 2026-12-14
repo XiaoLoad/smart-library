@@ -6,8 +6,7 @@ import com.library.common.exception.BusinessException;
 import com.library.security.OutboundUrlGuard;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -32,10 +31,9 @@ import com.library.ai.chat.AiService;
  * 从 {@link AiService} 迁出（渠道/模型域的完整内聚块）。
  * 模型缓存 Map 随类迁移，单例持有，避免重复创建 OkHttpClient。
  */
+@Slf4j
 @Component
 public class AiModelFactory {
-
-    private static final Logger log = LoggerFactory.getLogger(AiModelFactory.class);
 
     /** 模型流式调用总时长上限（OkHttp call timeout 覆盖整个流式过程，含深度思考阶段；
     // 60s 会在思考型模型长回复中途掐断流导致末尾断字，故放宽至 5 分钟，与 SSE 容器超时对齐） */

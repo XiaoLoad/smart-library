@@ -5,8 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.library.common.exception.BusinessException;
 import com.library.security.OutboundUrlGuard;
 import com.library.ops.service.LibraryConfigService.AsrChannel;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -37,10 +36,9 @@ import com.library.ops.service.LibraryConfigService;
  * <b>上传限制</b>：按最严的服务商（DeepSeek：8MiB / 120 秒）统一执行，
  * WAV 按头部字节数率估算时长，非 WAV 格式仅做大小校验（前端录音固定产 WAV）。
  */
+@Slf4j
 @Service
 public class AsrService {
-
-    private static final Logger log = LoggerFactory.getLogger(AsrService.class);
 
     /** 单次上传音频上限：DeepSeek ASR 为 8MiB，取各服务商最严值 */
     private static final int MAX_UPLOAD_BYTES = 8 * 1024 * 1024;

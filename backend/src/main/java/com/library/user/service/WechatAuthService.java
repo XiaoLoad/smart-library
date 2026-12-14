@@ -11,8 +11,7 @@ import com.library.user.entity.WechatAccount;
 import com.library.user.mapper.UserMapper;
 import com.library.user.mapper.WechatAccountMapper;
 import com.library.security.JwtUtil;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -27,10 +26,10 @@ import java.net.http.HttpResponse;
  * 微信小程序登录服务：wx.login code → code2session → openid 绑定/登录。
  * 流程约定：首次用账号密码登录（/auth/login），再绑定微信；之后可微信一键登录。
  */
+@Slf4j
 @Service
 public class WechatAuthService {
 
-    private static final Logger log = LoggerFactory.getLogger(WechatAuthService.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private final HttpClient httpClient = HttpClient.newHttpClient();
 

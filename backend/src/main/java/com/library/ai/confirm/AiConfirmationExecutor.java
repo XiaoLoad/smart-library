@@ -5,8 +5,7 @@ import com.library.ai.chat.AiSessionService;
 import com.library.ai.chat.AiSseSessionRegistry;
 import com.library.ai.tools.AiToolGateway;
 import com.library.common.exception.BusinessException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -27,10 +26,9 @@ import java.util.Map;
  * <p>
  * M9 的 recordCardDecision（授权卡决策回执落库）同样属于授权域，一并迁入。
  */
+@Slf4j
 @Service
 public class AiConfirmationExecutor {
-
-    private static final Logger log = LoggerFactory.getLogger(AiConfirmationExecutor.class);
 
     @Autowired private AiConfirmService aiConfirmService;
     @Autowired private AiBatchConfirmService aiBatchConfirmService;

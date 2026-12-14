@@ -5,8 +5,7 @@ import com.library.common.exception.BusinessException;
 import com.library.ops.entity.SystemSetting;
 import com.library.ops.mapper.SystemSettingMapper;
 import lombok.Data;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import com.library.ops.service.LibraryConfigService;
@@ -20,10 +19,9 @@ import com.library.ops.service.LibraryConfigService;
  * 存储：system_settings 键值表（key={@value #KEY_RAG_CONFIG}），
  * 解析结果在内存缓存，保存后立即生效（新的检索请求按新参数执行）。
  */
+@Slf4j
 @Service
 public class RagConfigService {
-
-    private static final Logger log = LoggerFactory.getLogger(RagConfigService.class);
 
     public static final String KEY_RAG_CONFIG = "rag_config";
     /** 当前使用的本地中文 embedding 模型标识（启动校验用：与配置不符则强制重建索引） */

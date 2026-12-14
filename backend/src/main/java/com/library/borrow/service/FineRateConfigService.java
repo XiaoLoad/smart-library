@@ -5,8 +5,7 @@ import com.library.common.exception.BusinessException;
 import com.library.ops.entity.SystemSetting;
 import com.library.ops.mapper.SystemSettingMapper;
 import lombok.Data;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -21,10 +20,9 @@ import com.library.ops.service.LibraryConfigService;
  * 存储：system_settings 键值表（key={@value #KEY_LIBRARY_RULES}），
  * 解析结果在内存缓存，写操作后失效重读。
  */
+@Slf4j
 @Service
 public class FineRateConfigService {
-
-    private static final Logger log = LoggerFactory.getLogger(FineRateConfigService.class);
 
     public static final String KEY_LIBRARY_RULES = "library_rules";
 

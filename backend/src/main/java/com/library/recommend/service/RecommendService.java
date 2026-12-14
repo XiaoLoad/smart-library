@@ -9,8 +9,7 @@ import com.library.borrow.mapper.BorrowMapper;
 import com.library.user.mapper.UserMapper;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.store.embedding.EmbeddingMatch;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -38,10 +37,9 @@ import com.library.ai.tools.AiToolContext;
  * 融合策略按用户行为量自动降级：真实借阅 ≥ {@link #CF_MIN_HISTORY} 条走 ①+② 加权融合，
  * 否则走 ③ 画像热门；每个推荐项附带推荐理由（reason），供前端标签与 AI 转述。
  */
+@Slf4j
 @Service
 public class RecommendService {
-
-    private static final Logger log = LoggerFactory.getLogger(RecommendService.class);
 
     /** 启用协同过滤所需的用户最少真实借阅条数（低于此值走画像热门兜底） */
     private static final int CF_MIN_HISTORY = 5;

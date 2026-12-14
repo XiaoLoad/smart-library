@@ -18,8 +18,7 @@ import dev.langchain4j.store.embedding.EmbeddingSearchRequest;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import dev.langchain4j.store.embedding.inmemory.InMemoryEmbeddingStore;
 import jakarta.annotation.PostConstruct;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
@@ -54,10 +53,9 @@ import com.library.ai.chat.AiService;
  *       按 token 的重载需要与模型匹配的 tokenizer，用 OpenAiTokenizer 会导致切分长度失真</li>
  * </ul>
  */
+@Slf4j
 @Service
 public class RagIndexService {
-
-    private static final Logger log = LoggerFactory.getLogger(RagIndexService.class);
 
     public static final String SCOPE_PUBLIC = "public";
     public static final String SCOPE_ADMIN = "admin";

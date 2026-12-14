@@ -7,8 +7,7 @@ import com.library.ai.dto.AiChannelRequest;
 import com.library.ops.entity.SystemSetting;
 import com.library.ops.mapper.SystemSettingMapper;
 import lombok.Data;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -28,10 +27,9 @@ import com.library.ops.service.LibraryConfigService;
  * 启停、排序；系统按 sort 顺序使用第一个启用中的渠道；旧版单条 ai_config
  * 首次访问时自动迁移。解析结果在内存缓存，写操作后整体失效重读，避免每次业务请求查库。
  */
+@Slf4j
 @Service
 public class AiChannelConfigService {
-
-    private static final Logger log = LoggerFactory.getLogger(AiChannelConfigService.class);
 
     public static final String KEY_AI_CHANNELS = "ai_channels";
     /** 旧版单条 AI 配置（仅用于首次迁移，之后不再读写） */

@@ -6,8 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.library.ai.model.AiConfig;
 import com.library.ai.model.AiModelFactory;
 import com.library.ai.chat.entity.AiMessage;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -20,10 +19,9 @@ import java.util.List;
  * 职责域：基于会话最近历史生成 3 条建议追问（done 事件后后台异步调用）。
  * 生成失败静默返回空数组——追问是锦上添花功能，绝不影响主对话。
  */
+@Slf4j
 @Service
 public class AiFollowUpService {
-
-    private static final Logger log = LoggerFactory.getLogger(AiFollowUpService.class);
 
     /** 建议追问：参考的历史消息条数（对齐 Open WebUI 的 MESSAGES:END:6） */
     private static final int FOLLOW_UP_HISTORY_MESSAGES = 6;

@@ -27,8 +27,7 @@ import dev.langchain4j.rag.content.retriever.EmbeddingStoreContentRetriever;
 import dev.langchain4j.store.embedding.filter.Filter;
 import dev.langchain4j.service.AiServices;
 import dev.langchain4j.service.TokenStream;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.Cache;
@@ -91,10 +90,9 @@ import com.library.ai.tools.ReaderTools;
  * 工具调用的中间消息（tool_calls / tool 结果）仅存在于请求内内存记忆，不落库，
  * 以保证多轮工具调用上下文完整且不会污染历史（详见 {@link #chat} 注释）。
  */
+@Slf4j
 @Service
 public class AiService {
-
-    private static final Logger log = LoggerFactory.getLogger(AiService.class);
 
     /** 单会话保留的最大历史消息条数（窗口记忆） */
     private static final int MAX_MEMORY_MESSAGES = 40;
