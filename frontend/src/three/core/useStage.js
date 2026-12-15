@@ -4,16 +4,22 @@
  * 关键点：three 与场景模块都用动态 import 引入。
  * 探测不通过（无 WebGL、减少动效、视口过窄）时一行 three 代码都不会下载，
  * 移动端与低端设备拿到的是纯静态页面，首屏体积不受影响。
+ *
+ * 缓存页支持：概览页是 keep-alive 页面，切走后组件仍在内存里。
+ * 只监听 visibilitychange 不够——浏览器标签还亮着，场景会在后台继续渲染。
+ * 因此接上 onActivated / onDeactivated 停启；非缓存组件不会触发这两个钩子，无副作用。
  */
 
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { probeQuality } from './quality'
 import { readScenePalette } from './palette'
 
-export function useThreeStage({ hostRef, load, minWidth }) {
+export function useThreeStage({ hostRef, load, minWidth, params }) {
   const ready = ref(false)
   let stage = null
   let disposed = false
+  /* 是否处于活动状态：keep-alive 页面被切走时置 false，场景创建后不要自动开跑 */
+  let active = true
 
   onMounted(async () => {
     const quality = probeQuality(minWidth)
@@ -30,6 +36,7 @@ export function useThreeStage({ hostRef, load, minWidth }) {
         quality,
         palette: readScenePalette(),
         host: hostRef.value,
+        params: params ?? {},
       })
       stage = stageModule.createStage({
         host: hostRef.value,
@@ -39,12 +46,22 @@ export function useThreeStage({ hostRef, load, minWidth }) {
           ready.value = true
         },
       })
-      stage.start()
+      if (active) stage.start()
     } catch (e) {
-      // 三维层是氛围增强：模块加载失败或上下文创建失败时保持静态降级，不影响登录
+      // 三维层是氛围增强：模块加载失败或上下文创建失败时保持静态降级，不影响页面
       content?.dispose?.()
       stage = null
     }
+  })
+
+  onActivated(() => {
+    active = true
+    stage?.start()
+  })
+
+  onDeactivated(() => {
+    active = false
+    stage?.stop()
   })
 
   onBeforeUnmount(() => {

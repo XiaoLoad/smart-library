@@ -1,6 +1,14 @@
 <template>
-  <!-- 纯装饰层：不进无障碍树，也不接收指针事件（交互仍归页面本身） -->
-  <div ref="hostRef" class="three-stage" :class="{ 'is-ready': ready }" aria-hidden="true"></div>
+  <!-- 纯装饰层：不进无障碍树，也不接收指针事件（交互仍归页面本身）。
+       data-three-layer 供液体换肤识别：换肤快照是静态 DOM，WebGL 画布在快照里是空白块，
+       所以快照前会被临时隐藏。 -->
+  <div
+    ref="hostRef"
+    class="three-stage"
+    :class="{ 'is-ready': ready }"
+    data-three-layer
+    aria-hidden="true"
+  ></div>
 </template>
 
 <script setup>
@@ -12,6 +20,8 @@ const props = defineProps({
   load: { type: Function, required: true },
   /* 容器在此之前已被 CSS 隐藏时的视口下限，用于省掉看不见的 WebGL 上下文 */
   minWidth: { type: Number, default: 0 },
+  /* 传给场景的初始数据（如馆藏量），场景只在创建时读取一次 */
+  params: { type: Object, default: () => ({}) },
 })
 
 const hostRef = ref(null)
@@ -19,6 +29,7 @@ const { ready } = useThreeStage({
   hostRef,
   load: () => props.load(),
   minWidth: props.minWidth,
+  params: props.params,
 })
 </script>
 

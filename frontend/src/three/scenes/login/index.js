@@ -17,7 +17,7 @@ import {
   PerspectiveCamera,
   Scene,
 } from 'three'
-import { createRandom } from './random'
+import { createRandom } from '../../core/random'
 import { createPaperField } from './paper'
 
 const CONFIG = {

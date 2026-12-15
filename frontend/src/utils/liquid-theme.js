@@ -29,6 +29,27 @@ const Z_INDEX = 2147483000 // 高于项目 progress(9999) 与一切业务层
 
 let activeSession = null // 单例会话：重复点击直接返回
 
+/*
+ * 三维层在 outerHTML 快照里会是一块空白：快照是静态 DOM，WebGL 画布不会被复制。
+ * 所以快照前先隐藏 [data-three-layer]，动画结束再恢复。
+ * 用内联 style 而不是加类名，是因为 cloneNode 会连内联样式一起复制，
+ * 快照里那一块也随之为空，不会在揭示区露出一块突兀的空白。
+ */
+let hiddenLayers = []
+
+function hideThreeLayers() {
+  const nodes = document.querySelectorAll('[data-three-layer]')
+  for (const node of nodes) {
+    hiddenLayers.push([node, node.style.visibility])
+    node.style.visibility = 'hidden'
+  }
+}
+
+function restoreThreeLayers() {
+  for (const [node, value] of hiddenLayers) node.style.visibility = value
+  hiddenLayers = []
+}
+
 // 动画期间禁用底层交互（揭示层 fixed 容器本身挡住指针；快照内元素不可聚焦）
 const STYLE_PAUSE =
   '*{pointer-events:none!important;}[data-liquid-snapshot] *:focus{outline:none!important;}'
@@ -225,6 +246,7 @@ export function liquidReveal(opts) {
   /* ===== 快照：DOM 克隆 + 运行时状态同步 ===== */
   // cloneNode 不复制事件监听（避免重复绑定）；随后清掉全部 id（避免重复 ID），
   // 再把表单值、内部滚动位置、Canvas 像素等"运行时状态"逐节点抄过来。
+  hideThreeLayers()
   const snapApp = app.cloneNode(true)
   snapApp.removeAttribute('id')
   snapApp.style.minHeight = '100vh' // 原 #app 的全局样式
@@ -425,6 +447,7 @@ export function liquidReveal(opts) {
     listeners = []
     overlay.remove()
     styleEl.remove()
+    restoreThreeLayers()
     activeSession = null
     finished.v = true
   }
