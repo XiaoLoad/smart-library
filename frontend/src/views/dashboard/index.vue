@@ -25,6 +25,14 @@
       <div class="overview-grid">
         <!-- 主数字 · 书页侧栏 -->
         <article class="card hero-card">
+          <!-- 书脊墙：只占右半区，左缘用遮罩融进卡片，不遮挡左侧大数字 -->
+          <ThreeStage
+            v-if="shelfEnabled"
+            class="hero-card__shelf"
+            :load="loadShelfScene"
+            :min-width="SHELF_MIN_WIDTH"
+            :params="shelfParams"
+          />
           <div class="hero-rail">
             <span class="rail-text">{{ userStore.isAdmin ? 'COLLECTION' : 'READING' }}</span>
           </div>
@@ -311,6 +319,7 @@ import { useUserStore } from '@/stores/user'
 import { useAppStore } from '@/stores/app'
 import EllipsisText from '@/components/EllipsisText.vue'
 import RecommendStrip from '@/components/RecommendStrip.vue'
+import ThreeStage from '@/components/three/ThreeStage.vue'
 import { useScrollRestore } from '@/composables/useScrollRestore'
 
 // keep-alive 缓存名单按组件名匹配（App.vue cachedViews），必须与路由名一致
@@ -418,6 +427,17 @@ const availabilityRate = computed(() => {
   const { copies, available } = collectionStats.value
   return copies > 0 ? Math.round((available / copies) * 100) : 0
 })
+
+/* 书脊墙：种数决定书脊密度、可借率决定空位，场景只在创建时读一次数据，
+   之后的数据刷新不重建——书架是氛围，不是实时图表。 */
+const SHELF_MIN_WIDTH = 769
+const loadShelfScene = () => import('@/three/scenes/shelf')
+const shelfEnabled = computed(() => collectionStats.value.titles > 0)
+const shelfParams = computed(() => ({
+  titles: collectionStats.value.titles,
+  copies: collectionStats.value.copies,
+  available: collectionStats.value.available,
+}))
 
 /* 待办三件套 */
 const todoItems = computed(() => [
@@ -784,6 +804,24 @@ onActivated(() => {
   padding: 0;
   overflow: hidden;
   min-height: 220px;
+  position: relative;
+}
+
+/* 书脊墙只铺右半区，左缘用遮罩渐变融入卡片。
+   前 15% 完全透明，给大数字留干净底；到 80% 才完全不透明，中间是柔和过渡。
+   用遮罩而不是颜色淡出：卡片底色随主题翻转，颜色淡出只能在一种主题下成立。 */
+.hero-card .hero-card__shelf {
+  left: auto;
+  width: 50%;
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, transparent 15%, #000 80%);
+  mask-image: linear-gradient(to right, transparent 0%, transparent 15%, #000 80%);
+}
+
+/* 文字与计量条压在画布之上，保证可读 */
+.hero-rail,
+.hero-body {
+  position: relative;
+  z-index: 1;
 }
 
 .hero-rail {
