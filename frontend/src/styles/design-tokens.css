@@ -93,6 +93,12 @@
   --sidebar-collapsed-width: 64px;
   --header-height: 60px;
   --content-max-width: 1440px;
+
+  /* 三维场景用色 · 登录页左栏在任何主题下都是深墨底，纸页不随主题翻转，
+     因此不复用 --color-text-inverse（它在暗色主题下会翻成深色，纸页会融进背景） */
+  --scene-paper: #faf8f5;
+  --scene-paper-dim: #6b6560;
+  --scene-ink: #3a5a6b;
 }
 
 /* 暗色模式 */

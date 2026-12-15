@@ -1,7 +1,13 @@
 <template>
   <div class="login-page">
     <!-- 左侧 · 品牌视觉区 -->
-    <section class="login-visual">
+    <section ref="visualRef" class="login-visual">
+      <!-- 纸页场：无 WebGL / 减少动效 / 窄屏时不会创建，左栏保留原有渐变底 -->
+      <ThreeStage
+        class="login-visual__scene"
+        :load="loadLoginField"
+        :min-width="SCENE_MIN_WIDTH"
+      />
       <div class="visual-inner">
         <div class="visual-mark">
           <div class="mark-char">智</div>
@@ -99,15 +105,44 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
+import { gsap } from 'gsap'
 import { useUserStore } from '@/stores/user'
+import ThreeStage from '@/components/three/ThreeStage.vue'
 
 const router = useRouter()
 const route = useRoute()
 const userStore = useUserStore()
+
+/* 三维纸页场
+ * 左栏在 968px 以下被 CSS 隐藏，故以此为创建下限——移动端连 three 都不会下载 */
+const SCENE_MIN_WIDTH = 969
+const loadLoginField = () => import('@/three/scenes/login')
+
+const visualRef = ref(null)
+/* 文字入场与纸页飘入共用一套节奏：文字先落位，纸页在后景继续缓慢浮现 */
+const INTRO = { y: 14, duration: 0.8, stagger: 0.1, delay: 0.15, ease: 'power3.out' }
+
+onMounted(() => {
+  // offsetWidth 为 0 说明左栏被响应式隐藏，没必要为看不见的节点挂动画
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (reduceMotion || !visualRef.value?.offsetWidth) return
+  const lines = visualRef.value.querySelectorAll(
+    '.visual-mark, .visual-headline, .visual-desc, .visual-footer'
+  )
+  gsap.from(lines, {
+    autoAlpha: 0,
+    y: INTRO.y,
+    duration: INTRO.duration,
+    stagger: INTRO.stagger,
+    delay: INTRO.delay,
+    ease: INTRO.ease,
+    clearProps: 'transform,opacity,visibility',
+  })
+})
 
 const form = reactive({
   username: '',
@@ -238,6 +273,11 @@ const handleLogin = async () => {
   z-index: 2;
   max-width: 480px;
   color: var(--color-text-inverse);
+}
+
+/* 三维层夹在渐变底(::before)与文字层之间；尺寸与裁剪由 ThreeStage 自己管 */
+.login-visual__scene {
+  z-index: 1;
 }
 
 .visual-mark {
