@@ -69,6 +69,19 @@ const { currentStreaming, switchBranch, startEditResend, confirmEditResend, rege
   display: flex;
   justify-content: flex-end;
   margin: 20px 0;
+  /* 与助手消息对称的入场：从右侧轻轻滑入 */
+  animation: ac-user-in 0.3s var(--ease-out) backwards;
+}
+
+@keyframes ac-user-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 .ac-user-col {
   max-width: 80%;

@@ -8,7 +8,7 @@
     <!-- 思考与工具调用：进行中展开并带实时状态，结束后折叠成一行汇总 -->
     <ProcessBlock v-if="hasProcess" :m="m" />
     <div v-else-if="m.pending" class="ac-status" role="status">
-      <span class="ac-status-bar" aria-hidden="true"></span>
+      <InkDots />
       <span>正在思考…</span>
     </div>
 
@@ -64,6 +64,7 @@
 import { ref, computed, inject } from 'vue'
 import { ElMessage } from 'element-plus'
 import AiIcon from './AiIcon.vue'
+import InkDots from './InkDots.vue'
 import ProcessBlock from './ProcessBlock.vue'
 import GenCard from './GenCard.vue'
 import AuthCard from './AuthCard.vue'
@@ -143,6 +144,20 @@ const toggleSpeak = () => speech.toggle(props.m.id, plainText.value)
 <style scoped>
 .ac-assist {
   margin: 20px 0;
+  /* 新消息入场：轻微上浮。用 backwards 而不是 both，
+     动画结束后不保留 transform，避免整条消息长期占一个合成层 */
+  animation: ac-msg-in 0.34s var(--ease-out) backwards;
+}
+
+@keyframes ac-msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 .ac-assist-who {
   display: flex;
@@ -180,7 +195,7 @@ const toggleSpeak = () => speech.toggle(props.m.id, plainText.value)
   scroll-margin-top: 48px;
 }
 
-/* 等待指示：一条来回扫动的细线 + 状态文字 */
+/* 等待指示：三点墨依次晕开 + 状态文字 */
 .ac-status {
   display: inline-flex;
   align-items: center;
@@ -188,27 +203,6 @@ const toggleSpeak = () => speech.toggle(props.m.id, plainText.value)
   min-height: 26px;
   font-size: 13px;
   color: var(--ai-ink-3);
-}
-.ac-status-bar {
-  position: relative;
-  width: 34px;
-  height: 2px;
-  overflow: hidden;
-  border-radius: 1px;
-  background: var(--ai-line-strong);
-}
-.ac-status-bar::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: var(--ai-indigo);
-  animation: ac-sweep 1.4s var(--ease-soft) infinite;
-}
-@keyframes ac-sweep {
-  0% { transform: scaleX(0); transform-origin: left; }
-  50% { transform: scaleX(1); transform-origin: left; }
-  51% { transform: scaleX(1); transform-origin: right; }
-  100% { transform: scaleX(0); transform-origin: right; }
 }
 
 /* 提示行：文字用墨色保证可读，颜色只落在图标与左侧刻线上 */

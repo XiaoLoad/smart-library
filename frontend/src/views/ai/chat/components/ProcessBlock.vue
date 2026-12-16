@@ -3,7 +3,7 @@
     <!-- 折叠头：进行中显示实时状态，结束后显示一行汇总 -->
     <button type="button" class="ac-proc-head" :aria-expanded="open" @click="toggle">
       <span class="ac-proc-glyph" aria-hidden="true">
-        <span v-if="running" class="ac-proc-sweep"></span>
+        <InkDots v-if="running" />
         <AppIcon v-else name="sparkles" :size="13" />
       </span>
       <span class="ac-proc-text">{{ running ? liveStatus : summary }}</span>
@@ -54,6 +54,7 @@
 import { computed, inject } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
 import AiGenUi from '@/components/ai/AiGenUi.vue'
+import InkDots from './InkDots.vue'
 import { AiChatKey } from '../useAiChat'
 import { toolLabel, processSummary, parseSnapshot } from '../labels'
 
@@ -124,31 +125,11 @@ const toggleTool = (card) => {
 }
 .ac-proc-glyph {
   flex-shrink: 0;
-  width: 16px;
+  /* 与 InkDots 的宽度对齐，运行态切换成图标时不抖动 */
+  width: 28px;
   display: grid;
   place-items: center;
   color: currentColor;
-}
-.ac-proc-sweep {
-  position: relative;
-  width: 16px;
-  height: 2px;
-  overflow: hidden;
-  border-radius: 1px;
-  background: var(--ai-line-strong);
-}
-.ac-proc-sweep::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: var(--ai-indigo);
-  animation: ac-sweep 1.4s var(--ease-soft) infinite;
-}
-@keyframes ac-sweep {
-  0% { transform: scaleX(0); transform-origin: left; }
-  50% { transform: scaleX(1); transform-origin: left; }
-  51% { transform: scaleX(1); transform-origin: right; }
-  100% { transform: scaleX(0); transform-origin: right; }
 }
 .ac-proc-text {
   flex: 1;
