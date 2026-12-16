@@ -74,7 +74,7 @@ jobs:
       # 新增告警超过基线即失败。修掉存量告警后把这里的数字同步调小。
       - name: Lint
         working-directory: frontend
-        run: pnpm lint --max-warnings=397
+        run: pnpm lint --max-warnings=392
       - name: Build
         working-directory: frontend
         run: pnpm build

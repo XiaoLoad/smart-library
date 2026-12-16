@@ -84,7 +84,7 @@ const routes = [
       {
         path: 'category',
         name: 'BookCategory',
-        component: () => import('@/views/book/category.vue'),
+        component: () => import('@/views/book/category/index.vue'),
         meta: { title: '图书分类', roles: [3], keepAlive: true },
       },
     ],
