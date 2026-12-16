@@ -39,7 +39,7 @@
           <div class="hero-body">
             <div class="hero-label">{{ hero.label }}</div>
             <div class="hero-value">
-              <span class="num">{{ formatNumber(hero.value) }}</span>
+              <span class="num">{{ formatNumber(heroDisplay) }}</span>
               <span class="unit">{{ hero.unit }}</span>
             </div>
             <div class="hero-sub">{{ hero.trend }}</div>
@@ -307,7 +307,8 @@
 </template>
 
 <script setup>
-import { ref, computed, reactive, watch, onMounted, onBeforeUnmount, onActivated } from 'vue'
+import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount, onActivated } from 'vue'
+import { gsap } from 'gsap'
 import { use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { LineChart, PieChart, BarChart } from 'echarts/charts'
@@ -358,6 +359,78 @@ onBeforeUnmount(() => clearTimeout(resizeTimer))
 const ops = computed(() => data.value.operations || {})
 const hero = computed(() => data.value.stats[0] || {})
 const restStats = computed(() => data.value.stats.slice(1))
+
+/* —— 动效 —— */
+const HERO_COUNT = { duration: 0.9, ease: 'power2.out' }
+const REVEAL = { threshold: 0.12, rootMargin: '0px 0px -8% 0px' }
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/* 主数字从 0 滚到实际值。数据到位才播，避免首帧先闪一个 0 */
+const heroDisplay = ref(0)
+const heroProxy = { v: 0 }
+let heroTween = null
+watch(
+  () => hero.value.value,
+  (next) => {
+    const target = Number(next)
+    // 非数字（如空值占位）直接透传，交给 formatNumber 输出
+    if (!Number.isFinite(target)) {
+      heroDisplay.value = next ?? 0
+      return
+    }
+    if (reduceMotion) {
+      heroDisplay.value = target
+      return
+    }
+    heroTween?.kill()
+    heroProxy.v = Number(heroDisplay.value) || 0
+    heroTween = gsap.to(heroProxy, {
+      v: target,
+      duration: HERO_COUNT.duration,
+      ease: HERO_COUNT.ease,
+      onUpdate: () => {
+        heroDisplay.value = heroProxy.v
+      },
+    })
+  },
+  { immediate: true },
+)
+
+/* 分节滚动入场：观察器只负责加类，动画交给 CSS 过渡。
+   用 IntersectionObserver 而不是 GSAP ScrollTrigger：这里只需要"进入视口播一次"，
+   不值得为此多一个插件依赖。 */
+let revealObserver = null
+
+const revealAll = () => {
+  pageRef.value?.querySelectorAll('.reveal').forEach((el) => el.classList.add('is-revealed'))
+}
+
+const observeReveal = () => {
+  const root = pageRef.value
+  if (!root) return
+  if (reduceMotion || typeof IntersectionObserver === 'undefined') {
+    revealAll()
+    return
+  }
+  if (!revealObserver) {
+    revealObserver = new IntersectionObserver((entries, observer) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        entry.target.classList.add('is-revealed')
+        observer.unobserve(entry.target)
+      }
+    }, REVEAL)
+  }
+  /* 每次进入都重新扫一遍：v-if 打开的新分节也要能被观察到 */
+  root.querySelectorAll('.reveal:not(.is-revealed)').forEach((el) => revealObserver.observe(el))
+}
+
+onMounted(() => nextTick(observeReveal))
+onActivated(() => nextTick(observeReveal))
+onBeforeUnmount(() => {
+  revealObserver?.disconnect()
+  revealObserver = null
+})
 
 // 在办状态配色（环图）
 const STATUS_COLORS = {
@@ -670,6 +743,9 @@ const recommendItems = ref([])
 /** 推荐区块可见性：读者端即显示（加载期骨架屏占位），接口失败后整体隐藏 */
 const recommendVisible = ref(false)
 
+/* 分节是 v-if 出来的，首次 observe 时可能还没渲染，数据到位后要再扫一遍 */
+watch([() => data.value.stats.length, recommendVisible], () => nextTick(observeReveal))
+
 const loadData = async () => {
   const [stats, noticeData] = await Promise.all([
     dashboardApi.stats(),
@@ -747,16 +823,19 @@ onActivated(() => {
   margin-bottom: var(--space-7);
 }
 
+/* 分节滚动入场：进入视口时由 IntersectionObserver 追加 is-revealed。
+   过渡结束后不再保留 transform，避免每个分节变成长期合成层
+   （侧边栏宽度变化时容易出现卡片重绘失败、背景透明）。 */
 .reveal {
-  /* backwards：延迟期间沿用首帧，动画结束后不再保留 transform/opacity，
-     避免每个分节变成长期合成层（侧边栏宽度变化时容易出现卡片重绘失败、背景透明） */
-  animation: fade-in-up 0.5s var(--ease-out) backwards;
+  opacity: 0;
+  transform: translateY(10px);
+  transition: opacity 0.5s var(--ease-out), transform 0.5s var(--ease-out);
 }
 
-.section:nth-of-type(2) { animation-delay: 0.05s; }
-.section:nth-of-type(3) { animation-delay: 0.1s; }
-.section:nth-of-type(4) { animation-delay: 0.15s; }
-.section:nth-of-type(5) { animation-delay: 0.2s; }
+.reveal.is-revealed {
+  opacity: 1;
+  transform: none;
+}
 
 .section-head {
   display: flex;
