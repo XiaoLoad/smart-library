@@ -952,6 +952,8 @@ const sendInternal = async (content, { continuation }) => {
     const reader = resp.body.getReader()
     const decoder = new TextDecoder('utf-8')
     let buffer = ''
+    // 本轮收尾是否已执行：服务端报错后会补发 done，两个事件共用下面的收尾分支
+    let turnEnded = false
     const handleEvent = (block) => {
       const lines = block.split('\n')
       let event = 'message'
@@ -1183,7 +1185,11 @@ const sendInternal = async (content, { continuation }) => {
         msg.segments = renderMessageSegments(msg, { final: true })
         scrollToBottom()
       } else if (event === 'done' || event === 'error') {
-        if (event === 'done') doneReceived = true
+        // 报错即本轮结束：置完成标志，关流后不再追加「回复传输中断」
+        if (event === 'error') doneReceived = true
+        // 收尾只做一次：报错后服务端会补发 done，再进这里会把错误文案之上的状态重复广播一遍
+        if (turnEnded) return
+        turnEnded = true
         generating.value = false
         emitState(false, true)
         msg.pending = false

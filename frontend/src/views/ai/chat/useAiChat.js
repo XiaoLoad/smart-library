@@ -1271,6 +1271,9 @@ export function useAiChat() {
         closeReasoning(msg)
         // 已流出的正文保留，错误说明单独成行
         msg.error = { text: data || 'AI 请求出错', retryable: true }
+        // 报错即本轮结束：不置完成标志的话，随后的 done 没到就关流，
+        // 这条文案会被「回复传输中断」覆盖
+        doneReceived = true
         scrollToBottomIfCurrent()
       }
     }

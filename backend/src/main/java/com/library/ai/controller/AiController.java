@@ -122,19 +122,21 @@ public class AiController {
     /**
      * 流式对话（SSE）
      * <p>
-     * 事件流（完整列表）：reset（工具开始前清空正文）/ tool（工具调用状态）/
-     * confirm（写操作授权卡）/ batch_confirm（批量授权卡，batch 档位）/
-     * rag（知识库参考资料，含 sourceNo 引用编号）/ thinking（深度思考思维链增量）/
-     * delta（增量正文）/ final（消毒后最终正文替换）/ thought（工具轮决策旁白）/
-     * degrade（工具循环超限降级提示）/ done（"[DONE]"，本轮结束）/ error（错误消息）/
-     * followups（建议追问：done 后后台生成，JSON 字符串数组，最新回答下方的可点击 chips）
+     * 事件流（完整列表）：thought（工具轮决策旁白）/ thinking（思维链增量）/
+     * rag（知识库参考资料，含 sourceNo 引用编号）/ tool（工具调用状态，end 阶段带数据快照）/
+     * card（去留待定的卡片定去留）/ confirm（写操作授权卡）/ batch_confirm（批量授权卡，batch 档位）/
+     * layout（版面定稿，各卡片的最终偏移）/ delta（增量正文）/ final（消毒后最终正文替换）/
+     * degrade（工具循环超限降级提示）/ notice（渠道故障转移提示）/
+     * tool_result（授权执行结果，经会话通道推送）/
+     * done（"[DONE]"，本轮结束；error 与超时收尾时也会补发）/ error（错误消息）/
+     * followups（建议追问：done 后后台生成，JSON 字符串数组，最新回答下方的可点击 chips）。
      * <p>
      * 以上事件与前端 SSE 解析逻辑一一对应，新增事件类型需同步前端处理。
      */
     @Operation(summary = "流式对话（SSE）",
-            description = "POST 返回 SSE 事件流。事件类型：reset/tool/confirm/batch_confirm/rag/thinking/"
-                    + "delta/final/thought/degrade/done/error/followups，与前端解析一一对应；"
-                    + "写操作不会直接执行，而是推送授权卡等待用户确认。")
+            description = "POST 返回 SSE 事件流。事件类型：thought/thinking/rag/tool/card/confirm/batch_confirm/"
+                    + "layout/delta/final/degrade/notice/tool_result/done/error/followups，与前端解析一一对应；"
+                    + "error 之后会补发 done。写操作不会直接执行，而是推送授权卡等待用户确认。")
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chat(@Valid @RequestBody AiChatRequest req) {
         return aiService.chat(req.getConversationId(), req.getContent(),

@@ -876,6 +876,9 @@ public class AiService {
                 // M6a：异常轨迹（记原文，管理员在轨迹页可见完整错误）
                 trace.markError(msg);
                 traceService.save(trace);
+                // error 之后补发 done：前端以 done 判定本轮结束。只发 error 就关流，
+                // 助手页会把错误文案当成「传输中断」覆盖掉，悬浮球面板则再叠一条中断提示
+                sendQuietly(emitter, SseEmitter.event().name("done").data("[DONE]"));
                 // 注意：不能用 completeWithError，否则 Spring 异常处理器会尝试用 JSON Result 写入 SSE 响应，触发 HttpMessageNotWritableException
                 emitter.complete();
             }
