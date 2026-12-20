@@ -114,6 +114,9 @@ export const aiApi = {
   messageList: (conversationId, params) => get('/ai/message/list', { conversationId, ...(params || {}) }),
   createConversation: () => post('/ai/conversation/create'),
   deleteConversation: (id) => service.delete(`/ai/conversation/${id}`),
+  // 停止生成：取消会话当前轮（未执行的工具调用不再执行、已弹出的授权卡作废、已生成部分落库并标记）。
+  // 只断开 SSE 的话服务端会照常跑完，所以停止时必须调它
+  cancelChat: (conversationId) => post('/ai/chat/cancel', { conversationId }),
   // 确认执行写操作：回传令牌与工具名，参数由服务端保存，客户端无法篡改；
   // conversationId 供服务端二次校验会话归属（不传时服务端跳过该校验）；
   // applyToTurn=true 同时勾选「本轮其余同类授权一并确认」：同一轮里同工具、仍待确认的卡一并执行，

@@ -13,7 +13,7 @@ import java.util.UUID;
 /**
  * M6a：Agent 运行轨迹服务。
  * <p>
- * 每次 Agent 对话结束（正常完成 / 降级 / 异常）落一条轨迹，记录工具序列、
+ * 每次 Agent 对话结束（正常完成 / 用户停止 / 降级 / 异常）落一条轨迹，记录工具序列、
  * 决策旁白、循环轮次、耗时、token 用量与安全事件（门禁触发、循环降级）。
  * <p>
  * 埋点失败绝不影响主流程——轨迹是观测手段，不能因为写库失败而让用户对话出错。
@@ -49,6 +49,8 @@ public class AiAgentTraceService {
         private volatile boolean gateTriggered = false;
         private volatile String gateTool = null;
         private volatile boolean degraded = false;
+        /** 用户中途点了「停止生成」：与异常、降级区分开，轨迹页单独一类 */
+        private volatile boolean cancelled = false;
         private volatile Integer promptTokens = null;
         private volatile Integer completionTokens = null;
         private volatile String errorMsg = null;
@@ -116,6 +118,10 @@ public class AiAgentTraceService {
             this.degraded = true;
         }
 
+        public void markCancelled() {
+            this.cancelled = true;
+        }
+
         public void markError(String msg) {
             this.errorMsg = msg == null ? null : (msg.length() > 500 ? msg.substring(0, 500) : msg);
         }
@@ -159,6 +165,10 @@ public class AiAgentTraceService {
             return degraded;
         }
 
+        public boolean isCancelled() {
+            return cancelled;
+        }
+
         public long getDurationMs() {
             return System.currentTimeMillis() - startAt;
         }
@@ -199,7 +209,16 @@ public class AiAgentTraceService {
             t.setPromptTokens(c.promptTokens);
             t.setCompletionTokens(c.completionTokens);
             t.setDurationMs(c.getDurationMs());
-            t.setStatus(c.errorMsg != null ? "error" : (c.isDegraded() ? "degraded" : "success"));
+            // 状态优先级：异常 > 用户停止 > 降级 > 正常
+            String status = "success";
+            if (c.errorMsg != null) {
+                status = "error";
+            } else if (c.isCancelled()) {
+                status = "cancelled";
+            } else if (c.isDegraded()) {
+                status = "degraded";
+            }
+            t.setStatus(status);
             t.setErrorMsg(c.errorMsg);
             t.setCreateTime(LocalDateTime.now());
             traceMapper.insert(t);

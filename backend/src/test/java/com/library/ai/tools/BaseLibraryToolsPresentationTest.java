@@ -170,4 +170,66 @@ class BaseLibraryToolsPresentationTest {
         assertThat(requested).containsExactly("applyBorrow");
         assertThat(pending).containsEntry("awaitingConfirm", true);
     }
+
+    @Test
+    @DisplayName("本轮已被用户停止：写工具不执行、不进收集器，返回「已停止」结果")
+    void cancelledTurnStopsWriteTool() {
+        BaseLibraryTools tools = new BaseLibraryTools(1L, 1, null) { };
+        tools.setPermissionMode(PermissionMode.CONFIRM);
+        List<String> collected = new ArrayList<>();
+        tools.setBatchCollector((toolName, title, rows, args) -> {
+            collected.add(toolName);
+            return "c1";
+        });
+        tools.setCancelChecker(() -> true);
+
+        Map<String, Object> stopped = tools.withWriteEvent("adminUrgeOverdue", "批量催还", List.of(), Map.of(),
+                mustNotRun());
+
+        assertThat(stopped).containsEntry("success", false)
+                .containsEntry("cancelled", true)
+                .containsEntry("awaitingConfirm", false);
+        assertThat(collected).isEmpty();
+    }
+
+    @Test
+    @DisplayName("本轮已被用户停止：自动执行档下的写工具同样不执行")
+    void cancelledTurnStopsWriteToolEvenInAutoMode() {
+        BaseLibraryTools tools = new BaseLibraryTools(1L, 1, null) { };
+        tools.setPermissionMode(PermissionMode.AUTO);
+        tools.setCancelChecker(() -> true);
+
+        assertThat(tools.withWriteEvent("applyBorrow", "借阅《活着》", List.of(), Map.of(), mustNotRun()))
+                .containsEntry("cancelled", true);
+    }
+
+    @Test
+    @DisplayName("本轮已被用户停止：只读工具同样不执行，也不发工具事件")
+    void cancelledTurnStopsReadTool() {
+        BaseLibraryTools tools = new BaseLibraryTools(1L, 1, null) { };
+        List<String> events = new ArrayList<>();
+        tools.setEventEmitter((toolName, phase, detail, data) -> {
+            events.add(toolName + ":" + phase);
+            return null;
+        });
+        tools.setCancelChecker(() -> true);
+
+        Map<String, Object> stopped = tools.withEvent("queryBooks", "检索", mustNotRun());
+
+        assertThat(stopped).containsEntry("cancelled", true);
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    @DisplayName("本轮未被停止：工具入口照常执行")
+    void turnNotCancelledRunsNormally() {
+        BaseLibraryTools tools = new BaseLibraryTools(1L, 1, null) { };
+        tools.setPermissionMode(PermissionMode.AUTO);
+        tools.setCancelChecker(() -> false);
+
+        Map<String, Object> result = tools.withWriteEvent("adminCancelPickup", "取消待取书", List.of(), Map.of(),
+                v -> Collections.<String, Object>singletonMap("success", true));
+
+        assertThat(result).containsEntry("success", true).doesNotContainKey("cancelled");
+    }
 }

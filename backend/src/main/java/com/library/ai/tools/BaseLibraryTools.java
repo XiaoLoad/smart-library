@@ -4,8 +4,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import com.library.ai.chat.AiService;
+import com.library.ai.chat.AiTurnControl;
 import com.library.common.BorrowStatus;
 import com.library.common.FineStatus;
 import com.library.common.UserType;
@@ -136,6 +138,31 @@ public abstract class BaseLibraryTools {
         this.batchCollector = collector;
     }
 
+    /** 当前轮的取消标志，由 AiService 注入：用户停止生成后，本轮尚未执行的工具调用一律不执行 */
+    private BooleanSupplier cancelChecker;
+
+    /** 注入当前轮的取消标志查询（见 {@link AiTurnControl}） */
+    public void setCancelChecker(BooleanSupplier checker) {
+        this.cancelChecker = checker;
+    }
+
+    private boolean isTurnCancelled() {
+        return cancelChecker != null && cancelChecker.getAsBoolean();
+    }
+
+    /**
+     * 「本轮已被用户停止」的结构化结果。所有工具方法都返回 Map，它和正常返回同形，
+     * 模型读到后直接结束回复——抛异常反而会被框架包装成错误文字回给模型，模型可能接着循环调用工具。
+     */
+    private static Map<String, Object> stoppedResult() {
+        Map<String, Object> stopped = new LinkedHashMap<>();
+        stopped.put("success", false);
+        stopped.put("cancelled", true);
+        stopped.put("awaitingConfirm", false);
+        stopped.put("message", "本轮对话已被用户停止，本操作未执行、也没有发起授权。请立即结束回复，不要再调用任何工具");
+        return stopped;
+    }
+
     protected boolean isAdmin() {
         return userType != null && userType == UserType.ADMIN;
     }
@@ -165,6 +192,10 @@ public abstract class BaseLibraryTools {
                                                  List<Map<String, String>> rows,
                                                  Map<String, Object> args,
                                                  Function<Void, Map<String, Object>> action) {
+        // 本轮已被用户停止：写操作不执行、不弹卡（此前弹出的卡在取消时已被作废）
+        if (isTurnCancelled()) {
+            return stoppedResult();
+        }
         // 白名单登记制：未登记的写操作一律拒绝执行（fail-closed），防止漏登记工具绕过授权。
         // 三档位共享此底线：登记表是「哪些操作算写操作」的定义，档位只决定「怎么确认」
         if (!AiToolRegistry.requiresConfirm(name)) {
@@ -254,6 +285,12 @@ public abstract class BaseLibraryTools {
      * end 阶段携带工具返回的精简数据快照（结构化 JSON）。
      */
     protected <R> R withEvent(String name, String startDetail, Function<Void, R> action) {
+        if (isTurnCancelled()) {
+            // 本轮已被用户停止：不执行，也不发 start/error 事件——用户已经离开这一轮，时间线上不该再多出记录
+            @SuppressWarnings("unchecked")
+            R stopped = (R) stoppedResult();
+            return stopped;
+        }
         if (eventEmitter != null) {
             eventEmitter.emit(name, "start", startDetail, null);
         }

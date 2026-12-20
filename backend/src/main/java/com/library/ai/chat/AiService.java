@@ -90,6 +90,8 @@ public class AiService {
     private static final long SSE_TIMEOUT_MS = 300_000L;
     /** 首条消息生成标题的最大字符数 */
     private static final int TITLE_MAX_LEN = 20;
+    /** 用户停止生成后，已生成的部分正文落库时在末尾加的标记（模型据此知道上一轮是被停下的） */
+    private static final String CANCEL_MARK = "（已停止生成）";
     /** RAG 来源回传给前端的单个片段摘要最大字符数 */
     private static final int RAG_SNIPPET_MAX_LEN = 120;
 
@@ -192,6 +194,10 @@ public class AiService {
         if (!conv.getUserId().equals(cu.getUserId())) {
             throw new BusinessException(403, "无权操作该会话");
         }
+        // 本轮的取消句柄：尽早登记，用户在请求刚发出时就点「停止生成」也能被取消接口找到。
+        // 收尾时注销；流搭好之前就失败退出的轮次，句柄会被同会话的下一轮覆盖
+        AiTurnControl turn = new AiTurnControl(conversationId);
+        AiTurnRegistry.register(conversationId, turn);
         // M8 续跑循环防护：统计历史里最近的连续续跑引导消息数，达到上限拒绝本轮续跑
         if (continuation) {
             long recentContinuations = countTrailingContinuations(conversationId);
@@ -328,8 +334,9 @@ public class AiService {
         java.util.List<ToolSnapshot> toolSnapshots = new java.util.concurrent.CopyOnWriteArrayList<>();
 
         // 本轮流式输出的全部正文（与前端收到的 delta 拼接结果一致，含模型写的卡片引用标记）。
-        // 落库时按卡片位置分段消毒后拼回：此前只存最后一轮的文本，工具轮之前写下的引导语刷新后就不见了
-        StringBuilder answerBuf = new StringBuilder();
+        // 落库时按卡片位置分段消毒后拼回：此前只存最后一轮的文本，工具轮之前写下的引导语刷新后就不见了。
+        // 用线程安全的 StringBuffer：用户停止生成时，收尾跑在取消请求的线程上，流式线程可能还在往里写
+        StringBuffer answerBuf = new StringBuffer();
         // 正文长度单独计数：卡片到达时读它即「此前已有多少正文」，不必把整个缓冲转成字符串
         java.util.concurrent.atomic.AtomicInteger answerLen = new java.util.concurrent.atomic.AtomicInteger(0);
         // 每个带数据的工具事件（即前端的一张工具卡）到达时的正文长度，按到达先后排列；下标即随 tool 事件下发的 seq
@@ -395,6 +402,10 @@ public class AiService {
         // 快照映射到可视化类型时返回卡片编号，工具层把它连同呈现说明附在给模型的结果里
         BaseLibraryTools.ToolEventEmitter emitterCb = (toolName, phase, detail, data) -> {
             String cardId = null;
+            // 本轮已被用户停止并收尾：之后到达的工具结果不再出卡、不再记账
+            if (turn.isCancelled()) {
+                return null;
+            }
             try {
                 // 工具开始执行标志着一轮工具调用开始。
                 // M7 缺字修复：不再发送 reset 清空正文。此前工具开始时清空正文、
@@ -479,6 +490,10 @@ public class AiService {
         // 写操作授权回调：写工具被门禁拦截时（不执行），改为向用户发起授权请求。
         // 令牌在服务端登记，客户端只拿到不透明 token，确认时回传 token 而非参数——参数无法被篡改。
         BaseLibraryTools.ConfirmRequestHandler confirmCb = (toolName, title, rows, args) -> {
+            // 本轮已被用户停止：不再签发令牌——签发了也没有人能确认，还会在有效期内被恢复成待确认卡
+            if (turn.isCancelled()) {
+                return;
+            }
             // 令牌先在 try 外登记占位：推送失败时 catch 中可拿到它并作废，
             // 避免「前端没收到授权卡、令牌却在服务端存活 60 秒」的悬挂状态
             String token = null;
@@ -520,6 +535,9 @@ public class AiService {
         java.util.List<AiBatchConfirmService.BatchItem> batchItems =
                 new java.util.concurrent.CopyOnWriteArrayList<>();
         BaseLibraryTools.BatchCollector batchCb = (toolName, title, rows, args) -> {
+            if (turn.isCancelled()) {
+                return null;
+            }
             trace.markGate(toolName);
             AiBatchConfirmService.BatchItem item = new AiBatchConfirmService.BatchItem(toolName, title,
                     rows == null ? List.of() : rows, args);
@@ -534,7 +552,7 @@ public class AiService {
                 cardIds.add(cardId);
                 authSeqs.add(seq);
                 emitSingleConfirm(emitter, conversationId, cu.getUserId(), trace.getTurnId(),
-                        toolName, title, rows, args, seq, cardId);
+                        toolName, title, rows, args, seq, cardId, turn);
                 return cardId;
             }
             return null;
@@ -543,6 +561,9 @@ public class AiService {
         roleTools.setBatchCollector(batchCb);
         commonTools.setPermissionMode(mode);
         roleTools.setPermissionMode(mode);
+        // 用户停止生成后，本轮尚未执行的工具调用在入口处拦下
+        commonTools.setCancelChecker(turn::isCancelled);
+        roleTools.setCancelChecker(turn::isCancelled);
 
         // RAG：知识库启用且索引就绪时挂载检索增强；retriever 每请求构造以携带当前用户的可见范围（与渠道无关，构建一次复用）
         RetrievalAugmentor augmentor = buildAugmentor(admin);
@@ -554,6 +575,209 @@ public class AiService {
         java.util.concurrent.atomic.AtomicBoolean ragEmitted = new java.util.concurrent.atomic.AtomicBoolean(false);
         // 当前尝试的候选下标（onError 回调里据此取下一个候选）
         java.util.concurrent.atomic.AtomicInteger candidateIdx = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        // 本轮收尾：正常完成与用户中途停止共用同一段落库逻辑（停止时已生成的部分同样落库，带停止标记）。
+        // 收尾权由 AiTurnControl 把关，两方同时到达时只有一方执行，另一方空转。
+        // 取消的收尾跑在取消请求的线程上，它读到的缓冲与收集器都必须是线程安全的（见 answerBuf 的说明）
+        class TurnFinalizer {
+
+            /** 正常完成：版面定稿、回答落库、轨迹落库、批量卡、done，之后后台生成建议追问 */
+            void complete(dev.langchain4j.model.chat.response.ChatResponse response) {
+                if (!turn.tryFinish()) {
+                    return;
+                }
+                AiTurnRegistry.unregister(conversationId, turn);
+                persistAnswer(response == null ? null : fallbackText(response), false);
+                // M6a：记录 token 用量并落库轨迹
+                recordTokenUsage(trace, response);
+                traceService.save(trace);
+                // M7：batch 档——本轮收集到的写操作在 done 前合并成一张批量卡统一请求确认。
+                // confirm 档已在收集时逐项推卡（emitSingleConfirm），此处跳过
+                if (!batchItems.isEmpty() && mode == PermissionMode.BATCH) {
+                    emitBatchConfirm(emitter, conversationId, cu.getUserId(), batchItems);
+                }
+                try {
+                    // A2：done 事件回传本轮 user 消息的落库 id——前端本地消息是
+                    // Date.now() 临时 id，凭它查分支必 404；拿到真实 id 后前端
+                    // 才能正确拉分支导航/编辑重发/重新生成
+                    sendQuietly(emitter, SseEmitter.event().name("done")
+                            .data(objectMapper.writeValueAsString(Map.of("userMessageId", userMsg.getId()))));
+                } catch (IOException e) {
+                    // 忽略
+                }
+                // 建议追问（方案 A）：主回答已落库，后台线程立即生成（关思考+限长，1-2s），
+                // 完成后经同一 SSE 连接推 followups 事件再收尾——省掉前端 REST 往返，
+                // chips 出现更快。用户已关页时 sendQuietly 静默、complete 安全收尾
+                final SseEmitter followUpEmitter = emitter;
+                final Long followUpConversationId = conversationId;
+                CompletableFuture.runAsync(() -> {
+                    try {
+                        List<String> followUps = generateFollowUpsInternal(followUpConversationId);
+                        if (!followUps.isEmpty()) {
+                            sendQuietly(followUpEmitter, SseEmitter.event().name("followups")
+                                    .data(objectMapper.writeValueAsString(followUps)));
+                        }
+                    } catch (Exception e) {
+                        // 生成/推送失败静默收尾，不影响本轮已完成的回答
+                        log.info("[AI] 建议追问后台生成/推送失败：{}", aiModelFactory.truncateAttempt(e));
+                    } finally {
+                        try {
+                            followUpEmitter.complete();
+                        } catch (Exception ignored) {
+                            // emitter 已完成/已超时
+                        }
+                    }
+                });
+            }
+
+            /** 用户停止生成：已生成的部分落库并标记，本轮签发的授权作废，轨迹记为用户停止 */
+            void cancel() {
+                if (!turn.tryFinish()) {
+                    // 本轮已经正常结束，没什么可停的
+                    return;
+                }
+                AiTurnRegistry.unregister(conversationId, turn);
+                // 这一轮签发的授权全部作废：用户停下了，卡上的操作不该还能被确认
+                aiConfirmService.revokeTurn(trace.getTurnId());
+                persistAnswer(null, true);
+                trace.markCancelled();
+                traceService.save(trace);
+                log.info("[AI] 用户停止生成 conversationId={}：已生成 {} 字，工具调用 {} 次",
+                        conversationId, answerBuf.length(), toolCalls.size());
+                // 连接多半已被前端断开；补发 done 并 complete，让容器这一侧也收干净
+                sendQuietly(emitter, SseEmitter.event().name("done").data("[DONE]"));
+                try {
+                    emitter.complete();
+                } catch (Exception e) {
+                    // 连接已断开，容器已自行收尾
+                }
+            }
+
+            /** 最终响应里的文本：模型没走增量回调时，落库退回用它 */
+            private String fallbackText(dev.langchain4j.model.chat.response.ChatResponse response) {
+                AiMessage finalAi = response.aiMessage();
+                return finalAi == null ? null : finalAi.text();
+            }
+
+            /**
+             * 回答定稿与落库。
+             *
+             * @param fallbackText 取不到流式正文时退回用的最终响应文本（可为 null）
+             * @param cancelled    是否为用户中途停止：是则不发版面事件（连接多半已断）、正文加停止标记，
+             *                     也不拿它起会话标题
+             */
+            private void persistAnswer(String fallbackText, boolean cancelled) {
+                // 流都结束了还没等到图书检索：挂起的分类卡片不是前置步骤，照常出卡片
+                resolveCategory.accept(true);
+                // 落库正文 = 本轮全部轮次的文字（含工具轮之前写下的引导语），按卡片位置分段消毒后拼回，
+                // 并剔除模型误输出到正文的工具调用代码块/函数调用片段。
+                // 取不到流式正文时（模型没有走增量回调）退回最终一轮响应的文本
+                String streamed = answerBuf.toString();
+                String rawAnswer = streamed.isEmpty() && fallbackText != null ? fallbackText : streamed;
+                // 参与排位的卡片：定为前置步骤的不在内，模型为它写的引用标记一并抹掉。
+                // 其余卡片按整轮判断（见 AnswerLayout）：模型点名了别的卡片、却没点它，就是没打算展示这次结果，
+                // 不出卡片也不落库。两个例外：分类卡只在作为前置步骤时才不出，仍按调用时机排；
+                // 授权卡用户必须看到，没被点名时排到回答末尾
+                List<AnswerLayout.Card> cards = new java.util.ArrayList<>();
+                List<Integer> cardSeqs = new java.util.ArrayList<>();
+                int referenced = 0;
+                for (int i = 0; i < cardAnchors.size(); i++) {
+                    if (!hiddenSeqs.contains(i)) {
+                        AnswerLayout.Fallback fallback = authSeqs.contains(i) ? AnswerLayout.Fallback.END
+                                : categorySeqs.contains(i) ? AnswerLayout.Fallback.CALL_SITE : AnswerLayout.Fallback.DROP;
+                        cards.add(new AnswerLayout.Card(cardIds.get(i), cardAnchors.get(i), fallback));
+                        cardSeqs.add(i);
+                    }
+                }
+                AnswerLayout.Result layout = AnswerLayout.build(rawAnswer, cards,
+                        ModelOutputSanitizer::stripToolCallArtifacts);
+                for (Boolean ref : layout.referenced()) {
+                    if (ref) {
+                        referenced++;
+                    }
+                }
+                if (!cards.isEmpty()) {
+                    // 模型对「[卡片 cN]」写法的遵循情况：点名的少，说明提示词或模型需要调整。
+                    // order 只含出卡片的下标：没点名的是模型探路或被后续查询取代的结果
+                    log.info("[AI] 卡片排位 conversationId={}：共 {} 张，模型点名 {} 张，未点名不出 {} 张",
+                            conversationId, cards.size(), referenced, cards.size() - layout.order().size());
+                }
+                String content = layout.content();
+                if (cancelled) {
+                    // 没写完的正文原样保留，末尾说明是被停下的；一个字都没生成也落这一句，会话里不留「有提问无回答」
+                    content = content + CANCEL_MARK;
+                } else if (!content.isBlank() && (!content.equals(rawAnswer) || !cards.isEmpty())) {
+                    // 流结束时统一以下发的版面为准：正文去掉了卡片引用标记、卡片各就各位，
+                    // 实时视图与落库内容、历史回放一致
+                    if (!cards.isEmpty()) {
+                        try {
+                            // [卡片序号, 偏移] 的数组，数组顺序即展示顺序：偏移相同的两张卡片
+                            // （引用标记写在相邻两行）靠它保持模型写下的先后
+                            List<List<Integer>> placed = new java.util.ArrayList<>();
+                            for (int k : layout.order()) {
+                                placed.add(List.of(cardSeqs.get(k), layout.anchors().get(k)));
+                            }
+                            sendQuietly(emitter, SseEmitter.event().name("layout")
+                                    .data(objectMapper.writeValueAsString(placed)));
+                        } catch (IOException e) {
+                            // 客户端已断开，忽略
+                        } catch (Exception e) {
+                            log.warn("[AI] 版面事件序列化失败: {}", e.getMessage());
+                        }
+                    }
+                    sendQuietly(emitter, SseEmitter.event().name("final").data(content));
+                }
+                if (!content.isBlank()) {
+                    com.library.ai.chat.entity.AiMessage aiMsg = new com.library.ai.chat.entity.AiMessage();
+                    aiMsg.setConversationId(conversationId);
+                    aiMsg.setRole("assistant");
+                    aiMsg.setContent(content);
+                    // A2：回复与同轮 user 消息共用分支组（分支导航聚合到同一轮）
+                    aiMsg.setGroupKey(userMsg.getGroupKey());
+                    aiMsg.setCreateTime(LocalDateTime.now());
+                    // 工具调用摘要（JSON 数组、按调用顺序记录工具名），供前端徽章行持久展示
+                    if (!toolCalls.isEmpty()) {
+                        StringBuilder ts = new StringBuilder("[");
+                        for (int i = 0; i < toolCalls.size(); i++) {
+                            if (i > 0) ts.append(',');
+                            ts.append('"').append(toolCalls.get(i)).append('"');
+                        }
+                        ts.append(']');
+                        aiMsg.setToolSummary(ts.toString());
+                    }
+                    // 快照写入所在卡片的最终偏移：前端据此把历史消息里的卡片排回原来的位置。
+                    // 按展示顺序落库（偏移相同的卡片靠数组先后保持顺序）；
+                    // 定为前置步骤的分类结果、模型没点名的结果都不落库为卡片
+                    List<Map<String, Object>> persistedSnapshots = new java.util.ArrayList<>();
+                    for (int k : layout.order()) {
+                        int seq = cardSeqs.get(k);
+                        for (ToolSnapshot snapshot : toolSnapshots) {
+                            if (snapshot.seq() == seq) {
+                                snapshot.record().put("anchor", layout.anchors().get(k));
+                                persistedSnapshots.add(snapshot.record());
+                            }
+                        }
+                    }
+                    // 工具快照数组落库：前端加载历史消息时重建内联生成式卡片
+                    if (!persistedSnapshots.isEmpty()) {
+                        try {
+                            aiMsg.setToolSnapshots(objectMapper.writeValueAsString(persistedSnapshots));
+                        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                            log.warn("[AI] 工具快照序列化失败: {}", e.getMessage());
+                        }
+                    }
+                    messageMapper.insert(aiMsg);
+                    evictMemory(conversationId);
+                }
+                // 首条消息自动生成标题。被停止的那一轮不起标题：半句话不适合当标题，留给下一轮
+                if (needsTitle && !cancelled) {
+                    String title = content.length() > TITLE_MAX_LEN
+                            ? content.substring(0, TITLE_MAX_LEN) + "…"
+                            : content;
+                    conversationMapper.updateTitle(conversationId, title);
+                }
+            }
+        }
 
         // 一轮对话尝试：构建 assistant 并发起流式调用；失败且可切换时自动降级到下一个候选渠道。
         // 局部类直接复用外围上下文（emitter/工具/轨迹/收集器），避免长参数列表
@@ -595,11 +819,17 @@ public class AiService {
                             // 知识库来源回传：在调用 LLM 之前触发（早于 delta），前端据此展示「参考资料」；
                             // 渠道切换重跑时跳过，避免重复推送
                             .onRetrieved(contents -> {
+                                if (turn.isCancelled()) {
+                                    return;
+                                }
                                 if (ragEmitted.compareAndSet(false, true)) {
                                     emitRagSources(emitter, contents);
                                 }
                             })
                             .onIntermediateResponse(response -> {
+                                if (turn.isCancelled()) {
+                                    return;
+                                }
                                 // 模型已有输出（工具调用响应）：此后失败不再切换渠道重跑
                                 produced.set(true);
                                 // 工具循环轮次自增：与框架的计数递减点严格对应
@@ -609,6 +839,9 @@ public class AiService {
                                 trace.setToolRounds(toolRounds.get());
                             })
                             .onPartialThinking(partial -> {
+                                if (turn.isCancelled()) {
+                                    return;
+                                }
                                 produced.set(true);
                                 // 深度思考思维链增量（reasoning_content）：独立 thinking 事件推给前端展示，
                                 // 不落库、不计入回答正文（与工具中间态一致，避免污染历史）
@@ -617,10 +850,17 @@ public class AiService {
                                     sendQuietly(emitter, SseEmitter.event().name("thinking").data(t));
                                 }
                             })
-                            .onPartialResponse(partial -> {
+                            // 用带上下文的增量回调（而不是 onPartialResponse）：上下文里有当前模型请求的流句柄，
+                            // 用户停止生成时靠它中断上游。取消请求先于这段输出到达时，在这里就地中断
+                            .onPartialResponseWithContext((partial, ctx) -> {
+                                turn.setUpstream(ctx.streamingHandle());
+                                if (turn.isCancelled()) {
+                                    AiTurnControl.interruptUpstream(ctx.streamingHandle());
+                                    return;
+                                }
                                 produced.set(true);
                                 // 经 <think> 标签过滤器分流：标签内 → thinking 事件，标签外 → delta
-                                String routed = thinkFilter.feed(partial);
+                                String routed = thinkFilter.feed(partial.text());
                                 if (routed != null && !routed.isEmpty()) {
                                     // M4：同时累积到过渡语缓冲，等工具开始时改道为 thought 事件。
                                     // 缓冲内容若最终未被发出（模型直接给最终答案），在 onCompleteResponse 清空即可。
@@ -641,6 +881,10 @@ public class AiService {
                                 }
                             })
                     .onCompleteResponse(response -> {
+                        // 取消先一步收了尾（用户停止生成）：之后到达的完成回调空转
+                        if (turn.isCancelled()) {
+                            return;
+                        }
                         // M4：最终回答完成，缓冲里剩余的文本是最终答案的一部分（不是过渡语），
                         // 直接丢弃，避免它在下一次工具调用时被误当作旁白发出。
                         thoughtBuffer.setLength(0);
@@ -652,155 +896,7 @@ public class AiService {
                             answerLen.set(answerBuf.length());
                             sendQuietly(emitter, SseEmitter.event().name("delta").data(tail));
                         }
-                        // 落库正文 = 本轮全部轮次的文字（含工具轮之前写下的引导语），按卡片位置分段消毒后拼回，
-                        // 并剔除模型误输出到正文的工具调用代码块/函数调用片段。
-                        // 取不到流式正文时（模型没有走增量回调）退回最终一轮响应的文本
-                        AiMessage finalAi = response.aiMessage();
-                        String streamed = answerBuf.toString();
-                        String rawAnswer = streamed.isEmpty() && finalAi != null && finalAi.text() != null
-                                ? finalAi.text()
-                                : streamed;
-                        // 流都结束了还没等到图书检索：挂起的分类卡片不是前置步骤，照常出卡片
-                        resolveCategory.accept(true);
-                        // 参与排位的卡片：定为前置步骤的不在内，模型为它写的引用标记一并抹掉。
-                        // 其余卡片按整轮判断（见 AnswerLayout）：模型点名了别的卡片、却没点它，就是没打算展示这次结果，
-                        // 不出卡片也不落库。两个例外：分类卡只在作为前置步骤时才不出，仍按调用时机排；
-                        // 授权卡用户必须看到，没被点名时排到回答末尾
-                        List<AnswerLayout.Card> cards = new java.util.ArrayList<>();
-                        List<Integer> cardSeqs = new java.util.ArrayList<>();
-                        int referenced = 0;
-                        for (int i = 0; i < cardAnchors.size(); i++) {
-                            if (!hiddenSeqs.contains(i)) {
-                                AnswerLayout.Fallback fallback = authSeqs.contains(i) ? AnswerLayout.Fallback.END
-                                        : categorySeqs.contains(i) ? AnswerLayout.Fallback.CALL_SITE : AnswerLayout.Fallback.DROP;
-                                cards.add(new AnswerLayout.Card(cardIds.get(i), cardAnchors.get(i), fallback));
-                                cardSeqs.add(i);
-                            }
-                        }
-                        AnswerLayout.Result layout = AnswerLayout.build(rawAnswer, cards,
-                                ModelOutputSanitizer::stripToolCallArtifacts);
-                        for (Boolean ref : layout.referenced()) {
-                            if (ref) {
-                                referenced++;
-                            }
-                        }
-                        if (!cards.isEmpty()) {
-                            // 模型对「[卡片 cN]」写法的遵循情况：点名的少，说明提示词或模型需要调整。
-                            // order 只含出卡片的下标：没点名的是模型探路或被后续查询取代的结果
-                            log.info("[AI] 卡片排位 conversationId={}：共 {} 张，模型点名 {} 张，未点名不出 {} 张",
-                                    conversationId, cards.size(), referenced, cards.size() - layout.order().size());
-                        }
-                        String content = layout.content();
-                        if (!content.isBlank()) {
-                            // 流结束时统一以下发的版面为准：正文去掉了卡片引用标记、卡片各就各位，
-                            // 实时视图与落库内容、历史回放一致
-                            if (!content.equals(rawAnswer) || !cards.isEmpty()) {
-                                if (!cards.isEmpty()) {
-                                    try {
-                                        // [卡片序号, 偏移] 的数组，数组顺序即展示顺序：偏移相同的两张卡片
-                                        // （引用标记写在相邻两行）靠它保持模型写下的先后
-                                        List<List<Integer>> placed = new java.util.ArrayList<>();
-                                        for (int k : layout.order()) {
-                                            placed.add(List.of(cardSeqs.get(k), layout.anchors().get(k)));
-                                        }
-                                        sendQuietly(emitter, SseEmitter.event().name("layout")
-                                                .data(objectMapper.writeValueAsString(placed)));
-                                    } catch (IOException e) {
-                                        // 客户端已断开，忽略
-                                    } catch (Exception e) {
-                                        log.warn("[AI] 版面事件序列化失败: {}", e.getMessage());
-                                    }
-                                }
-                                sendQuietly(emitter, SseEmitter.event().name("final").data(content));
-                            }
-                            com.library.ai.chat.entity.AiMessage aiMsg = new com.library.ai.chat.entity.AiMessage();
-                            aiMsg.setConversationId(conversationId);
-                            aiMsg.setRole("assistant");
-                            aiMsg.setContent(content);
-                            // A2：回复与同轮 user 消息共用分支组（分支导航聚合到同一轮）
-                            aiMsg.setGroupKey(userMsg.getGroupKey());
-                            aiMsg.setCreateTime(LocalDateTime.now());
-                            // 工具调用摘要（JSON 数组、按调用顺序记录工具名），供前端徽章行持久展示
-                            if (!toolCalls.isEmpty()) {
-                                StringBuilder ts = new StringBuilder("[");
-                                for (int i = 0; i < toolCalls.size(); i++) {
-                                    if (i > 0) ts.append(',');
-                                    ts.append('"').append(toolCalls.get(i)).append('"');
-                                }
-                                ts.append(']');
-                                aiMsg.setToolSummary(ts.toString());
-                            }
-                            // 快照写入所在卡片的最终偏移：前端据此把历史消息里的卡片排回原来的位置。
-                            // 按展示顺序落库（偏移相同的卡片靠数组先后保持顺序）；
-                            // 定为前置步骤的分类结果、模型没点名的结果都不落库为卡片
-                            List<Map<String, Object>> persistedSnapshots = new java.util.ArrayList<>();
-                            for (int k : layout.order()) {
-                                int seq = cardSeqs.get(k);
-                                for (ToolSnapshot snapshot : toolSnapshots) {
-                                    if (snapshot.seq() == seq) {
-                                        snapshot.record().put("anchor", layout.anchors().get(k));
-                                        persistedSnapshots.add(snapshot.record());
-                                    }
-                                }
-                            }
-                            // 工具快照数组落库：前端加载历史消息时重建内联生成式卡片
-                            if (!persistedSnapshots.isEmpty()) {
-                                try {
-                                    aiMsg.setToolSnapshots(objectMapper.writeValueAsString(persistedSnapshots));
-                                } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-                                    log.warn("[AI] 工具快照序列化失败: {}", e.getMessage());
-                                }
-                            }
-                            messageMapper.insert(aiMsg);
-                            evictMemory(conversationId);
-                        }
-                        // 首条消息自动生成标题
-                        if (needsTitle) {
-                            String title = content.length() > TITLE_MAX_LEN
-                                    ? content.substring(0, TITLE_MAX_LEN) + "…"
-                                    : content;
-                            conversationMapper.updateTitle(conversationId, title);
-                        }
-                        // M6a：记录 token 用量并落库轨迹
-                        recordTokenUsage(trace, response);
-                        traceService.save(trace);
-                        // M7：batch 档——本轮收集到的写操作在 done 前合并成一张批量卡统一请求确认。
-                        // confirm 档已在收集时逐项推卡（emitSingleConfirm），此处跳过
-                        if (!batchItems.isEmpty() && mode == PermissionMode.BATCH) {
-                            emitBatchConfirm(emitter, conversationId, cu.getUserId(), batchItems);
-                        }
-                        try {
-                            // A2：done 事件回传本轮 user 消息的落库 id——前端本地消息是
-                            // Date.now() 临时 id，凭它查分支必 404；拿到真实 id 后前端
-                            // 才能正确拉分支导航/编辑重发/重新生成
-                            sendQuietly(emitter, SseEmitter.event().name("done")
-                                    .data(objectMapper.writeValueAsString(Map.of("userMessageId", userMsg.getId()))));
-                        } catch (IOException e) {
-                            // 忽略
-                        }
-                        // 建议追问（方案 A）：主回答已落库，后台线程立即生成（关思考+限长，1-2s），
-                        // 完成后经同一 SSE 连接推 followups 事件再收尾——省掉前端 REST 往返，
-                        // chips 出现更快。用户已关页时 sendQuietly 静默、complete 安全收尾
-                        final SseEmitter followUpEmitter = emitter;
-                        final Long followUpConversationId = conversationId;
-                        CompletableFuture.runAsync(() -> {
-                            try {
-                                List<String> followUps = generateFollowUpsInternal(followUpConversationId);
-                                if (!followUps.isEmpty()) {
-                                    sendQuietly(followUpEmitter, SseEmitter.event().name("followups")
-                                            .data(objectMapper.writeValueAsString(followUps)));
-                                }
-                            } catch (Exception e) {
-                                // 生成/推送失败静默收尾，不影响本轮已完成的回答
-                                log.info("[AI] 建议追问后台生成/推送失败：{}", aiModelFactory.truncateAttempt(e));
-                            } finally {
-                                try {
-                                    followUpEmitter.complete();
-                                } catch (Exception ignored) {
-                                    // emitter 已完成/已超时
-                                }
-                            }
-                        });
+                        new TurnFinalizer().complete(response);
                     })
                     .onError(err -> onRoundError(err))
                             .start();
@@ -811,9 +907,16 @@ public class AiService {
             }
 
             void onRoundError(Throwable err) {
+                if (turn.isCancelled()) {
+                    // 用户已停止生成并收尾：中断上游流之后框架报上来的错误不再处理，也不记进轨迹
+                    log.info("[AI] 本轮已被用户停止，忽略其后的流错误 conversationId={}", conversationId);
+                    return;
+                }
                 // 客户端断开导致的「流错误」：emitter 已完成，上游流的后续推送被框架误认为错误回调。
                 // 属正常事件（关页面/刷新/网络抖动），静默结束——不打错误日志、不污染失败轨迹。
                 if (isEmitterDead(err)) {
+                    // 本轮到此为止：注销取消句柄，「停止」按钮不该再指向一轮已经结束的对话
+                    AiTurnRegistry.unregister(conversationId, turn);
                     log.info("[AI] 客户端已断开，对话流静默结束 conversationId={}，渠道={}", conversationId,
                             candidates.get(candidateIdx.get()) == null ? "-" : aiModelFactory.channelLabel(candidates.get(candidateIdx.get())));
                     return;
@@ -821,6 +924,10 @@ public class AiService {
                 // 工具循环超限：转优雅降级（degrade 事件），而非红色报错。
                 // 已完成的动作仍然有效，未完成部分提示用户再说一次。
                 if (isToolRoundLimitExceeded(err, toolRounds.get())) {
+                    if (!turn.tryFinish()) {
+                        return;
+                    }
+                    AiTurnRegistry.unregister(conversationId, turn);
                     handleToolRoundDegrade(emitter, conversationId, toolRounds.get());
                     // M6a：降级轨迹
                     trace.markDegraded();
@@ -868,6 +975,8 @@ public class AiService {
                 // M6a：异常轨迹（记原文，管理员在轨迹页可见完整错误）
                 trace.markError(msg);
                 traceService.save(trace);
+                // 本轮以失败收场：注销取消句柄，之后的「停止生成」按没有进行中的轮次处理
+                AiTurnRegistry.unregister(conversationId, turn);
                 // error 之后补发 done：前端以 done 判定本轮结束。只发 error 就关流，
                 // 助手页会把错误文案当成「传输中断」覆盖掉，悬浮球面板则再叠一条中断提示
                 sendQuietly(emitter, SseEmitter.event().name("done").data("[DONE]"));
@@ -875,9 +984,6 @@ public class AiService {
                 emitter.complete();
             }
         }
-
-        // 从首个候选渠道发起；onError 回调内自动完成后续渠道的降级重试
-        new RoundStarter().start(0);
 
         // 超时收尾先补发 done 再 complete：前端 SSE 解析以事件驱动，只 complete 不发终止事件时，
         // 部分场景（如容器异步超时但连接仍在）前端会一直停在生成态；done 与正常结束同形，UI 才能闭环。
@@ -894,7 +1000,36 @@ public class AiService {
         // Spring 会自行终结已出错的异步请求；回答照常落库（onCompleteResponse 不依赖连接存活）。
         emitter.onError(t -> log.info("[AI] SSE 客户端连接中断 conversationId={}，回答将继续生成并落库", conversationId));
 
+        // 取消收尾登记：此后到达的「停止生成」由 TurnFinalizer 同步收尾。
+        // 取消请求可能先于这里到达（用户在请求刚发出时就点了停止）：没必要再调模型，直接按停止收尾
+        TurnFinalizer finalizer = new TurnFinalizer();
+        turn.setOnCancel(finalizer::cancel);
+        if (turn.isCancelled()) {
+            finalizer.cancel();
+        } else {
+            // 从首个候选渠道发起；onError 回调内自动完成后续渠道的降级重试
+            new RoundStarter().start(0);
+        }
+
         return emitter;
+    }
+
+    /**
+     * 用户停止生成：取消该会话正在进行的一轮（见 {@link AiTurnControl}）。仅本人会话可取消。
+     *
+     * @return true 表示本轮已取消；没有进行中的轮次（已结束，或取消请求先于对话请求到达）返回 false
+     */
+    public boolean cancelChat(Long conversationId) {
+        CurrentUser cu = CurrentUser.get();
+        AiConversation conv = conversationMapper.selectById(conversationId);
+        if (conv == null) {
+            throw new BusinessException(404, "会话不存在");
+        }
+        if (!conv.getUserId().equals(cu.getUserId())) {
+            throw new BusinessException(403, "无权操作该会话");
+        }
+        AiTurnControl turn = AiTurnRegistry.get(conversationId);
+        return turn != null && turn.cancel();
     }
 
     // 内部方法
@@ -1057,14 +1192,21 @@ public class AiService {
      * （confirm 事件），一轮内多本借阅等场景全部卡同时出现，用户逐张确认。
      * 卡片编号与数据卡共用（seq / cardId 随事件下发）：模型可在回答里用 [卡片 cN] 指定它的位置。
      * 推送失败时作废令牌，避免「前端没收到卡、令牌却在服务端存活」的悬挂状态。
+     * <p>
+     * 令牌签发后本轮恰被用户停止时立即作废：取消收尾按轮次作废授权与这里签发之间只隔一瞬间，
+     * 不补这一手，令牌会活过取消、在有效期内被恢复成待确认卡。
      */
     private void emitSingleConfirm(SseEmitter emitter, Long conversationId, Long userId, String turnId,
                                    String toolName, String title,
                                    List<Map<String, String>> rows, Map<String, Object> args,
-                                   int seq, String cardId) {
+                                   int seq, String cardId, AiTurnControl turn) {
         String token = null;
         try {
             token = aiConfirmService.issue(userId, conversationId, turnId, toolName, args, title, rows);
+            if (turn.isCancelled()) {
+                aiConfirmService.revoke(token);
+                return;
+            }
             Map<String, Object> payload = new java.util.LinkedHashMap<>();
             payload.put("token", token);
             payload.put("tool", toolName);

@@ -599,9 +599,27 @@ export function useAiChat() {
   const stopGenerate = () => {
     const convId = currentConvId.value
     if (convId === null) return
+    // 先通知服务端取消本轮：只断开连接的话，模型流、工具调用与授权卡签发都会继续跑完
+    aiApi.cancelChat(convId).catch(() => { /* 取消请求失败不影响本地收口：服务端那一轮会照常结束并落库 */ })
     streamCtxMap.get(convId)?.abortController?.abort()
     cancelQueued(convId)
+    expirePendingCards(convId)
     // 流状态复位交给 sendInternal 的 finally 统一收口
+  }
+
+  /** 停止生成后，本轮已弹出的授权卡随服务端令牌一起作废：原地置为失效，不再要求逐张处理。
+   *  这里不触发聚合续跑——用户刚停下，不该自动再起一轮 */
+  const expirePendingCards = (convId) => {
+    const stMessages = stateOf(convId).messages
+    const last = stMessages[stMessages.length - 1]
+    if (!last || last.role !== 'assistant') return
+    for (const card of last.confirmCards || []) {
+      if (card.state !== 'pending') continue
+      stopConfirmCountdown(card)
+      card.state = 'expired'
+      card.error = '本轮已停止，授权已作废'
+      reportCardDecision(card, 'expired', convId)
+    }
   }
 
   /* ---------- 授权卡 ---------- */

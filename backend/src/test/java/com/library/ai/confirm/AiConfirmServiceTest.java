@@ -198,6 +198,24 @@ class AiConfirmServiceTest {
     }
 
     @Test
+    @DisplayName("按轮次作废：只作废该轮签发的授权，其他轮的不受影响，各记 decided:cancelled")
+    void revokeTurnCancelsOnlyThatTurn() {
+        String mine = issue();
+        String mineToo = service.issue(1L, 10L, "turn-1", "renewMyBorrow",
+                Map.of("borrowNo", "BR1"), "续借《围城》", List.of());
+        String other = service.issue(1L, 10L, "turn-2", "applyBorrow",
+                Map.of("bookTitle", "活着"), "另一轮的借阅", List.of());
+
+        service.revokeTurn("turn-1");
+
+        assertThat(service.consume(mine, 1L, "applyBorrow", 10L)).isNull();
+        assertThat(service.consume(mineToo, 1L, "renewMyBorrow", 10L)).isNull();
+        assertThat(service.consume(other, 1L, "applyBorrow", 10L)).isNotNull();
+        assertThat(audit).contains("decided:applyBorrow:cancelled", "decided:renewMyBorrow:cancelled");
+        assertThat(audit).filteredOn(a -> a.endsWith(":cancelled")).hasSize(2);
+    }
+
+    @Test
     @DisplayName("容量上限 fail-closed：1000 条待确认时拒绝新授权请求")
     void capacityGuardRejectsIssue() {
         for (int i = 0; i < 1000; i++) {

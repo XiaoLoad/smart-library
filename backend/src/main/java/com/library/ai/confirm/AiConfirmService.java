@@ -284,6 +284,28 @@ public class AiConfirmService {
     }
 
     /**
+     * 作废某一轮签发的全部待确认授权（用户停止生成时调用）。
+     * <p>
+     * 不作废的话，这些令牌在有效期内仍会被 pendingInteractions 恢复成可点击的待确认卡，
+     * 用户已经停下的那一轮里的操作还能被执行。
+     */
+    public void revokeTurn(String turnId) {
+        if (turnId == null || turnId.isBlank()) {
+            return;
+        }
+        // 先抄一份再逐个作废：revoke 会改动 pending，边遍历边删会漏项
+        List<String> tokens = new ArrayList<>();
+        for (PendingConfirm pc : pending.values()) {
+            if (turnId.equals(pc.turnId())) {
+                tokens.add(pc.token());
+            }
+        }
+        for (String token : tokens) {
+            revoke(token);
+        }
+    }
+
+    /**
      * M10：列出会话当前仍待确认的授权请求（对齐 ZCode pendingInteractions）。
      * <p>
      * 刷新/切页面回来时前端据此恢复「等待确认」卡片。过期令牌顺带清理。

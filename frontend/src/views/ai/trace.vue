@@ -60,6 +60,7 @@
             <el-option label="全部状态" value="" />
             <el-option label="正常完成" value="success" />
             <el-option label="降级收尾" value="degraded" />
+            <el-option label="用户停止" value="cancelled" />
             <el-option label="异常" value="error" />
           </el-select>
           <el-button @click="onSearch">搜索</el-button>
@@ -324,10 +325,10 @@ const TOOL_LABELS = {
 const toolLabel = (name) => TOOL_LABELS[name] || name
 
 const statusLabel = (s) =>
-  ({ success: '正常完成', degraded: '降级收尾', error: '异常' })[s] || s || '—'
+  ({ success: '正常完成', degraded: '降级收尾', cancelled: '用户停止', error: '异常' })[s] || s || '—'
 
 const statusType = (s) =>
-  ({ success: 'success', degraded: 'info', error: 'danger' })[s] || 'info'
+  ({ success: 'success', degraded: 'info', cancelled: 'warning', error: 'danger' })[s] || 'info'
 
 /** 耗时格式化 */
 const formatDuration = (ms) => {

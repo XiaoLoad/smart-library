@@ -4,6 +4,7 @@ import com.library.common.PageResult;
 import com.library.common.Result;
 import com.library.common.exception.BusinessException;
 import com.library.ai.dto.AiBatchConfirmRequest;
+import com.library.ai.dto.AiCancelRequest;
 import com.library.ai.dto.AiCardDecisionRequest;
 import com.library.ai.dto.AiChatRequest;
 import com.library.ai.dto.AiConfirmRequest;
@@ -141,6 +142,22 @@ public class AiController {
     public SseEmitter chat(@Valid @RequestBody AiChatRequest req) {
         return aiService.chat(req.getConversationId(), req.getContent(),
                 Boolean.TRUE.equals(req.getContinuation()), req.getBranchGroupKey());
+    }
+
+    /**
+     * 停止生成：取消会话当前正在进行的一轮。
+     * <p>
+     * 前端点「停止生成」时除断开 SSE 外还要调它——只断开连接的话，服务端的模型流会照常跑完。
+     * 取消后：尚未执行的工具调用不再执行，本轮已弹出的授权卡作废，
+     * 已生成的部分正文落库并带「（已停止生成）」标记，轨迹记为 cancelled。
+     */
+    @Operation(summary = "停止生成",
+            description = "取消会话当前正在进行的一轮对话：未执行的工具调用不再执行、已弹出的授权卡作废、"
+                    + "已生成的部分正文落库并标记为已停止。没有进行中的轮次时 cancelled=false。仅本人会话可取消。")
+    @PostMapping("/chat/cancel")
+    public Result<Map<String, Object>> cancelChat(@Valid @RequestBody AiCancelRequest req) {
+        boolean cancelled = aiService.cancelChat(req.getConversationId());
+        return Result.success(Map.of("cancelled", cancelled));
     }
 
     /**
