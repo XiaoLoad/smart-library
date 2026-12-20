@@ -1,6 +1,5 @@
 package com.library.ai.chat;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
@@ -9,15 +8,11 @@ import com.library.ai.chat.mapper.AiConversationMapper;
 import com.library.ai.chat.mapper.AiMessageMapper;
 import com.library.ai.chat.support.AnswerLayout;
 import com.library.ai.chat.support.ModelOutputSanitizer;
-import com.library.ops.entity.SystemSetting;
 import com.library.user.entity.User;
 import com.library.security.CurrentUser;
 import dev.langchain4j.data.message.AiMessage;
-import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.memory.ChatMemory;
-import dev.langchain4j.memory.chat.MessageWindowChatMemory;
-import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import dev.langchain4j.rag.DefaultRetrievalAugmentor;
 import dev.langchain4j.rag.RetrievalAugmentor;
@@ -29,42 +24,20 @@ import dev.langchain4j.service.AiServices;
 import dev.langchain4j.service.TokenStream;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.cache.Cache;
-import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
-import com.library.recommend.service.RecommendService;
-import com.library.notify.mapper.NotificationMapper;
-import com.library.notify.service.NotificationService;
 import com.library.ops.service.LibraryConfigService;
-import com.library.ops.service.StatsService;
 import com.library.user.mapper.UserMapper;
-import com.library.book.mapper.AnnouncementMapper;
-import com.library.book.mapper.BookMapper;
-import com.library.book.mapper.CategoryMapper;
-import com.library.book.service.CategoryService;
-import com.library.borrow.mapper.BorrowLimitMapper;
-import com.library.borrow.mapper.BorrowMapper;
-import com.library.borrow.mapper.FineMapper;
-import com.library.borrow.service.BorrowService;
 import com.library.ai.confirm.AiBatchConfirmService;
 import com.library.ai.confirm.AiConfirmService;
 import com.library.ai.confirm.AiSessionAllowService;
@@ -81,7 +54,7 @@ import com.library.ai.tools.PermissionMode;
 import com.library.ai.tools.ReaderTools;
 
 /**
- * AI 对话服务：基于 LangChain4j 1.20 + OpenAI 兼容接口（DeepSeek/OpenAI 等），
+ * AI 对话服务：基于 LangChain4j 1.22 + OpenAI 兼容接口（DeepSeek/OpenAI 等），
  * 支持深度思考模式（reasoning_content 解析与回传由框架原生处理）。
  * <p>
  * 提供：会话增删、SSE 流式对话（含历史记忆 + 工具调用 + 首条消息自动生成标题）。
@@ -94,8 +67,6 @@ import com.library.ai.tools.ReaderTools;
 @Service
 public class AiService {
 
-    /** 单会话保留的最大历史消息条数（窗口记忆） */
-    private static final int MAX_MEMORY_MESSAGES = 40;
     /**
      * M8：单次任务链允许的最大连续续跑轮数。
      * <p>
@@ -121,28 +92,11 @@ public class AiService {
     private static final int TITLE_MAX_LEN = 20;
     /** RAG 来源回传给前端的单个片段摘要最大字符数 */
     private static final int RAG_SNIPPET_MAX_LEN = 120;
-    /** 建议追问：参考的历史消息条数（对齐 Open WebUI 的 MESSAGES:END:6） */
-    private static final int FOLLOW_UP_HISTORY_MESSAGES = 6;
-    /** 建议追问：最多返回条数 */
-    private static final int FOLLOW_UP_MAX_COUNT = 3;
-    /** 建议追问：单条最大字符数（过长说明模型没按「短句」要求输出，宁可丢弃） */
-    private static final int FOLLOW_UP_MAX_LEN = 60;
 
     @Autowired private AiConversationMapper conversationMapper;
     @Autowired private AiMessageMapper messageMapper;
     @Autowired private ObjectMapper objectMapper;
-    @Autowired private BorrowMapper borrowMapper;
-    @Autowired private BookMapper bookMapper;
-    @Autowired private FineMapper fineMapper;
-    @Autowired private AnnouncementMapper announcementMapper;
-    @Autowired private BorrowLimitMapper borrowLimitMapper;
     @Autowired private UserMapper userMapper;
-    @Autowired private CategoryMapper categoryMapper;
-    @Autowired private NotificationMapper notificationMapper;
-    @Autowired private CategoryService categoryService;
-    @Autowired private BorrowService borrowService;
-    @Autowired private StatsService statsService;
-    @Autowired private CacheManager cacheManager;
     @Autowired private LibraryConfigService libraryConfigService;
 
     // 拆分后的内聚组件（门面委托目标）
@@ -155,8 +109,6 @@ public class AiService {
     @Autowired private AiConfirmService aiConfirmService;
     @Autowired private AiBatchConfirmService aiBatchConfirmService;
     @Autowired private AiSessionAllowService aiSessionAllowService;
-    @Autowired private NotificationService notificationService;
-    @Autowired private RecommendService recommendService;
     @Autowired private AiAgentTraceService traceService;
 
     /**
@@ -1231,17 +1183,6 @@ public class AiService {
         aiConfirmationExecutor.recordCardDecision(conversationId, userId, decision, tool, title, rows, batch, token, anchor);
     }
 
-    /** @see AiToolGateway#executeConfirmed */
-    private Object executeConfirmed(Long userId, String toolName, Map<String, Object> args) {
-        return aiToolGateway.executeConfirmed(userId, toolName, args);
-    }
-
-    /** 当前登录用户的类型（3=管理员） */
-    private Integer currentUserType() {
-        CurrentUser cu = CurrentUser.get();
-        return cu == null ? null : cu.getUserType();
-    }
-
     /**
      * 判断异常是否为「工具循环超限」。
      * <p>
@@ -1440,15 +1381,10 @@ public class AiService {
         return aiPrompts.buildSystemPrompt(displayName, userType, mode);
     }
 
-    // 对话记忆缓存
-
-    private static final String MEMORY_CACHE_NAME = "chatMemory";
-
     /**
      * 加载会话历史消息（优先读缓存，避免每次请求都查 DB）。
      * 缓存在用户消息/AI 消息落库后通过 {@link #evictMemory} 失效。
      */
-    @SuppressWarnings("unchecked")
     private List<com.library.ai.chat.entity.AiMessage> loadHistory(Long conversationId) {
         return aiSessionService.loadHistory(conversationId);
     }
@@ -1470,13 +1406,6 @@ public class AiService {
     private ChatMemory buildMemory(List<com.library.ai.chat.entity.AiMessage> history) {
         return aiSessionService.buildMemory(history);
     }
-
-    /** 渠道冷却表与候选排序已迁至 {@link AiModelFactory}。 */
-
-    private String str(Object o, String def) {
-        return o == null || o.toString().isBlank() ? def : o.toString();
-    }
-
 
     // 建议追问（委托 AiFollowUpService）
 
