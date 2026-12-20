@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.library.ai.chat.mapper.AiTurnStateMapper">
+
+    <resultMap id="stateMap" type="com.library.ai.chat.entity.AiTurnState">
+        <id property="id" column="id"/>
+        <result property="turnId" column="turn_id"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="userId" column="user_id"/>
+        <result property="groupKey" column="group_key"/>
+        <result property="baseMessageId" column="base_message_id"/>
+        <result property="lastMessageId" column="last_message_id"/>
+        <result property="chainDepth" column="chain_depth"/>
+        <result property="pendingCount" column="pending_count"/>
+        <result property="userQuery" column="user_query"/>
+        <result property="messagesJson" column="messages_json"/>
+        <result property="status" column="status"/>
+        <result property="createTime" column="create_time"/>
+        <result property="updateTime" column="update_time"/>
+    </resultMap>
+
+    <insert id="insert" parameterType="com.library.ai.chat.entity.AiTurnState" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO ai_turn_states (turn_id, conversation_id, user_id, group_key, base_message_id, last_message_id,
+                                    chain_depth, pending_count, user_query, messages_json, status)
+        VALUES (#{turnId}, #{conversationId}, #{userId}, #{groupKey, javaType=string, jdbcType=VARCHAR},
+                #{baseMessageId}, #{lastMessageId}, #{chainDepth}, #{pendingCount},
+                #{userQuery, javaType=string, jdbcType=VARCHAR}, #{messagesJson}, #{status})
+    </insert>
+
+    <select id="selectByTurnId" resultMap="stateMap">
+        SELECT * FROM ai_turn_states WHERE turn_id = #{turnId}
+    </select>
+
+    <!-- 条件更新：防重复恢复。只有仍待续跑的状态才会被改成已续跑，影响 0 行即已被恢复过 -->
+    <update id="markResumed">
+        UPDATE ai_turn_states
+        SET status = 'resumed'
+        WHERE turn_id = #{turnId} AND status = 'suspended'
+    </update>
+
+    <delete id="deleteExpired">
+        DELETE FROM ai_turn_states
+        WHERE create_time &lt; DATE_SUB(NOW(), INTERVAL #{retentionMinutes} MINUTE)
+    </delete>
+
+    <delete id="deleteByConversationId">
+        DELETE FROM ai_turn_states WHERE conversation_id = #{conversationId}
+    </delete>
+</mapper>

@@ -273,14 +273,34 @@ public class AiConfirmService {
      * 主动作废令牌（用户点击「取消」时调用，令牌立即失效）。
      *
      * @param token 令牌
+     * @return true 表示令牌原本待确认、现已作废；令牌不存在或已被处理返回 false
      */
-    public void revoke(String token) {
+    public boolean revoke(String token) {
         if (token != null) {
             PendingConfirm pc = pending.remove(token);
             if (pc != null) {
                 fireDecided(token, pc.conversationId(), pc.toolName(), "cancelled");
+                return true;
             }
         }
+        return false;
+    }
+
+    /**
+     * 某一轮仍待确认的授权数：对话结束时有待确认的授权，这一轮就要挂起等续跑（见 AiTurnStateService）。
+     * 已过期但还没被清理的令牌不算。
+     */
+    public int countPendingTurn(String turnId) {
+        if (turnId == null || turnId.isBlank()) {
+            return 0;
+        }
+        int count = 0;
+        for (PendingConfirm pc : pending.values()) {
+            if (turnId.equals(pc.turnId()) && !isExpired(pc.createdAt())) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**

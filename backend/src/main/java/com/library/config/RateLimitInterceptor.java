@@ -78,7 +78,8 @@ public class RateLimitInterceptor implements HandlerInterceptor {
 
     /** 按请求路径返回对应限额；非限流路径返回 0（不限流） */
     private int limitFor(String uri) {
-        if (uri.endsWith("/ai/chat")) {
+        // 授权续跑同样是一次模型调用，与发起对话共用同一份额度
+        if (uri.endsWith("/ai/chat") || uri.endsWith("/ai/chat/resume")) {
             return aiChatPerMinute;
         }
         if (uri.endsWith("/ai/confirm") || uri.endsWith("/ai/confirm/batch")) {

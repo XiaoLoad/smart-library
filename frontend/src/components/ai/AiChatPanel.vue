@@ -341,8 +341,8 @@ const onConfirmBatch = async (card) => {
     card.result = res
     reportCardDecision(card, 'confirmed', true)
     // M10：批量结果内联在卡片上，不再追加回执文字气泡
-    // M8 确认续跑：批量办理完成后自动发起下一轮
-    continueAfterConfirm(`批量办理 ${res?.successCount ?? 0} 项成功`)
+    // M8 确认续跑：批量办理完成后自动发起下一轮，模型汇总或继续剩余步骤
+    continueAfterConfirm(`批量办理 ${res?.successCount ?? 0} 项成功`, { resumeTurnId: card.turnId })
   } catch (e) {
     const message = e?.message || '批量授权已失效，请重新发起该操作'
     const tokenInvalid = /失效|过期|已被处理|重新发起/.test(message)
@@ -357,10 +357,10 @@ const onCancelBatch = (card) => {
   if (!card || card.state !== 'pending') return
   stopConfirmCountdown(card)
   card.state = 'cancelled'
-  reportCardDecision(card, 'cancelled', true)
-  // 批量卡取消也必须回执给模型，否则模型误认为操作悬而未决而重发授权卡
-  continueAfterConfirm(card.title || '本批写操作', { rejected: true })
-}
+    reportCardDecision(card, 'cancelled', true)
+    // 批量卡取消也必须回执给模型，否则模型误认为操作悬而未决而重发授权卡
+    continueAfterConfirm(card.title || '本批写操作', { rejected: true, resumeTurnId: card.turnId })
+  }
 
 // M9 上报授权卡决策态（展示层记录，失败不影响主流程）。
 // anchor 是卡片在定稿正文里的位置：带着它，刷新后排回原处
@@ -775,6 +775,8 @@ const stopGenerate = () => {
     aiApi.cancelChat(currentConvId).catch(() => { /* 取消请求失败不影响本地收口：服务端那一轮会照常结束并落库 */ })
     expirePendingCards()
   }
+  // 用户刚停下，不该自动再起一轮：流结束前点完授权攒下的续跑一并作废
+  pendingConfirmContinue = null
   if (abortController) {
     abortController.abort()
     abortController = null
@@ -851,6 +853,8 @@ const openBookDetail = (b) => {
 
 // 面板流式串行：若卡片在模型收尾正文结束前被保存，先把回执暂存，流结束后自动续跑
 let pendingBookListReceipt = null
+// 同理，授权卡在流结束前就被全部点完时，续跑先暂存，流结束后自动发起
+let pendingConfirmContinue = null
 /** AI 书单卡片保存成功回执：以系统续跑身份把真实保存结果带回对话上下文（与助手页同款） */
 const onBookListSaved = async (payload) => {
   const receipt = payload?.receipt
@@ -884,10 +888,23 @@ const sendFollowUp = async (text) => {
 
 /**
  * M8 确认续跑：授权确认成功后自动发起的下一轮对话（面板内与助手页行为一致）。
+ * 拿得到轮次标识（resumeTurnId）就走服务端续跑：记忆由服务端恢复（含工具调用过程），
+ * 引导语也由服务端按回执生成。拿不到的——书单保存回执、升级前就有的旧消息——仍发固定文案，
+ * 模型从回执里读到结果后继续任务链。
  * M11 聚合续跑：本轮全部授权卡处理完毕才调用。
  */
-const continueAfterConfirm = async (toolSummary, { rejected = false } = {}) => {
-  if (generating.value || !currentConvId) return
+const continueAfterConfirm = async (toolSummary, { rejected = false, resumeTurnId } = {}) => {
+  if (!currentConvId) return
+  // 授权卡在流结束前就被全部点完：服务端要等本轮收尾才保存轮次状态，轮次标识也随 done 才下发，
+  // 现在发只会 404。面板一次只有一路流：先暂存，流结束后再续跑
+  if (generating.value) {
+    pendingConfirmContinue = { toolSummary, rejected, resumeTurnId }
+    return
+  }
+  if (resumeTurnId) {
+    await sendInternal(null, { resumeTurnId })
+    return
+  }
   // rejected：本轮授权被用户取消。必须把「已拒绝」明确回执给模型——
   // 否则模型读到「尚无成功回执的剩余项」会反复重发授权卡
   const guide = rejected
@@ -905,17 +922,20 @@ const maybeContinueAfterAllResolved = (msg, toolSummary) => {
   if (!cards.length || cards.some((c) => c.state === 'pending')) return
   const ok = cards.filter((c) => c.state === 'confirmed').length
   const skipped = cards.length - ok
+  // 凭这条回复的轮次标识走服务端续跑
+  const resumeTurnId = msg?.turnId
   // 全部被取消：走拒绝回执，防止模型误以为操作未完成而重发授权卡
   if (ok === 0) {
-    continueAfterConfirm(toolSummary, { rejected: true })
+    continueAfterConfirm(toolSummary, { rejected: true, resumeTurnId })
     return
   }
-  continueAfterConfirm(`${toolSummary}；本轮授权共 ${cards.length} 项：成功 ${ok} 项，跳过 ${skipped} 项`)
+  continueAfterConfirm(`${toolSummary}；本轮授权共 ${cards.length} 项：成功 ${ok} 项，跳过 ${skipped} 项`, { resumeTurnId })
 }
 
-const sendInternal = async (content, { continuation }) => {
+const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
   if (generating.value) return
-  lastUserText.value = continuation ? lastUserText.value : content
+  // 续跑轮没有用户原话：检索联动的用户文本沿用上一轮
+  lastUserText.value = continuation || resumeTurnId ? lastUserText.value : content
   // 建议追问「仅最新回答」：发新消息即清除全部旧 chips
   for (const m of messages.value) {
     if (m.followUps) m.followUps = null
@@ -923,7 +943,7 @@ const sendInternal = async (content, { continuation }) => {
   // 新一轮：重置检索联动候补与写操作标记
   pendingAiSearch = null
   turnHasWrite = false
-  turnWriteIntent = WRITE_INTENT_RE.test(content)
+  turnWriteIntent = WRITE_INTENT_RE.test(content || '')
 
   if (!currentConvId) {
     try {
@@ -936,8 +956,8 @@ const sendInternal = async (content, { continuation }) => {
     }
   }
 
-  // 推送用户消息（续跑轮引导语不显示用户气泡，避免伪造用户发言）
-  if (!continuation) {
+  // 推送用户消息（续跑轮不显示用户气泡，避免伪造用户发言：固定文案的续跑与服务端恢复记忆的续跑都算）
+  if (!continuation && !resumeTurnId) {
     messages.value.push({
       id: Date.now(),
       role: 'user',
@@ -992,13 +1012,16 @@ const sendInternal = async (content, { continuation }) => {
 
   try {
     const token = localStorage.getItem('library_token') || ''
-    const resp = await fetch('/api/ai/chat', {
+    // 授权续跑走独立端点：记忆与引导语都在服务端，这里只传要续跑的轮次标识
+    const resp = await fetch(resumeTurnId ? '/api/ai/chat/resume' : '/api/ai/chat', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ conversationId: currentConvId, content, continuation }),
+      body: JSON.stringify(resumeTurnId
+        ? { conversationId: currentConvId, turnId: resumeTurnId }
+        : { conversationId: currentConvId, content, continuation }),
       signal: abortController.signal,
     })
     const ct = resp.headers.get('content-type') || ''
@@ -1222,6 +1245,8 @@ const sendInternal = async (content, { continuation }) => {
             rows: Array.isArray(info.rows) ? info.rows : [],
             ttlSeconds: info.ttlSeconds || 120,
             conversationId: currentConvId,
+            // 签发这张卡的轮次：整批处理完后凭它发起服务端续跑
+            turnId: info.turnId || null,
             batchFlag: true,
             // pending: 等待确认 / submitting / confirmed / cancelled / expired / failed
             state: 'pending',
@@ -1289,6 +1314,16 @@ const sendInternal = async (content, { continuation }) => {
           msg.content = msg.content ? `${msg.content}\n\n${errTip}` : errTip
           msg.segments = renderMessageSegments(msg, { final: true })
         }
+        if (event === 'done') {
+          try {
+            const doneInfo = JSON.parse(data)
+            // 轮次标识与挂起标记：本轮被授权卡挂起时，授权全部处理完凭它发起服务端续跑
+            if (doneInfo?.turnId) {
+              msg.turnId = doneInfo.turnId
+              msg.suspended = doneInfo.suspended === true
+            }
+          } catch { /* 兼容旧格式 [DONE]：没有轮次标识，续跑退回固定文案 */ }
+        }
         // 流结束滚动定位：本轮有内联生成式卡片时滚到本轮第一张卡片，否则维持滚底
         if (event === 'done' && (msg.toolEvents || []).some((e) => e._inlineGen)) {
           scrollToFirstGenCard(msg)
@@ -1353,10 +1388,19 @@ const sendInternal = async (content, { continuation }) => {
       generating.value = false
       emitState(false, true)
     }
-    if (pendingBookListReceipt && !generating.value) {
-      const receipt = pendingBookListReceipt
-      pendingBookListReceipt = null
-      sendInternal(receipt, { continuation: true })
+    if (!generating.value) {
+      if (pendingConfirmContinue) {
+        const next = pendingConfirmContinue
+        pendingConfirmContinue = null
+        // 流结束前就处理完的授权不会留下待确认项，本轮也就没被挂起：没有可恢复的轮次时退回固定文案
+        const resumeTurnId = next.resumeTurnId || (assistantMsg?.suspended === true ? assistantMsg.turnId : null)
+        // 续跑流结束时它的 finally 会接着处理暂存的书单回执
+        continueAfterConfirm(next.toolSummary, { rejected: next.rejected, resumeTurnId })
+      } else if (pendingBookListReceipt) {
+        const receipt = pendingBookListReceipt
+        pendingBookListReceipt = null
+        sendInternal(receipt, { continuation: true })
+      }
     }
     if (assistantMsg) {
       assistantMsg.pending = false

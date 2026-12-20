@@ -24,4 +24,6 @@ public class PendingInteractionVo {
     private Integer ttlSeconds;
     @Schema(description = "签发时间（毫秒时间戳）")
     private Long createdAt;
+    @Schema(description = "签发这张卡的轮次标识：授权全部处理完后凭它发起续跑")
+    private String turnId;
 }

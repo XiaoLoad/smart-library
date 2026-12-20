@@ -7,6 +7,7 @@ import com.library.ai.chat.entity.AiConversation;
 import com.library.ai.chat.entity.AiMessage;
 import com.library.ai.chat.mapper.AiConversationMapper;
 import com.library.ai.chat.mapper.AiMessageMapper;
+import com.library.ai.chat.mapper.AiTurnStateMapper;
 import com.library.ai.model.AiConfig;
 import com.library.ai.model.AiModelFactory;
 import com.library.ai.tools.PermissionMode;
@@ -27,7 +28,7 @@ import java.util.List;
  * AI 会话与记忆服务（从 AiService 迁出）。
  * <p>
  * 职责域：会话 CRUD 与权限档位、历史消息加载（带缓存）、窗口记忆构建。
- * 只依赖会话/消息两个 Mapper 与 CacheManager，是 AI 域内依赖最少的组件。
+ * 只依赖会话/消息/轮次状态三个 Mapper 与 CacheManager，是 AI 域内依赖最少的组件。
  */
 @Slf4j
 @Service
@@ -50,6 +51,7 @@ public class AiSessionService {
 
     @Autowired private AiConversationMapper conversationMapper;
     @Autowired private AiMessageMapper messageMapper;
+    @Autowired private AiTurnStateMapper turnStateMapper;
     @Autowired private CacheManager cacheManager;
     @Autowired private AiModelFactory aiModelFactory;
 
@@ -106,6 +108,8 @@ public class AiSessionService {
             throw new BusinessException(403, "无权删除该会话");
         }
         messageMapper.deleteByConversationId(id);
+        // 被授权卡挂起的轮次状态一并清掉，不留无法续跑的孤儿记录
+        turnStateMapper.deleteByConversationId(id);
         conversationMapper.deleteById(id);
         evictMemory(id);
     }
@@ -142,18 +146,30 @@ public class AiSessionService {
 
     /** 从 DB 历史消息构建窗口记忆（仅纯文本 user/assistant）。渠道切换重跑时每轮重建。 */
     public ChatMemory buildMemory(List<AiMessage> history) {
-        ChatMemory memory = MessageWindowChatMemory.withMaxMessages(MAX_MEMORY_MESSAGES);
+        return buildMemory(history, MAX_MEMORY_MESSAGES);
+    }
+
+    /**
+     * 同上，窗口大小可指定：授权续跑要装下被挂起那一轮的全部消息，用比普通轮更大的窗口。
+     */
+    public ChatMemory buildMemory(List<AiMessage> history, int maxMessages) {
+        ChatMemory memory = MessageWindowChatMemory.withMaxMessages(maxMessages);
         for (AiMessage m : history) {
-            if (m.getContent() == null || m.getContent().isBlank()) {
-                continue;
-            }
-            if ("user".equalsIgnoreCase(m.getRole())) {
-                memory.add(UserMessage.from(m.getContent()));
-            } else if ("assistant".equalsIgnoreCase(m.getRole())) {
-                memory.add(dev.langchain4j.data.message.AiMessage.from(m.getContent()));
-            }
+            addText(memory, m);
         }
         return memory;
+    }
+
+    /** 把一条落库消息按纯文本加进记忆（空白内容跳过，其它角色忽略） */
+    public void addText(ChatMemory memory, AiMessage m) {
+        if (m.getContent() == null || m.getContent().isBlank()) {
+            return;
+        }
+        if ("user".equalsIgnoreCase(m.getRole())) {
+            memory.add(UserMessage.from(m.getContent()));
+        } else if ("assistant".equalsIgnoreCase(m.getRole())) {
+            memory.add(dev.langchain4j.data.message.AiMessage.from(m.getContent()));
+        }
     }
 
     /**

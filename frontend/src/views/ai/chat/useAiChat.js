@@ -96,6 +96,9 @@ export function useAiChat() {
       if (pendingQueue[i].convId === convId) pendingQueue.splice(i, 1)
     }
   }
+  // 授权卡在流结束前就被全部点完的会话 → 待发起的续跑参数（key = 会话 ID），流结束后发出。
+  // 不进 pendingQueue：那是用户可见、可逐条取消的「待发消息」
+  const deferredResume = new Map()
   // 每路流一组上下文（随流结束置空）
   const streamCtxMap = new Map() // convId → { abortController, streamRenderer }
 
@@ -297,7 +300,11 @@ export function useAiChat() {
     const req = m._req
     await loadLatestPage(convId).catch(() => {})
     await restorePendingCards(convId)
-    if (req?.continuation) {
+    if (req?.resumeTurnId) {
+      // 服务端续跑失败后的重试：那一轮的状态已经被取走，不能再续跑一次，
+      // 退回固定文案的续跑——模型仍能从落库的系统回执里读到执行结果
+      await sendInternal('授权处理已完成。请逐项核对历史回执：已成功的项不要重复办理；若全部完成，请逐项列出单号汇总。', { continuation: true, convId })
+    } else if (req?.continuation) {
       await sendInternal(req.content, { continuation: true, convId })
     } else if (!req?.content) {
       return
@@ -358,6 +365,8 @@ export function useAiChat() {
           rows: Array.isArray(p.rows) ? p.rows : [],
           ttlSeconds: p.ttlSeconds || 60,
           conversationId: convId,
+          // 签发这张卡的轮次：授权全部处理完后凭它发起服务端续跑
+          turnId: p.turnId || null,
           // 「本轮其余同类授权一并确认」的勾选状态（只限本轮已弹出的卡）
           applyToTurn: false,
           state: 'pending',
@@ -365,6 +374,8 @@ export function useAiChat() {
           error: '',
         }
         target.confirmCards.push(card)
+        // 聚合续跑认的是这条回复上的轮次标识（见 maybeContinueAfterAllResolved）
+        if (!target.turnId && p.turnId) target.turnId = p.turnId
         startConfirmCountdown(card)
       }
       // 恢复出的卡片排在回答末尾：分段视图要重算才看得到
@@ -485,6 +496,7 @@ export function useAiChat() {
       streamCtxMap.delete(id)
       convStates.delete(id)
       cancelQueued(id)
+      deferredResume.delete(id)
       await aiApi.deleteConversation(id)
       const idx = conversations.value.findIndex((c) => c.id === id)
       if (idx >= 0) conversations.value.splice(idx, 1)
@@ -593,7 +605,7 @@ export function useAiChat() {
     const idx = pendingQueue.findIndex((q) => q.convId === convId)
     if (idx < 0) return
     const next = pendingQueue.splice(idx, 1)[0]
-    await sendInternal(next.content, { continuation: !!next.continuation, convId })
+    await sendInternal(next.content, { continuation: !!next.continuation, convId, resumeTurnId: next.resumeTurnId })
   }
 
   /** 停止生成（只作用于当前会话，其他会话的后台流不受影响），并清掉它的排队消息 */
@@ -604,6 +616,7 @@ export function useAiChat() {
     aiApi.cancelChat(convId).catch(() => { /* 取消请求失败不影响本地收口：服务端那一轮会照常结束并落库 */ })
     streamCtxMap.get(convId)?.abortController?.abort()
     cancelQueued(convId)
+    deferredResume.delete(convId)
     expirePendingCards(convId)
     // 流状态复位交给 sendInternal 的 finally 统一收口
   }
@@ -728,7 +741,9 @@ export function useAiChat() {
       card.result = res
       reportCardDecision(card, 'confirmed', card.conversationId, true)
       // 批量办理完成后自动发起下一轮，模型汇总或继续剩余步骤
-      continueAfterConfirm(`批量办理 ${res?.successCount ?? 0} 项成功`, { convId: card.conversationId })
+      continueAfterConfirm(`批量办理 ${res?.successCount ?? 0} 项成功`, {
+        convId: card.conversationId, resumeTurnId: card.turnId,
+      })
     } catch (e) {
       const message = e?.message || '批量授权已失效，请重新发起该操作'
       const tokenInvalid = /失效|过期|已被处理|重新发起/.test(message)
@@ -744,7 +759,9 @@ export function useAiChat() {
     stopConfirmCountdown(card)
     card.state = 'cancelled'
     reportCardDecision(card, 'cancelled', card.conversationId, true)
-    continueAfterConfirm(card.title || '本批写操作', { rejected: true, convId: card.conversationId })
+    continueAfterConfirm(card.title || '本批写操作', {
+      rejected: true, convId: card.conversationId, resumeTurnId: card.turnId,
+    })
   }
 
   // 授权过期：卡片保留并说明发生过什么，而非凭空消失
@@ -789,10 +806,23 @@ export function useAiChat() {
 
   /**
    * 确认续跑：授权处理完成后自动发起的下一轮对话。
-   * 引导语以系统续跑身份发送（不显示用户气泡），模型从回执里读到结果后继续任务链。
+   * 拿得到轮次标识（resumeTurnId）就走服务端续跑：记忆由服务端恢复（含工具调用过程），
+   * 引导语也由服务端按回执生成。拿不到的——书单保存回执、升级前就有的旧消息——仍发固定文案，
+   * 模型从回执里读到结果后继续任务链。
    * rejected：本轮授权被取消时必须明确回执，否则模型读到「尚无成功回执的剩余项」会反复重发授权卡
    */
-  const continueAfterConfirm = async (toolSummary, { rejected = false, convId } = {}) => {
+  const continueAfterConfirm = async (toolSummary, { rejected = false, convId, resumeTurnId, resumeMsg } = {}) => {
+    const target = convId ?? currentConvId.value
+    // 授权卡在流结束前就被全部点完：服务端要等本轮收尾才保存轮次状态，轮次标识也随 done 才下发，
+    // 现在发只会 404，同一会话两路流还会抢写历史。等流结束再续跑，发起时从所属回复上取轮次标识
+    if (target !== null && streamingMap.has(target)) {
+      deferredResume.set(target, { toolSummary, rejected, resumeTurnId, resumeMsg })
+      return
+    }
+    if (resumeTurnId) {
+      await sendInternal(null, { resumeTurnId, convId })
+      return
+    }
     const guide = rejected
       ? `本轮的授权请求（${toolSummary}）已被用户取消，所有操作均未执行。用户已明确拒绝本次办理，禁止再发起任何授权卡或写操作工具调用；请简短回应已按用户要求取消，并可询问是否需要其他帮助。`
       : `授权处理已完成（${toolSummary}）。请逐项核对历史回执：已成功的项不要重复办理；已被用户取消的项是用户明确拒绝，禁止再次发起授权；仅当剩余项是因授权过期未执行时，才可为它们重新发起授权；若全部完成，请逐项列出单号汇总。`
@@ -805,12 +835,16 @@ export function useAiChat() {
     if (!cards.length || cards.some((c) => c.state === 'pending')) return
     const ok = cards.filter((c) => c.state === 'confirmed').length
     const skipped = cards.length - ok
+    // 凭这条回复的轮次标识走服务端续跑；刷新后恢复的卡由 restorePendingCards 把轮次标识补到消息上
+    const resumeTurnId = msg?.turnId
     // 全部被取消：走拒绝回执，防止模型误以为操作未完成而重发授权卡
     if (ok === 0) {
-      continueAfterConfirm(toolSummary, { rejected: true, convId })
+      continueAfterConfirm(toolSummary, { rejected: true, convId, resumeTurnId, resumeMsg: msg })
       return
     }
-    continueAfterConfirm(`${toolSummary}；本轮授权共 ${cards.length} 项：成功 ${ok} 项，跳过 ${skipped} 项`, { convId })
+    continueAfterConfirm(`${toolSummary}；本轮授权共 ${cards.length} 项：成功 ${ok} 项，跳过 ${skipped} 项`, {
+      convId, resumeTurnId, resumeMsg: msg,
+    })
   }
 
   /** 把视口带到待确认的授权卡上（输入区「去确认」入口） */
@@ -875,7 +909,7 @@ export function useAiChat() {
     }, 500)
   }
 
-  const sendInternal = async (content, { continuation, convId: explicitConvId, branchGroupKey } = {}) => {
+  const sendInternal = async (content, { continuation, convId: explicitConvId, branchGroupKey, resumeTurnId } = {}) => {
     // 目标会话由显式 convId 决定（排队发出 / 授权续跑各自的会话），未给出时用当前会话；
     // 目标会话与当前视图解耦，切换不影响已发起的流
     let convId = explicitConvId ?? currentConvId.value
@@ -903,8 +937,8 @@ export function useAiChat() {
     const conv = conversations.value.find((c) => c.id === convId)
     const isFirstMsg = !conv || conv.title === '新对话' || !conv.title
 
-    // 续跑轮的引导语不显示用户气泡，避免伪造用户发言
-    if (!continuation) {
+    // 续跑轮不显示用户气泡，避免伪造用户发言：固定文案的 continuation 与服务端恢复记忆的续跑（resumeTurnId）都算
+    if (!continuation && !resumeTurnId) {
       st.messages.push({
         id: Date.now(),
         conversationId: convId,
@@ -968,7 +1002,7 @@ export function useAiChat() {
       // 错误 / 中断（独立于正文，供组件渲染成带「重试」的提示行）
       error: null,
       // 本轮请求参数（出错重试时按原样重发）
-      _req: { content, continuation: !!continuation, branchGroupKey },
+      _req: { content, continuation: !!continuation, branchGroupKey, resumeTurnId },
       createTime: new Date().toISOString(),
     })
     st.messages.push(assistantMsg)
@@ -1205,7 +1239,7 @@ export function useAiChat() {
             if (!hit) scrollToBottom()
           })
         }
-        if (isFirstMsg && conv) {
+        if (isFirstMsg && conv && content) {
           conv.title = content.length > 20 ? content.substring(0, 20) + '…' : content
         }
         // done 事件回传本轮 user 消息的真实落库 id（本地推送的是临时 id）；
@@ -1213,12 +1247,18 @@ export function useAiChat() {
         try {
           const doneInfo = JSON.parse(data)
           if (doneInfo?.userMessageId) {
-            const localUserMsg = !continuation ? st.messages[st.messages.length - 2] : null
+            // 续跑轮没有本地用户气泡：回传的是被挂起那一轮的用户消息 id，不去改别的消息
+            const localUserMsg = !continuation && !resumeTurnId ? st.messages[st.messages.length - 2] : null
             if (localUserMsg && localUserMsg.role === 'user') {
               localUserMsg.id = doneInfo.userMessageId
               localUserMsg._fromHistory = true
               loadBranchInfo(localUserMsg)
             }
+          }
+          // 轮次标识与挂起标记：本轮被授权卡挂起时，授权全部处理完凭它发起服务端续跑
+          if (doneInfo?.turnId && assistantMsg) {
+            assistantMsg.turnId = doneInfo.turnId
+            assistantMsg.suspended = doneInfo.suspended === true
           }
         } catch { /* 兼容旧格式 [DONE]：没有分支导航，不影响对话 */ }
       } else if (event === 'followups') {
@@ -1277,6 +1317,8 @@ export function useAiChat() {
             rows: Array.isArray(info.rows) ? info.rows : [],
             ttlSeconds: info.ttlSeconds || 120,
             conversationId: convId,
+            // 签发这张卡的轮次：整批处理完后凭它发起服务端续跑
+            turnId: info.turnId || null,
             batchFlag: true,
             state: 'pending',
             result: null,
@@ -1327,19 +1369,22 @@ export function useAiChat() {
 
     try {
       const token = localStorage.getItem('library_token') || ''
-      const resp = await fetch('/api/ai/chat', {
+      // 授权续跑走独立端点：记忆与引导语都在服务端，这里只传要续跑的轮次标识
+      const resp = await fetch(resumeTurnId ? '/api/ai/chat/resume' : '/api/ai/chat', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          conversationId: convId,
-          content,
-          continuation,
-          // 分支轮携带原轮的分组标识（新消息落库到同组，前端分支导航据此聚合）
-          branchGroupKey: branchGroupKey || undefined,
-        }),
+        body: JSON.stringify(resumeTurnId
+          ? { conversationId: convId, turnId: resumeTurnId }
+          : {
+            conversationId: convId,
+            content,
+            continuation,
+            // 分支轮携带原轮的分组标识（新消息落库到同组，前端分支导航据此聚合）
+            branchGroupKey: branchGroupKey || undefined,
+          }),
         signal: abortController.signal,
       })
 
@@ -1412,8 +1457,18 @@ export function useAiChat() {
         closeReasoning(assistantMsg)
         assistantMsg._timelineRunning = false
       }
-      // 本会话还有排队消息时自动发出下一条
-      flushQueue(convId)
+      // 流结束前授权卡就被全部点完：接着发起这一轮的续跑，它结束后由其 finally 清出排队消息
+      const deferred = deferredResume.get(convId)
+      if (deferred) {
+        deferredResume.delete(convId)
+        // 流结束前就处理完的授权不会留下待确认项，本轮也就没被挂起：没有可恢复的轮次时退回固定文案
+        const resumeTurnId = deferred.resumeTurnId
+          || (deferred.resumeMsg?.suspended === true ? deferred.resumeMsg.turnId : null)
+        continueAfterConfirm(deferred.toolSummary, { rejected: deferred.rejected, convId, resumeTurnId })
+      } else {
+        // 本会话还有排队消息时自动发出下一条
+        flushQueue(convId)
+      }
     }
   }
 
@@ -1426,6 +1481,7 @@ export function useAiChat() {
     }
     streamCtxMap.clear()
     streamingMap.clear()
+    deferredResume.clear()
     for (const [, st] of convStates) {
       st.messages.forEach((m) => {
         for (const c of m.confirmCards || []) stopConfirmCountdown(c)

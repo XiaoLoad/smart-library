@@ -95,6 +95,7 @@ public class AiService {
     @Autowired private com.library.ai.tools.AiToolGateway aiToolGateway;
     @Autowired private AiBranchService aiBranchService;
     @Autowired private RagRetriever ragRetriever;
+    @Autowired private AiTurnStateService aiTurnStateService;
     @Autowired private AiConfirmService aiConfirmService;
     @Autowired private AiBatchConfirmService aiBatchConfirmService;
     @Autowired private AiAgentTraceService traceService;
@@ -173,6 +174,24 @@ public class AiService {
      *                       与兄弟分支共用分支导航
      */
     public SseEmitter chat(Long conversationId, String content, boolean continuation, String branchGroupKey) {
+        return chat(conversationId, content, continuation, branchGroupKey, null);
+    }
+
+    /**
+     * 授权续跑：恢复被授权卡挂起的那一轮，接着往下生成（事件流与普通对话相同）。
+     * <p>
+     * 记忆与引导语由服务端准备（见 {@link AiTurnStateService#consume}）：不落库用户消息，
+     * 也不占 {@code continuation} 的续跑计数——那条路径留给书单保存回执与拿不到轮次标识的旧消息。
+     * 挂起的轮次在对话流程的前期校验（会话归属、渠道可用）通过之后才被取走：取走是条件更新，
+     * 先取走再因校验失败退出，这一轮就没法再续跑了。
+     */
+    public SseEmitter resumeChat(Long conversationId, String turnId) {
+        return chat(conversationId, null, false, null,
+                () -> aiTurnStateService.consume(turnId, conversationId, CurrentUser.get().getUserId()));
+    }
+
+    private SseEmitter chat(Long conversationId, String content, boolean continuation, String branchGroupKey,
+                            java.util.function.Supplier<AiTurnStateService.ResumePlan> resumePlan) {
         CurrentUser cu = CurrentUser.get();
         AiConversation conv = conversationMapper.selectById(conversationId);
         if (conv == null) {
@@ -199,6 +218,11 @@ public class AiService {
             throw new BusinessException(400, "AI 助手未启用：请管理员在「系统设置 · AI 渠道」中添加并启用渠道");
         }
 
+        // 授权续跑：前面的校验都通过了，才把挂起的轮次取走。续跑不落库用户消息，
+        // 发给模型的用户侧文本是服务端按回执生成的引导语
+        AiTurnStateService.ResumePlan resume = resumePlan == null ? null : resumePlan.get();
+        String prompt = resume == null ? content : resume.guide();
+
         // 1. 加载历史纯文本消息（优先读缓存；工具中间态不入 DB）。
         // 每轮渠道尝试由 RoundStarter 用 buildMemory(history) 重建记忆：失败的尝试可能已把 user 消息写入旧 memory
         List<com.library.ai.chat.entity.AiMessage> history = loadHistory(conversationId);
@@ -210,7 +234,7 @@ public class AiService {
         com.library.ai.chat.entity.AiMessage userMsg = new com.library.ai.chat.entity.AiMessage();
         userMsg.setConversationId(conversationId);
         userMsg.setRole("user");
-        userMsg.setContent(continuation ? CONTINUATION_PREFIX + content : content);
+        userMsg.setContent(continuation ? CONTINUATION_PREFIX + prompt : prompt);
         // M10：续跑引导语是内部机制消息，对 UI 隐藏（模型历史仍可见）
         if (continuation) {
             userMsg.setVisibility("hidden");
@@ -218,13 +242,20 @@ public class AiService {
         if (branchGroupKey != null && !branchGroupKey.isBlank()) {
             userMsg.setGroupKey(branchGroupKey);
         }
-        userMsg.setCreateTime(LocalDateTime.now());
-        messageMapper.insert(userMsg);
-        evictMemory(conversationId);
+        if (resume == null) {
+            userMsg.setCreateTime(LocalDateTime.now());
+            messageMapper.insert(userMsg);
+            evictMemory(conversationId);
+        } else {
+            // 授权续跑沿用被挂起那一轮的用户消息：落库的回答与它同属一轮、同属一个分支组
+            userMsg.setId(resume.baseMessageId());
+            userMsg.setGroupKey(resume.groupKey());
+        }
 
-        // M6a：本次对话的轨迹收集器（工具序列、决策旁白、门禁/降级标记、耗时、token）
+        // M6a：本次对话的轨迹收集器（工具序列、决策旁白、门禁/降级标记、耗时、token）。
+        // 授权续跑记的是被挂起那一轮的原始提问
         AiAgentTraceService.Collector trace = traceService.newCollector(
-                conversationId, cu.getUserId(), cu.getUserType(), content);
+                conversationId, cu.getUserId(), cu.getUserType(), resume == null ? content : resume.originalQuery());
 
         // B2：授权审计回调绑定到当轮轨迹（asked/decided 事件对）。
         // asked 在流内触发（写内存收集器，随轨迹统一落库）；
@@ -277,8 +308,10 @@ public class AiService {
         String displayName = (me != null && me.getRealName() != null && !me.getRealName().isBlank())
                 ? me.getRealName()
                 : (cu.getUsername() != null && !cu.getUsername().isBlank() ? cu.getUsername() : "用户");
-        boolean needsTitle = conv.getTitle() == null || conv.getTitle().isBlank()
-                || "新对话".equals(conv.getTitle());
+        // 授权续跑的回答落在被挂起的那一轮里，不参与起标题
+        boolean needsTitle = resume == null
+                && (conv.getTitle() == null || conv.getTitle().isBlank()
+                || "新对话".equals(conv.getTitle()));
 
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         // M10：登记会话级通道，确认执行后可按会话推送 tool_result（授权卡原地更新）
@@ -566,6 +599,8 @@ public class AiService {
         java.util.concurrent.atomic.AtomicBoolean produced = new java.util.concurrent.atomic.AtomicBoolean(false);
         // 当前尝试的候选下标（onError 回调里据此取下一个候选）
         java.util.concurrent.atomic.AtomicInteger candidateIdx = new java.util.concurrent.atomic.AtomicInteger(0);
+        // 当前这次尝试用的记忆：本轮结束时要从里面切出本轮新增的消息（挂起续跑用，见 TurnFinalizer）
+        java.util.concurrent.atomic.AtomicReference<ChatMemory> currentMemory = new java.util.concurrent.atomic.AtomicReference<>();
 
         // 本轮收尾：正常完成与用户中途停止共用同一段落库逻辑（停止时已生成的部分同样落库，带停止标记）。
         // 收尾权由 AiTurnControl 把关，两方同时到达时只有一方执行，另一方空转。
@@ -578,21 +613,29 @@ public class AiService {
                     return;
                 }
                 AiTurnRegistry.unregister(conversationId, turn);
-                persistAnswer(response == null ? null : fallbackText(response), false);
+                Long answerId = persistAnswer(response == null ? null : fallbackText(response), false);
                 // M6a：记录 token 用量并落库轨迹
                 recordTokenUsage(trace, response);
                 traceService.save(trace);
                 // M7：batch 档——本轮收集到的写操作在 done 前合并成一张批量卡统一请求确认。
                 // confirm 档已在收集时逐项推卡（emitSingleConfirm），此处跳过
+                String batchToken = null;
                 if (!batchItems.isEmpty() && mode == PermissionMode.BATCH) {
-                    emitBatchConfirm(emitter, conversationId, cu.getUserId(), batchItems);
+                    batchToken = emitBatchConfirm(emitter, conversationId, cu.getUserId(), trace.getTurnId(), batchItems);
                 }
+                boolean suspended = suspendIfPending(answerId, batchToken);
                 try {
                     // A2：done 事件回传本轮 user 消息的落库 id——前端本地消息是
                     // Date.now() 临时 id，凭它查分支必 404；拿到真实 id 后前端
-                    // 才能正确拉分支导航/编辑重发/重新生成
+                    // 才能正确拉分支导航/编辑重发/重新生成。
+                    // turnId / suspended：本轮被授权卡挂起时，前端凭它们在授权处理完后发起续跑；
+                    // 续跑轮没有新落库的用户消息，回传的是被挂起那一轮的用户消息 id
+                    Map<String, Object> donePayload = new java.util.LinkedHashMap<>();
+                    donePayload.put("userMessageId", userMsg.getId());
+                    donePayload.put("turnId", trace.getTurnId());
+                    donePayload.put("suspended", suspended);
                     sendQuietly(emitter, SseEmitter.event().name("done")
-                            .data(objectMapper.writeValueAsString(Map.of("userMessageId", userMsg.getId()))));
+                            .data(objectMapper.writeValueAsString(donePayload)));
                 } catch (IOException e) {
                     // 忽略
                 }
@@ -651,13 +694,52 @@ public class AiService {
             }
 
             /**
+             * 本轮结束仍有待确认的授权：保存本轮消息并挂起，等用户处理完授权后续跑（见 AiTurnStateService）。
+             * 挂起与否如实回传给前端：保存失败时前端退回固定文案的续跑方式。
+             *
+             * @param answerId   本轮落库的助手消息 id；没有落库时为 null
+             * @param batchToken batch 档本轮签发的批次令牌；没有则为 null
+             * @return 是否已挂起
+             */
+            private boolean suspendIfPending(Long answerId, String batchToken) {
+                int pending = aiConfirmService.countPendingTurn(trace.getTurnId());
+                if (batchToken != null && aiBatchConfirmService.isPending(batchToken)) {
+                    pending++;
+                }
+                if (pending == 0) {
+                    return false;
+                }
+                String question = resume == null ? content : resume.originalQuery();
+                ChatMemory memory = currentMemory.get();
+                com.library.ai.chat.entity.AiTurnState state = new com.library.ai.chat.entity.AiTurnState();
+                state.setTurnId(trace.getTurnId());
+                state.setConversationId(conversationId);
+                state.setUserId(cu.getUserId());
+                state.setGroupKey(userMsg.getGroupKey());
+                state.setBaseMessageId(userMsg.getId());
+                // 本轮没有落库的回答时，回执从用户消息之后算起
+                state.setLastMessageId(answerId != null ? answerId : userMsg.getId());
+                // 这条任务链上已经续跑过的次数：续跑之后再次挂起就加一，超限后拒绝再续跑
+                state.setChainDepth(resume == null ? 0 : resume.nextDepth());
+                state.setPendingCount(pending);
+                state.setUserQuery(question == null ? null
+                        : question.length() > 500 ? question.substring(0, 500) : question);
+                state.setMessagesJson(AiTurnStateService.toMessagesJson(
+                        AiTurnStateService.sliceTurnMessages(memory.messages(), prompt)));
+                state.setStatus(AiTurnStateService.STATUS_SUSPENDED);
+                return aiTurnStateService.suspend(state);
+            }
+
+            /**
              * 回答定稿与落库。
              *
              * @param fallbackText 取不到流式正文时退回用的最终响应文本（可为 null）
              * @param cancelled    是否为用户中途停止：是则不发版面事件（连接多半已断）、正文加停止标记，
              *                     也不拿它起会话标题
+             * @return 落库的助手消息 id；正文为空没有落库时为 null
              */
-            private void persistAnswer(String fallbackText, boolean cancelled) {
+            private Long persistAnswer(String fallbackText, boolean cancelled) {
+                Long answerId = null;
                 // 流都结束了还没等到图书检索：挂起的分类卡片不是前置步骤，照常出卡片
                 resolveCategory.accept(true);
                 // 落库正文 = 本轮全部轮次的文字（含工具轮之前写下的引导语），按卡片位置分段消毒后拼回，
@@ -760,6 +842,7 @@ public class AiService {
                     // 本轮引用的知识库来源一并落库：历史消息据此重建可点击的引用角标
                     aiMsg.setRagSources(ragSources.toJson(objectMapper));
                     messageMapper.insert(aiMsg);
+                    answerId = aiMsg.getId();
                     evictMemory(conversationId);
                 }
                 // 首条消息自动生成标题。被停止的那一轮不起标题：半句话不适合当标题，留给下一轮
@@ -769,6 +852,7 @@ public class AiService {
                             : content;
                     conversationMapper.updateTitle(conversationId, title);
                 }
+                return answerId;
             }
         }
 
@@ -782,8 +866,10 @@ public class AiService {
                 trace.recordAttempt("try:" + idx + ":" + aiModelFactory.channelLabel(cfg));
                 OpenAiStreamingChatModel model = aiModelFactory.getOrBuildModel(cfg);
                 // 请求级记忆：持有完整工具调用上下文（含 tool_calls/tool 结果），不落库；
-                // 渠道切换重跑时重建，失败的尝试可能已把 user 消息写入旧 memory
-                ChatMemory roundMemory = buildMemory(history);
+                // 渠道切换重跑时重建，失败的尝试可能已把 user 消息写入旧 memory。
+                // 授权续跑的记忆由 AiTurnStateService 恢复（轮前历史 + 被挂起那一轮 + 系统回执），同样每次重建
+                ChatMemory roundMemory = resume == null ? buildMemory(history) : resume.memory().get();
+                currentMemory.set(roundMemory);
                 AiServices<LibraryAssistant> serviceBuilder = AiServices.builder(LibraryAssistant.class)
                         .streamingChatModel(model)
                         .chatMemory(roundMemory)
@@ -805,7 +891,7 @@ public class AiService {
                 LibraryAssistant assistant = serviceBuilder.build();
 
                 try {
-                    assistant.chat(content)
+                    assistant.chat(prompt)
                             .onIntermediateResponse(response -> {
                                 if (turn.isCancelled()) {
                                     return;
@@ -1216,9 +1302,11 @@ public class AiService {
      * 把本轮收集到的全部写操作合并为一张批量卡：rows 汇总各项明细，客户端只拿
      * 一个批次令牌；确认时服务端按顺序执行全部操作并逐项回报结果。
      * 推送失败时作废批次，避免「前端没收到卡、批次却在服务端存活」的悬挂状态。
+     *
+     * @return 签发的批次令牌；推送失败（批次已作废）时为 null
      */
-    private void emitBatchConfirm(SseEmitter emitter, Long conversationId, Long userId,
-                                  List<AiBatchConfirmService.BatchItem> items) {
+    private String emitBatchConfirm(SseEmitter emitter, Long conversationId, Long userId, String turnId,
+                                    List<AiBatchConfirmService.BatchItem> items) {
         String token = null;
         try {
             token = aiBatchConfirmService.issue(userId, conversationId, items);
@@ -1229,19 +1317,24 @@ public class AiService {
             payload.put("title", "批量授权（" + items.size() + " 项操作）");
             payload.put("rows", AiBatchConfirmService.mergeRows(items));
             payload.put("ttlSeconds", 120);
+            // 签发这张卡的轮次：整批处理完后前端凭它发起续跑
+            payload.put("turnId", turnId);
             sendQuietly(emitter, SseEmitter.event().name("batch_confirm")
                     .data(objectMapper.writeValueAsString(payload)));
         } catch (IOException e) {
             if (token != null) {
                 aiBatchConfirmService.revoke(token);
+                token = null;
                 log.warn("[AI] 批量授权卡推送失败，批次已作废");
             }
         } catch (Exception e) {
             if (token != null) {
                 aiBatchConfirmService.revoke(token);
+                token = null;
             }
             log.warn("[AI] 批量授权卡序列化失败: {}", e.getMessage());
         }
+        return token;
     }
 
     /**

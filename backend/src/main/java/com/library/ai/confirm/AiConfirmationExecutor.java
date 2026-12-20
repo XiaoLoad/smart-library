@@ -3,6 +3,7 @@ package com.library.ai.confirm;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.library.ai.chat.AiSessionService;
 import com.library.ai.chat.AiSseSessionRegistry;
+import com.library.ai.chat.AiTurnStateService;
 import com.library.ai.tools.AiToolGateway;
 import com.library.common.exception.BusinessException;
 import lombok.extern.slf4j.Slf4j;
@@ -69,8 +70,8 @@ public class AiConfirmationExecutor {
         Object result = aiToolGateway.executeConfirmed(userId, pc.toolName(), args);
         @SuppressWarnings("unchecked")
         Map<String, Object> map = (Map<String, Object>) result;
-        // M8 确认续跑：把执行结果落库为助手摘要消息。前端确认成功后以 continuation
-        // 标记发起下一轮对话，模型从历史读到本条结果后继续未完成的任务链
+        // M8 确认续跑：把执行结果落库为系统回执。用户处理完本轮全部授权后，
+        // 前端调续跑接口，服务端把回执补进被挂起那一轮的记忆，模型据此继续任务链
         if (conversationId != null) {
             persistConfirmOutcome(conversationId, pc.toolName(), map, pc.token());
         }
@@ -208,12 +209,15 @@ public class AiConfirmationExecutor {
      * 落库为 assistant 角色而非伪造 user 消息：避免历史里出现用户没说过的话；
      * 内容是「系统回执」式的中性陈述（做了什么 + 结果如何），模型据此判断
      * 任务链剩余步骤，且不会把回执当成用户的新指令。
+     * <p>
+     * 续跑时这些回执会被补进恢复的记忆，服务端也按它们统计成功、取消的数量来生成引导语
+     * （见 AiTurnStateService#buildGuide），所以措辞里的「结果：成功/失败」「用户已取消」不要随意改。
      */
     private void persistConfirmOutcome(Long conversationId, String toolName, Map<String, Object> result,
                                        String token) {
         try {
             boolean success = Boolean.TRUE.equals(result.get("success"));
-            StringBuilder sb = new StringBuilder("[系统回执] 写操作已完成执行。");
+            StringBuilder sb = new StringBuilder(AiTurnStateService.RECEIPT_PREFIX + " 写操作已完成执行。");
             sb.append("工具：").append(toolName).append("；结果：").append(success ? "成功" : "失败").append("。");
             Object msg = result.get("message");
             if (msg != null && !str(msg, "").isBlank()) {
@@ -258,6 +262,27 @@ public class AiConfirmationExecutor {
     }
 
     /**
+     * 用户取消授权时落一条回执。没有它，续跑的模型只看到「尚无成功回执的剩余项」，
+     * 会把用户刚拒绝的操作再发一次授权卡。
+     */
+    private void persistCancelReceipt(Long conversationId, String toolName, String title) {
+        try {
+            com.library.ai.chat.entity.AiMessage m = new com.library.ai.chat.entity.AiMessage();
+            m.setConversationId(conversationId);
+            m.setRole("assistant");
+            m.setContent(AiTurnStateService.RECEIPT_PREFIX + "用户已取消，未执行。工具：" + toolName
+                    + (title == null || title.isBlank() ? "" : "；标题：" + title)
+                    + "。这一项操作没有执行：用户已明确拒绝，不要再为它发起授权。");
+            m.setVisibility("hidden");
+            m.setCreateTime(LocalDateTime.now());
+            messageMapper.insert(m);
+            aiSessionService.evictMemory(conversationId);
+        } catch (Exception e) {
+            log.warn("[AI] 取消回执落库失败 conversationId={}: {}", conversationId, e.getMessage());
+        }
+    }
+
+    /**
      * M9：把授权卡的决策态存入会话最新一条助手消息的快照通道，
      * 历史消息据此重建只读授权卡。pending 态不落库（刷新即失效是安全语义），
      * 仅记录已成事实的决策：confirmed / cancelled / expired / failed。
@@ -274,17 +299,18 @@ public class AiConfirmationExecutor {
                                    boolean batch, String token, Integer anchor) {
         // 取消决策时同步作废服务端令牌：否则令牌存活期内刷新页面，
         // pendingInteractions 会把已取消的卡恢复成可点击的待确认卡
+        boolean revoked = false;
         if ("cancelled".equalsIgnoreCase(decision) && token != null && !token.isBlank()) {
-            if (batch) {
-                aiBatchConfirmService.revoke(token);
-            } else {
-                aiConfirmService.revoke(token);
-            }
+            revoked = batch ? aiBatchConfirmService.revoke(token) : aiConfirmService.revoke(token);
         }
         // 会话归属校验：只能给自己的会话记录（需查询会话归属）
         Long ownerId = aiSessionService.ownerUserId(conversationId);
         if (ownerId == null || !ownerId.equals(userId)) {
             return;
+        }
+        // 作废成功才落回执：续跑的模型要看到「这一项用户拒绝了」，否则会把它当成剩余项重新发卡
+        if (revoked) {
+            persistCancelReceipt(conversationId, batch ? "batch" : tool, title);
         }
         List<com.library.ai.chat.entity.AiMessage> history = aiSessionService.loadHistory(conversationId);
         com.library.ai.chat.entity.AiMessage target = null;

@@ -144,14 +144,29 @@ public class AiBatchConfirmService {
         return pb;
     }
 
-    /** 用户取消时作废批次 */
-    public void revoke(String token) {
+    /**
+     * 用户取消时作废批次。
+     *
+     * @return true 表示批次原本待确认、现已作废；批次不存在或已被处理返回 false
+     */
+    public boolean revoke(String token) {
         if (token != null) {
             PendingBatch pb = pending.remove(token);
             if (pb != null) {
                 fireDecided(token, pb.conversationId(), "cancelled");
+                return true;
             }
         }
+        return false;
+    }
+
+    /** 批次是否仍待确认（没过期、没被确认、取消或作废）：对话结束时据此判断这一轮要不要挂起等续跑 */
+    public boolean isPending(String token) {
+        if (token == null || token.isBlank()) {
+            return false;
+        }
+        PendingBatch pb = pending.get(token);
+        return pb != null && System.currentTimeMillis() - pb.createdAt() <= BATCH_TTL_SECONDS * 1000L;
     }
 
     private void purgeExpired() {

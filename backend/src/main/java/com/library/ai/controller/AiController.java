@@ -9,6 +9,7 @@ import com.library.ai.dto.AiCardDecisionRequest;
 import com.library.ai.dto.AiChatRequest;
 import com.library.ai.dto.AiConfirmRequest;
 import com.library.ai.dto.AiMessagePageVo;
+import com.library.ai.dto.AiResumeRequest;
 import com.library.ai.dto.BatchConfirmResultVo;
 import com.library.ai.dto.BranchSiblingsVo;
 import com.library.ai.dto.PendingInteractionVo;
@@ -145,6 +146,22 @@ public class AiController {
     }
 
     /**
+     * 授权续跑（SSE）：用户处理完一轮的全部授权卡后调用，事件流与普通对话相同。
+     * <p>
+     * 服务端恢复被挂起那一轮的记忆（含工具调用与结果）、补上之后的系统回执，
+     * 再以按回执生成的引导语让模型继续任务链；不落库用户消息。
+     * done 载荷同普通对话：{userMessageId（被挂起那一轮的用户消息 id）, turnId, suspended}。
+     */
+    @Operation(summary = "授权续跑（SSE）",
+            description = "恢复被授权卡挂起的那一轮并继续生成，事件流与 /ai/chat 相同。"
+                    + "该轮已被恢复过返回 409；这条任务链的续跑次数达到上限返回 429；"
+                    + "被挂起的那一轮已切到其他分支返回 409。仅本人会话可续跑。")
+    @PostMapping(value = "/chat/resume", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter resumeChat(@Valid @RequestBody AiResumeRequest req) {
+        return aiService.resumeChat(req.getConversationId(), req.getTurnId());
+    }
+
+    /**
      * 停止生成：取消会话当前正在进行的一轮。
      * <p>
      * 前端点「停止生成」时除断开 SSE 外还要调它——只断开连接的话，服务端的模型流会照常跑完。
@@ -269,6 +286,7 @@ public class AiController {
             item.setRows(pc.rows() == null ? List.of() : pc.rows());
             item.setTtlSeconds(60);
             item.setCreatedAt(pc.createdAt());
+            item.setTurnId(pc.turnId());
             list.add(item);
         }
         return Result.success(list);
