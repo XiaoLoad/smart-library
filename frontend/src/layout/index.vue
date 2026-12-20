@@ -253,6 +253,7 @@ const MENU_SECTIONS = [
     { title: '读者', path: '/user/list', icon: 'user', roles: [3] },
   ]},
   { title: '服务', items: [
+    { title: '我的书单', path: '/booklist', icon: 'bookmark', roles: [1, 2] },
     { title: 'AI 助手', path: '/ai/chat', icon: 'sparkles', roles: ALL },
     { title: '公告', path: '/announce/list', icon: 'bell', roles: ALL },
     // 读者的账户入口（管理员从顶栏进，且其系统设置里已有账户安全）

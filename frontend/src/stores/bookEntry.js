@@ -20,6 +20,8 @@ export const ENTRY_SOURCES = {
   AI_ASSISTANT: 'AiAssistant',
   /** 全局 AI 悬浮球面板内 GenUI 图书卡 */
   AI_PANEL: 'AiPanel',
+  /** 书单详情页内的书目卡片 */
+  BOOKLIST: 'BookListDetail',
 }
 
 /** AI 来源集合：返回后需要恢复 AI 对话上下文 */
@@ -50,13 +52,18 @@ export const useBookEntryStore = defineStore('bookEntry', {
         case ENTRY_SOURCES.DETAIL_SIMILAR:
           // 详情互跳不提供面包屑回跳（会形成详情链），仍展示书架默认项
           return { title: '馆藏图书', path: '/book/list' }
+        case ENTRY_SOURCES.BOOKLIST:
+          return { title: '书单详情', path: s.fromPath || '/booklist' }
         default:
           return { title: '馆藏图书', path: '/book/list' }
       }
     },
-    /** 侧栏高亮菜单：来源是仪表盘时高亮概览，其余高亮馆藏图书 */
-    activeMenu: (s) =>
-      s.fromName === ENTRY_SOURCES.DASHBOARD_RECOMMEND ? '/dashboard' : '/book/list',
+    /** 侧栏高亮菜单：来源是仪表盘时高亮概览，书单来源高亮我的书单，其余高亮馆藏图书 */
+    activeMenu: (s) => {
+      if (s.fromName === ENTRY_SOURCES.DASHBOARD_RECOMMEND) return '/dashboard'
+      if (s.fromName === ENTRY_SOURCES.BOOKLIST) return '/booklist'
+      return '/book/list'
+    },
   },
   actions: {
     /** 点击来源卡片进入详情时登记 */

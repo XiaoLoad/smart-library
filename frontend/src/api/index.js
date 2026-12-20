@@ -91,6 +91,22 @@ export const recommendApi = {
   similar: (bookId, limit = 6) => get(`/recommend/similar/${bookId}`, { limit }),
 }
 
+// 读者书单（仅教师/学生可用；AI 生成只返回预览，保存走 create）
+const BOOK_LIST_AI_TIMEOUT_MS = 60000
+export const bookListApi = {
+  // 传 bookId 时每个书单会带 containsBook，供「加入书单」弹窗判断
+  list: (bookId) => get('/booklist/list', bookId != null ? { bookId } : {}),
+  detail: (id) => get(`/booklist/${id}`),
+  create: (data) => post('/booklist', data),
+  update: (id, data) => service.put(`/booklist/${id}`, data),
+  remove: (id) => service.delete(`/booklist/${id}`),
+  addItems: (id, data) => post(`/booklist/${id}/items`, data),
+  removeItem: (id, itemId) => service.delete(`/booklist/${id}/items/${itemId}`),
+  reorder: (id, data) => service.put(`/booklist/${id}/order`, data),
+  // 模型生成导读可能较慢，单独放宽超时（axios 默认 10s 不够）
+  generateAi: (data) => post('/ai/booklist/generate', data, { timeout: BOOK_LIST_AI_TIMEOUT_MS }),
+}
+
 // AI
 // 注：流式对话 SSE 不走 axios（不支持流式解析），在 chat.vue 内用 fetch+ReadableStream 实现
 export const aiApi = {

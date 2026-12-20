@@ -54,6 +54,7 @@
                 :loading="borrowing"
                 @click="onBorrow"
               >{{ book.availableCount === 0 ? '暂无可借' : '借阅此书' }}</el-button>
+              <el-button class="act-btn act-btn-sub" @click="addToListVisible = true">加入书单</el-button>
               <p v-if="quota" class="act-tip">本学期剩余可借 {{ quota.remaining }} 本</p>
             </template>
           </div>
@@ -147,6 +148,13 @@
       :categories="categories"
       @success="loadDetail"
     />
+
+    <!-- 加入书单弹窗（仅读者可用） -->
+    <AddToBookListDialog
+      v-model="addToListVisible"
+      :book-id="book?.id"
+      :book-title="book?.title"
+    />
   </div>
 </template>
 
@@ -162,6 +170,7 @@ import { useBookEntryStore, ENTRY_SOURCES } from '@/stores/bookEntry'
 import BorrowCodeDialog from '@/components/BorrowCodeDialog.vue'
 import BookFormDialog from '@/components/BookFormDialog.vue'
 import RecommendStrip from '@/components/RecommendStrip.vue'
+import AddToBookListDialog from '@/components/booklist/AddToBookListDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -180,6 +189,7 @@ const codeVisible = ref(false)
 const codeData = ref({ borrowNo: '', pickupDeadline: '', bookTitle: '', qrPayload: '' })
 
 const editVisible = ref(false)
+const addToListVisible = ref(false)
 
 const categoryName = computed(() => {
   if (!book.value?.categoryId) return ''
@@ -513,6 +523,7 @@ onMounted(async () => {
 .plate-actions { text-align: center; }
 
 .act-btn { width: 100%; }
+.act-btn-sub { margin-top: var(--space-2); margin-left: 0 !important; }
 
 .act-tip {
   margin: 8px 0 0;

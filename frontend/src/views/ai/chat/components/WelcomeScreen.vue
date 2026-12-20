@@ -42,6 +42,7 @@ const lead = computed(() => (isAdmin.value
 
 // 读者与管理员可用的工具不同，建议提问各给一套
 const READER_PROMPTS = [
+  { text: '根据我的借阅记录生成一份书单', cat: '书单' },
   { text: '我当前借了哪些书？', cat: '借阅' },
   { text: '查找哲学类图书', cat: '馆藏' },
   { text: '本月借阅最多的书是什么？', cat: '排行' },
