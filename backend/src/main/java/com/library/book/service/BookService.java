@@ -191,4 +191,26 @@ public class BookService {
     public int restoreAvailable(Long bookId, int count) {
         return bookMapper.increaseAvailable(bookId, count);
     }
+
+    /**
+     * 按 ID 批量取图书（含已下架）。
+     * 书单等模块需要保留历史条目并展示下架状态，因此不走「仅在架」过滤。
+     */
+    public List<Book> getByIds(java.util.Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return bookMapper.selectByIds(List.copyOf(ids));
+    }
+
+    /**
+     * 在架图书关键词检索（书名/作者/ISBN），按入库倒序取前 limit 条。
+     * 供 AI 书单主题召回等需要「只从馆藏取候选」的场景使用。
+     */
+    public List<Book> searchOnShelf(String keyword, int limit) {
+        if (keyword == null || keyword.isBlank() || limit <= 0) {
+            return List.of();
+        }
+        return bookMapper.selectList(keyword.trim(), null).stream().limit(limit).toList();
+    }
 }

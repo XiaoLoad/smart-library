@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.library.booklist.mapper.BookListMapper">
+
+    <resultMap id="bookListMap" type="com.library.booklist.entity.BookList">
+        <id property="id" column="id"/>
+        <result property="userId" column="user_id"/>
+        <result property="title" column="title"/>
+        <result property="description" column="description"/>
+        <result property="source" column="source"/>
+        <result property="guide" column="guide"/>
+        <result property="generationMeta" column="generation_meta"/>
+        <result property="createTime" column="create_time"/>
+        <result property="updateTime" column="update_time"/>
+    </resultMap>
+
+    <resultMap id="stageMap" type="com.library.booklist.entity.BookListStage">
+        <id property="id" column="id"/>
+        <result property="booklistId" column="booklist_id"/>
+        <result property="name" column="name"/>
+        <result property="goal" column="goal"/>
+        <result property="sortOrder" column="sort_order"/>
+        <result property="createTime" column="create_time"/>
+    </resultMap>
+
+    <resultMap id="itemMap" type="com.library.booklist.entity.BookListItem">
+        <id property="id" column="id"/>
+        <result property="booklistId" column="booklist_id"/>
+        <result property="stageId" column="stage_id"/>
+        <result property="bookId" column="book_id"/>
+        <result property="sortOrder" column="sort_order"/>
+        <result property="reason" column="reason"/>
+        <result property="createTime" column="create_time"/>
+    </resultMap>
+
+    <select id="selectByUserId" resultMap="bookListMap">
+        SELECT * FROM booklists
+        WHERE user_id = #{userId}
+        ORDER BY update_time DESC, id DESC
+    </select>
+
+    <select id="selectById" resultMap="bookListMap">
+        SELECT * FROM booklists WHERE id = #{id}
+    </select>
+
+    <select id="countByUserId" resultType="int">
+        SELECT COUNT(*) FROM booklists WHERE user_id = #{userId}
+    </select>
+
+    <insert id="insert" parameterType="com.library.booklist.entity.BookList" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO booklists (user_id, title, description, source, guide, generation_meta, create_time, update_time)
+        VALUES (#{userId}, #{title}, #{description}, #{source}, #{guide}, #{generationMeta}, NOW(), NOW())
+    </insert>
+
+    <update id="updateInfo" parameterType="com.library.booklist.entity.BookList">
+        UPDATE booklists
+        SET title = #{title}, description = #{description}, guide = #{guide}, update_time = NOW()
+        WHERE id = #{id}
+    </update>
+
+    <update id="touchUpdateTime">
+        UPDATE booklists SET update_time = NOW() WHERE id = #{id}
+    </update>
+
+    <delete id="deleteByIdAndUser">
+        DELETE FROM booklists WHERE id = #{id} AND user_id = #{userId}
+    </delete>
+
+    <select id="selectStagesByListIds" resultMap="stageMap">
+        SELECT * FROM booklist_stages
+        WHERE booklist_id IN
+        <foreach collection="listIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY booklist_id, sort_order, id
+    </select>
+
+    <select id="selectStagesByListId" resultMap="stageMap">
+        SELECT * FROM booklist_stages
+        WHERE booklist_id = #{listId}
+        ORDER BY sort_order, id
+    </select>
+
+    <select id="selectStageById" resultMap="stageMap">
+        SELECT * FROM booklist_stages WHERE id = #{id}
+    </select>
+
+    <insert id="insertStage" parameterType="com.library.booklist.entity.BookListStage"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO booklist_stages (booklist_id, name, goal, sort_order, create_time)
+        VALUES (#{booklistId}, #{name}, #{goal}, #{sortOrder}, NOW())
+    </insert>
+
+    <update id="updateStage" parameterType="com.library.booklist.entity.BookListStage">
+        UPDATE booklist_stages
+        SET name = #{name}, goal = #{goal}, sort_order = #{sortOrder}
+        WHERE id = #{id} AND booklist_id = #{booklistId}
+    </update>
+
+    <select id="selectItemsByListIds" resultMap="itemMap">
+        SELECT * FROM booklist_items
+        WHERE booklist_id IN
+        <foreach collection="listIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY booklist_id, stage_id, sort_order, id
+    </select>
+
+    <select id="selectItemsByListId" resultMap="itemMap">
+        SELECT * FROM booklist_items
+        WHERE booklist_id = #{listId}
+        ORDER BY stage_id, sort_order, id
+    </select>
+
+    <select id="selectItemById" resultMap="itemMap">
+        SELECT * FROM booklist_items WHERE id = #{id}
+    </select>
+
+    <!-- 并发添加同一本书时由 uk_booklist_book 兜底：冲突行忽略，调用方按影响行数统计实际新增 -->
+    <insert id="insertItemIgnore" parameterType="com.library.booklist.entity.BookListItem">
+        INSERT IGNORE INTO booklist_items (booklist_id, stage_id, book_id, sort_order, reason, create_time)
+        VALUES (#{booklistId}, #{stageId}, #{bookId}, #{sortOrder}, #{reason}, NOW())
+    </insert>
+
+    <update id="updateItemStageAndOrder">
+        UPDATE booklist_items
+        SET stage_id = #{stageId}, sort_order = #{sortOrder}
+        WHERE id = #{id} AND booklist_id = #{booklistId}
+    </update>
+
+    <delete id="deleteItem">
+        DELETE FROM booklist_items WHERE id = #{id} AND booklist_id = #{booklistId}
+    </delete>
+
+    <select id="countByListId" resultType="int">
+        SELECT COUNT(*) FROM booklist_items WHERE booklist_id = #{listId}
+    </select>
+
+</mapper>
