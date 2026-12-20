@@ -51,6 +51,7 @@
   <suppress checks="MagicNumber" files="BorrowService\.java"/>
   <suppress checks="MagicNumber" files="PageClamp\.java"/>
   <suppress checks="MagicNumber" files="BookListLimits\.java"/>
+  <suppress checks="MagicNumber" files="AiLimits\.java"/>
   <suppress checks="MagicNumber" files="UserType\.java"/>
   <suppress checks="MagicNumber" files="AsyncConfig\.java"/>
   <suppress checks="MagicNumber" files="WebMvcConfig\.java"/>

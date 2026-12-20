@@ -93,8 +93,13 @@ public class AdminTools extends BaseLibraryTools {
 
     /**
      * 查询读者名录（管理员）。
+     * <p>
+     * 学号、工号、登录账号只返回掩码：工具返回会随对话发往模型渠道，读者编号属于
+     * 个人信息，没有必须原样带出去的理由；管理员需要完整编号时去读者管理页看。
      */
-    @Tool("【管理员】查询读者名录（教师/学生，不含管理员账号），可按姓名/学号/工号/登录账号关键词搜索，最多返回 15 条")
+    @Tool("【管理员】查询读者名录（教师/学生，不含管理员账号），可按姓名/学号/工号/登录账号关键词搜索，最多返回 15 条。"
+            + "返回的学号、工号、登录账号是掩码（只保留末 4 位），不要据此猜测或拼出完整编号；"
+            + "用户需要完整编号时，请其到读者管理页查看")
     public Map<String, Object> adminQueryUsers(@P("搜索关键词：姓名/学号/工号/登录账号片段，可省略") String keyword) {
         return withEvent("adminQueryUsers", "关键词：" + (keyword == null || keyword.isBlank() ? "无" : keyword), v -> {
             List<User> list = ctx.userMapper.selectList(blankToNull(keyword));
@@ -110,10 +115,10 @@ public class AdminTools extends BaseLibraryTools {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("id", u.getId());
                 m.put("realName", u.getRealName());
-                m.put("username", u.getUsername());
+                m.put("username", OutboundMasker.maskTail(u.getUsername()));
                 m.put("role", userTypeLabel(u.getUserType()));
-                m.put("studentNo", u.getStudentNo());
-                m.put("teacherNo", u.getTeacherNo());
+                m.put("studentNo", OutboundMasker.maskTail(u.getStudentNo()));
+                m.put("teacherNo", OutboundMasker.maskTail(u.getTeacherNo()));
                 m.put("department", u.getDepartment());
                 m.put("className", u.getClassName());
                 m.put("major", u.getMajor());
