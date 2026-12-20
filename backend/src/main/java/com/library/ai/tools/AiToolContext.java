@@ -10,6 +10,7 @@ import com.library.borrow.mapper.FineMapper;
 import com.library.notify.mapper.NotificationMapper;
 import com.library.user.mapper.UserMapper;
 import com.library.recommend.service.RecommendService;
+import com.library.ai.booklist.BookListAiService;
 import com.library.notify.service.NotificationService;
 import com.library.ops.service.StatsService;
 import com.library.book.service.CategoryService;
@@ -37,6 +38,7 @@ public class AiToolContext {
     public final StatsService statsService;
     public final NotificationService notificationService;
     public final RecommendService recommendService;
+    public final BookListAiService bookListAiService;
     public final ObjectMapper objectMapper;
 
     public AiToolContext(BorrowMapper borrowMapper,
@@ -52,6 +54,7 @@ public class AiToolContext {
                          StatsService statsService,
                          NotificationService notificationService,
                          RecommendService recommendService,
+                         BookListAiService bookListAiService,
                          ObjectMapper objectMapper) {
         this.borrowMapper = borrowMapper;
         this.bookMapper = bookMapper;
@@ -66,6 +69,7 @@ public class AiToolContext {
         this.statsService = statsService;
         this.notificationService = notificationService;
         this.recommendService = recommendService;
+        this.bookListAiService = bookListAiService;
         this.objectMapper = objectMapper;
     }
 }

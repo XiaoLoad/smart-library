@@ -64,6 +64,14 @@ public class RecommendService {
     // ============ 对外入口 ============
 
     /**
+     * 读者真实借阅的不同图书数是否达到协同过滤门槛。
+     * 供书单生成等调用方标注推荐策略，避免复制门槛常量导致口径漂移。
+     */
+    public boolean isCfEligible(int distinctReadBooks) {
+        return distinctReadBooks >= CF_MIN_HISTORY;
+    }
+
+    /**
      * 个性化推荐（仪表盘「为你推荐」）。
      * 行为足够走 ①+② 融合，否则降级 ③ 画像热门；全部失败再降全馆热门。
      */

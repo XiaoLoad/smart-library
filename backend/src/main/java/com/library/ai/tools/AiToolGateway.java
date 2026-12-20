@@ -15,6 +15,7 @@ import com.library.notify.mapper.NotificationMapper;
 import com.library.notify.service.NotificationService;
 import com.library.ops.service.StatsService;
 import com.library.recommend.service.RecommendService;
+import com.library.ai.booklist.BookListAiService;
 import com.library.security.CurrentUser;
 import com.library.user.mapper.UserMapper;
 import com.library.user.mapper.WechatAccountMapper;
@@ -45,6 +46,7 @@ public class AiToolGateway {
     @Autowired private StatsService statsService;
     @Autowired private NotificationService notificationService;
     @Autowired private RecommendService recommendService;
+    @Autowired private BookListAiService bookListAiService;
     @Autowired private ObjectMapper objectMapper;
 
     /** 构造工具依赖上下文 */
@@ -53,7 +55,7 @@ public class AiToolGateway {
                 borrowMapper, bookMapper, fineMapper, announcementMapper,
                 borrowLimitMapper, userMapper, categoryMapper, notificationMapper,
                 categoryService, borrowService, statsService, notificationService,
-                recommendService, objectMapper);
+                recommendService, bookListAiService, objectMapper);
     }
 
     /** 当前登录用户的类型（见 {@link UserType}，管理员为 {@link UserType#ADMIN}） */

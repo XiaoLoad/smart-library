@@ -45,6 +45,10 @@ public class RateLimitInterceptor implements HandlerInterceptor {
     @Value("${app.rate-limit.ai-asr-per-minute:12}")
     private int aiAsrPerMinute;
 
+    /** AI 书单生成接口每分钟最大请求数（会触发模型调用，需防刷） */
+    @Value("${app.rate-limit.ai-booklist-per-minute:5}")
+    private int aiBookListPerMinute;
+
     /** 限流窗口：key（用户ID或IP + 路径）→ 请求时间戳队列 */
     private final Map<String, Deque<Long>> windows = new ConcurrentHashMap<>();
 
@@ -82,6 +86,9 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         }
         if (uri.endsWith("/ai/asr/transcribe")) {
             return aiAsrPerMinute;
+        }
+        if (uri.endsWith("/ai/booklist/generate")) {
+            return aiBookListPerMinute;
         }
         return 0;
     }

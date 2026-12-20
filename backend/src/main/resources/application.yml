@@ -98,6 +98,7 @@ app:
     ai-chat-per-minute: 10
     ai-confirm-per-minute: 20
     ai-asr-per-minute: 12
+    ai-booklist-per-minute: 5
   # 模型请求/响应日志（打印完整 prompt 与工具结果，含个人借阅数据）
   # 安全默认关闭；仅 application-dev.yml 显式打开，生产禁止开启。
   ai:
