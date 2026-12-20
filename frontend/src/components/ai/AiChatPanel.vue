@@ -102,6 +102,7 @@
                   :card="seg.card"
                   :batch="!!(seg.card.batchFlag || seg.card.batch)"
                   :history="!!seg.card._fromHistory"
+                  :siblings="pendingSiblings(m, seg.card).length"
                   @confirm="onAuthConfirm(seg.card)"
                   @cancel="onAuthCancel(seg.card)"
                 />
@@ -257,6 +258,30 @@ const toolLabel = (name) => TOOL_LABELS[name] || name
 const onAuthConfirm = (card) => (card.batchFlag ? onConfirmBatch(card) : onConfirmWrite(card))
 const onAuthCancel = (card) => (card.batchFlag ? onCancelBatch(card) : onCancelWrite(card))
 
+// 同一条回复里与本卡同类（同工具）、仍待确认的其余卡：「本轮其余同类授权一并确认」的本地范围
+const pendingSiblings = (msg, card) =>
+  (msg?.confirmCards || []).filter((c) => c !== card && c.tool === card.tool && c.state === 'pending')
+
+/**
+ * 「本轮其余同类授权一并确认」的结果回填：服务端执行过的兄弟卡原地置为结果态并上报决策。
+ * 预置为办理中、但服务端没执行的（请求期间被单独点掉或已过期）退回待确认；
+ * 它们的倒计时没停过，按剩余时间继续走
+ */
+const applyAlsoConfirmed = (siblings, extra) => {
+  const items = Array.isArray(extra) ? extra : []
+  for (const item of items) {
+    const target = siblings.find((c) => c.token === item.token)
+    if (!target) continue
+    stopConfirmCountdown(target)
+    target.state = item.success === false ? 'failed' : 'confirmed'
+    target.result = { token: item.token, tool: target.tool, success: item.success !== false, message: item.message }
+    if (item.success === false) target.error = item.message || '执行失败'
+    reportCardDecision(target, target.state)
+  }
+  const done = new Set(items.map((i) => i.token))
+  siblings.filter((c) => !done.has(c.token)).forEach((c) => { c.state = 'pending' })
+}
+
 // 确认执行：回传令牌与会话 ID，参数由服务端保存，客户端无法篡改
 const onConfirmWrite = async (card) => {
   if (!card || card.state !== 'pending') return
@@ -264,15 +289,21 @@ const onConfirmWrite = async (card) => {
   card.state = 'submitting'
   // 记录卡片所属消息（M11 聚合续跑判断用）
   const ownerMsg = messages.value.find((m) => (m.confirmCards || []).includes(card))
+  // 勾了「一并确认」：同一条回复里同类待确认的卡先置为办理中，请求执行期间不能再被单独点一次
+  const siblings = card.applyToTurn === true ? pendingSiblings(ownerMsg, card) : []
+  siblings.forEach((c) => { c.state = 'submitting' })
   try {
-    const res = await aiApi.confirmWrite(card.token, card.tool, card.conversationId, card.alwaysAllow === true)
+    const res = await aiApi.confirmWrite(card.token, card.tool, card.conversationId, card.applyToTurn === true)
     card.state = 'confirmed'
     card.result = res
     reportCardDecision(card, 'confirmed')
+    applyAlsoConfirmed(siblings, res?.alsoConfirmed)
     // M10：结果内联在授权卡上（card.result），不再追加回执文字气泡
     // M11：全部卡处理完才发起一次续跑
     maybeContinueAfterAllResolved(ownerMsg, card.tool)
   } catch (e) {
+    // 主操作没成功时服务端不会执行兄弟卡：退回待确认
+    siblings.forEach((c) => { c.state = 'pending' })
     // 失败分类：令牌类失效（过期/已被处理/不匹配）→ expired；业务错误 → failed。
     // 令牌一次性，失败后原卡无法重试，两种状态都只说明结果，不一律谎称过期
     const message = e?.message || '授权已失效，请重新发起该操作'
@@ -1121,9 +1152,8 @@ const sendInternal = async (content, { continuation }) => {
             ttlSeconds: info.ttlSeconds || 60,
             // 确认请求回传，供服务端校验令牌与会话归属一致
             conversationId: currentConvId,
-            // M8「本会话始终允许」勾选状态
-            sessionAllow: info.sessionAllow === true,
-            alwaysAllow: false,
+            // 「本轮其余同类授权一并确认」的勾选状态（只限本轮已弹出的卡）
+            applyToTurn: false,
             // pending: 等待确认 / confirmed: 已确认 / cancelled: 用户取消 / expired: 已过期 / failed: 办理失败
             state: 'pending',
             result: null,

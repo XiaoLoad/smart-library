@@ -22,6 +22,6 @@ public class AiConfirmRequest {
     @Schema(description = "当前会话 ID（可选）：与令牌签发时的会话比对防跨会话重放；未传跳过该校验")
     private Long conversationId;
 
-    @Schema(description = "是否同时勾选「本会话始终允许该操作」；true 时确认后该工具在本会话不再弹卡")
-    private Boolean alwaysAllow;
+    @Schema(description = "是否同时勾选「本轮其余同类授权一并确认」；true 时同一轮里同工具、仍待确认的授权一并执行（仅限本轮已弹出的卡，不跨轮）")
+    private Boolean applyToTurn;
 }

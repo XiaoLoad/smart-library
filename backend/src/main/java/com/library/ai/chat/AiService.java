@@ -40,7 +40,6 @@ import com.library.ops.service.LibraryConfigService;
 import com.library.user.mapper.UserMapper;
 import com.library.ai.confirm.AiBatchConfirmService;
 import com.library.ai.confirm.AiConfirmService;
-import com.library.ai.confirm.AiSessionAllowService;
 import com.library.ai.model.AiConfig;
 import com.library.ai.model.AiModelFactory;
 import com.library.ai.prompt.AiPrompts;
@@ -108,7 +107,6 @@ public class AiService {
     @Autowired private RagIndexService ragIndexService;
     @Autowired private AiConfirmService aiConfirmService;
     @Autowired private AiBatchConfirmService aiBatchConfirmService;
-    @Autowired private AiSessionAllowService aiSessionAllowService;
     @Autowired private AiAgentTraceService traceService;
 
     /**
@@ -143,8 +141,6 @@ public class AiService {
      */
     public void deleteConversation(Long id) {
         aiSessionService.deleteConversation(id);
-        // M8：会话删除时清空其「始终允许」白名单
-        aiSessionAllowService.clearConversation(id);
     }
 
     // 流式对话
@@ -491,15 +487,14 @@ public class AiService {
                 emitPendingThought(emitter, thoughtBuffer, trace);
                 // M6a：门禁触发记入轨迹（安全事件的量化依据）
                 trace.markGate(toolName);
-                token = aiConfirmService.issue(cu.getUserId(), conversationId, toolName, args, title, rows);
+                token = aiConfirmService.issue(cu.getUserId(), conversationId, trace.getTurnId(),
+                        toolName, args, title, rows);
                 Map<String, Object> payload = new java.util.LinkedHashMap<>();
                 payload.put("token", token);
                 payload.put("tool", toolName);
                 payload.put("title", title);
                 payload.put("rows", rows == null ? List.of() : rows);
                 payload.put("ttlSeconds", 60);
-                // M8：本会话「始终允许」开关，前端渲染为授权卡上的勾选项
-                payload.put("sessionAllow", true);
                 sendQuietly(emitter, SseEmitter.event().name("confirm")
                         .data(objectMapper.writeValueAsString(payload)));
             } catch (IOException e) {
@@ -535,7 +530,8 @@ public class AiService {
                 String cardId = "c" + (seq + 1);
                 cardIds.add(cardId);
                 authSeqs.add(seq);
-                emitSingleConfirm(emitter, conversationId, cu.getUserId(), toolName, title, rows, args, seq, cardId);
+                emitSingleConfirm(emitter, conversationId, cu.getUserId(), trace.getTurnId(),
+                        toolName, title, rows, args, seq, cardId);
                 return cardId;
             }
             return null;
@@ -544,13 +540,6 @@ public class AiService {
         roleTools.setBatchCollector(batchCb);
         commonTools.setPermissionMode(mode);
         roleTools.setPermissionMode(mode);
-        // M8：会话白名单查询（授权卡「本会话始终允许」的放行依据）
-        BaseLibraryTools.SessionAllowChecker allowCb =
-                (convId, toolName) -> aiSessionAllowService.isAllowed(convId, toolName);
-        commonTools.setSessionAllowChecker(allowCb);
-        roleTools.setSessionAllowChecker(allowCb);
-        commonTools.setConversationId(conversationId);
-        roleTools.setConversationId(conversationId);
 
         // RAG：知识库启用且索引就绪时挂载检索增强；retriever 每请求构造以携带当前用户的可见范围（与渠道无关，构建一次复用）
         RetrievalAugmentor augmentor = buildAugmentor(admin);
@@ -1048,14 +1037,14 @@ public class AiService {
     }
 
     /**
-     * 执行用户已确认的写操作（支持「本会话始终允许」）。
+     * 执行用户已确认的写操作（支持「本轮其余同类授权一并确认」）。
      *
-     * @param alwaysAllow M8：true 时确认成功后把该工具登记进会话白名单，
-     *                    本会话后续同类写操作由门禁直接放行
+     * @param applyToTurn true 时主操作执行后，把同一轮、同一工具、仍待确认的其余授权一并执行，
+     *                    逐项结果放进返回值的 alsoConfirmed。范围只限本轮已弹出的卡，不跨轮放行
      */
     public Map<String, Object> confirmWrite(String token, Long userId, String toolName,
-                                            Long conversationId, boolean alwaysAllow) {
-        return aiConfirmationExecutor.confirmWrite(token, userId, toolName, conversationId, alwaysAllow);
+                                            Long conversationId, boolean applyToTurn) {
+        return aiConfirmationExecutor.confirmWrite(token, userId, toolName, conversationId, applyToTurn);
     }
 
     /**
@@ -1066,20 +1055,19 @@ public class AiService {
      * 卡片编号与数据卡共用（seq / cardId 随事件下发）：模型可在回答里用 [卡片 cN] 指定它的位置。
      * 推送失败时作废令牌，避免「前端没收到卡、令牌却在服务端存活」的悬挂状态。
      */
-    private void emitSingleConfirm(SseEmitter emitter, Long conversationId, Long userId,
+    private void emitSingleConfirm(SseEmitter emitter, Long conversationId, Long userId, String turnId,
                                    String toolName, String title,
                                    List<Map<String, String>> rows, Map<String, Object> args,
                                    int seq, String cardId) {
         String token = null;
         try {
-            token = aiConfirmService.issue(userId, conversationId, toolName, args, title, rows);
+            token = aiConfirmService.issue(userId, conversationId, turnId, toolName, args, title, rows);
             Map<String, Object> payload = new java.util.LinkedHashMap<>();
             payload.put("token", token);
             payload.put("tool", toolName);
             payload.put("title", title);
             payload.put("rows", rows == null ? List.of() : rows);
             payload.put("ttlSeconds", 60);
-            payload.put("sessionAllow", true);
             payload.put("seq", seq);
             payload.put("cardId", cardId);
             sendQuietly(emitter, SseEmitter.event().name("confirm")

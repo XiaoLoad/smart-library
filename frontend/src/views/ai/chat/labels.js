@@ -181,6 +181,13 @@ export const parseStoredCardDecisions = (snapshotsJson) => {
 
 /* ---------- 授权卡文案 ---------- */
 
+/** 同一条回复里与本卡同类（同工具）、仍待确认的其余卡：「本轮其余同类授权一并确认」的本地范围 */
+export const pendingSiblings = (msg, card) =>
+  (msg?.confirmCards || []).filter((c) => c !== card && c.tool === card.tool && c.state === 'pending')
+
+/** 上面那张卡的张数：只有还有同类待确认卡时，一并确认的勾选项才显示 */
+export const countPendingSiblings = (msg, card) => pendingSiblings(msg, card).length
+
 const AUTH_STATE_TEXT = {
   pending: '待确认',
   submitting: '办理中',

@@ -32,7 +32,6 @@ public class AiConfirmationExecutor {
 
     @Autowired private AiConfirmService aiConfirmService;
     @Autowired private AiBatchConfirmService aiBatchConfirmService;
-    @Autowired private AiSessionAllowService aiSessionAllowService;
     @Autowired private AiToolGateway aiToolGateway;
     @Autowired private AiSessionService aiSessionService;
     @Autowired private ObjectMapper objectMapper;
@@ -54,13 +53,13 @@ public class AiConfirmationExecutor {
     }
 
     /**
-     * 执行用户已确认的写操作（支持「本会话始终允许」）。
+     * 执行用户已确认的写操作（支持「本轮其余同类授权一并确认」）。
      *
-     * @param alwaysAllow M8：true 时确认成功后把该工具登记进会话白名单，
-     *                    本会话后续同类写操作由门禁直接放行
+     * @param applyToTurn true 时主操作执行后，把同一轮、同一工具、仍待确认的其余授权一并执行，
+     *                    逐项结果放进返回值的 alsoConfirmed。范围只限本轮已弹出的卡，不跨轮放行
      */
     public Map<String, Object> confirmWrite(String token, Long userId, String toolName,
-                                            Long conversationId, boolean alwaysAllow) {
+                                            Long conversationId, boolean applyToTurn) {
         AiConfirmService.PendingConfirm pc = aiConfirmService.consume(token, userId, toolName, conversationId);
         if (pc == null) {
             throw new BusinessException(400, "授权已失效或已被处理，请重新发起该操作");
@@ -70,17 +69,48 @@ public class AiConfirmationExecutor {
         Object result = aiToolGateway.executeConfirmed(userId, pc.toolName(), args);
         @SuppressWarnings("unchecked")
         Map<String, Object> map = (Map<String, Object>) result;
-        // M8：确认成功且用户勾选「始终允许」时登记会话白名单。
-        // 仅在执行成功后登记——失败的写操作不自动放行重试
-        if (alwaysAllow && conversationId != null && Boolean.TRUE.equals(map.get("success"))) {
-            aiSessionAllowService.allow(conversationId, pc.toolName());
-        }
         // M8 确认续跑：把执行结果落库为助手摘要消息。前端确认成功后以 continuation
         // 标记发起下一轮对话，模型从历史读到本条结果后继续未完成的任务链
         if (conversationId != null) {
             persistConfirmOutcome(conversationId, pc.toolName(), map, pc.token());
         }
-        return map;
+        Map<String, Object> out = new java.util.LinkedHashMap<>(map);
+        // 本轮同类一并确认放在主操作之后：主操作抛错就不会走到这里，兄弟卡保持待确认
+        if (applyToTurn) {
+            out.put("alsoConfirmed", confirmSiblings(pc, userId, conversationId));
+        }
+        return out;
+    }
+
+    /**
+     * 兄弟授权逐项执行：单项失败不影响其余（与批量授权同一口径），结果按令牌逐项回报，
+     * 前端据此把对应的卡原地更新为结果态。
+     */
+    private List<Map<String, Object>> confirmSiblings(AiConfirmService.PendingConfirm primary,
+                                                      Long userId, Long conversationId) {
+        List<Map<String, Object>> items = new ArrayList<>();
+        List<AiConfirmService.PendingConfirm> siblings = aiConfirmService.consumeSiblings(
+                primary.turnId(), userId, primary.toolName(), conversationId);
+        for (AiConfirmService.PendingConfirm sibling : siblings) {
+            Map<String, Object> item = new java.util.LinkedHashMap<>();
+            item.put("token", sibling.token());
+            item.put("title", sibling.title());
+            try {
+                Object result = aiToolGateway.executeConfirmed(userId, sibling.toolName(), sibling.args());
+                @SuppressWarnings("unchecked")
+                Map<String, Object> r = (Map<String, Object>) result;
+                item.put("success", Boolean.TRUE.equals(r.get("success")));
+                item.put("message", r.get("message"));
+                if (conversationId != null) {
+                    persistConfirmOutcome(conversationId, sibling.toolName(), r, sibling.token());
+                }
+            } catch (Exception e) {
+                item.put("success", false);
+                item.put("message", e.getMessage() == null ? "执行失败" : e.getMessage());
+            }
+            items.add(item);
+        }
+        return items;
     }
 
     /**

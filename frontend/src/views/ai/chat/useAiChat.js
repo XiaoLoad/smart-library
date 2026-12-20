@@ -21,6 +21,7 @@ import { applyLayout } from '@/utils/messageSegments'
 import { classifyAiError, describeWithAction, withRetry, AiErrorKind } from '@/utils/aiErrors'
 import {
   markInlineGen, parseStoredSnapshots, parseStoredCardDecisions, anchorTime, dayKey, toolLabel,
+  pendingSiblings,
 } from './labels'
 
 /** provide/inject 键：页面壳创建一份逻辑，子组件按需取用 */
@@ -356,8 +357,8 @@ export function useAiChat() {
           rows: Array.isArray(p.rows) ? p.rows : [],
           ttlSeconds: p.ttlSeconds || 60,
           conversationId: convId,
-          sessionAllow: true,
-          alwaysAllow: false,
+          // 「本轮其余同类授权一并确认」的勾选状态（只限本轮已弹出的卡）
+          applyToTurn: false,
           state: 'pending',
           result: null,
           error: '',
@@ -636,6 +637,26 @@ export function useAiChat() {
     }).catch(() => { /* 展示层记录失败不影响主流程 */ })
   }
 
+  /**
+   * 「本轮其余同类授权一并确认」的结果回填：服务端执行过的兄弟卡原地置为结果态并上报决策。
+   * 预置为办理中、但服务端没执行的（请求期间被单独点掉或已过期）退回待确认；
+   * 它们的倒计时没停过，按剩余时间继续走
+   */
+  const applyAlsoConfirmed = (siblings, extra) => {
+    const items = Array.isArray(extra) ? extra : []
+    for (const item of items) {
+      const target = siblings.find((c) => c.token === item.token)
+      if (!target) continue
+      stopConfirmCountdown(target)
+      target.state = item.success === false ? 'failed' : 'confirmed'
+      target.result = { token: item.token, tool: target.tool, success: item.success !== false, message: item.message }
+      if (item.success === false) target.error = item.message || '执行失败'
+      reportCardDecision(target, target.state, target.conversationId)
+    }
+    const done = new Set(items.map((i) => i.token))
+    siblings.filter((c) => !done.has(c.token)).forEach((c) => { c.state = 'pending' })
+  }
+
   // 确认执行：只回传令牌与会话 ID，参数由服务端保存，客户端无法篡改。
   // 令牌一次性，失败后原卡无法重试：令牌类失效 → expired，业务错误（如库存不足）→ failed
   const onConfirmWrite = async (card) => {
@@ -643,14 +664,20 @@ export function useAiChat() {
     stopConfirmCountdown(card)
     card.state = 'submitting'
     const ownerMsg = messages.value.find((m) => (m.confirmCards || []).includes(card))
+    // 勾了「一并确认」：同一条回复里同类待确认的卡先置为办理中，请求执行期间不能再被单独点一次
+    const siblings = card.applyToTurn === true ? pendingSiblings(ownerMsg, card) : []
+    siblings.forEach((c) => { c.state = 'submitting' })
     try {
-      const res = await aiApi.confirmWrite(card.token, card.tool, card.conversationId, card.alwaysAllow === true)
+      const res = await aiApi.confirmWrite(card.token, card.tool, card.conversationId, card.applyToTurn === true)
       card.state = 'confirmed'
       card.result = res
       reportCardDecision(card, 'confirmed', card.conversationId)
+      applyAlsoConfirmed(siblings, res?.alsoConfirmed)
       // 结果直接内联在卡上；全部卡处理完才发起一次续跑
       maybeContinueAfterAllResolved(ownerMsg, card.tool, card.conversationId)
     } catch (e) {
+      // 主操作没成功时服务端不会执行兄弟卡：退回待确认
+      siblings.forEach((c) => { c.state = 'pending' })
       const message = e?.message || '授权已失效，请重新发起该操作'
       const tokenInvalid = /失效|过期|已被处理|重新发起/.test(message)
       card.state = tokenInvalid ? 'expired' : 'failed'
@@ -1201,8 +1228,8 @@ export function useAiChat() {
             ttlSeconds: info.ttlSeconds || 60,
             // 确认请求回传，供服务端校验令牌与会话归属一致
             conversationId: convId,
-            sessionAllow: info.sessionAllow === true,
-            alwaysAllow: false,
+            // 「本轮其余同类授权一并确认」的勾选状态（只限本轮已弹出的卡）
+            applyToTurn: false,
             state: 'pending',
             result: null,
             error: '',

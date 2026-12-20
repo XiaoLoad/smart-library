@@ -23,9 +23,10 @@
     </dl>
 
     <div v-if="state === 'pending'" class="ac-auth-actions">
-      <label v-if="!batch" class="ac-auth-allow">
-        <input v-model="card.alwaysAllow" type="checkbox" />
-        <span>本会话始终允许此类操作</span>
+      <!-- 一并确认只在本轮还有同类待确认卡时才有意义；范围由服务端按轮次判定，不跨轮 -->
+      <label v-if="!batch && siblings > 0" class="ac-auth-allow">
+        <input v-model="card.applyToTurn" type="checkbox" />
+        <span>本轮其余同类授权一并确认（还有 {{ siblings }} 项）</span>
       </label>
       <div class="ac-auth-btns">
         <button type="button" class="ac-btn" @click="cancel">取消</button>
@@ -86,6 +87,8 @@ const props = defineProps({
   batch: { type: Boolean, default: false },
   /** 历史只读卡：决策已落库，刷新后重建 */
   history: { type: Boolean, default: false },
+  /** 同一条回复里同类（同工具）、仍待确认的其余卡数：大于 0 才显示「一并确认」 */
+  siblings: { type: Number, default: 0 },
 })
 
 const chat = inject(AiChatKey)

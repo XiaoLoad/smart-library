@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -55,6 +56,7 @@ public class AiConfirmService {
      * @param token        不透明令牌（客户端持有）
      * @param userId       发起授权的用户 ID
      * @param conversationId 所属会话 ID
+     * @param turnId       签发时所在的那一轮对话（轨迹的 turnId）；「本轮同类一并确认」只认它，不跨轮
      * @param toolName     待执行的写工具名
      * @param args         工具参数（服务端保存，客户端无法篡改）
      * @param argsDigest   参数摘要（用于二次校验，防止存储被意外篡改）
@@ -62,7 +64,7 @@ public class AiConfirmService {
      * @param rows         授权卡参数明细
      * @param createdAt    创建时间戳（毫秒）
      */
-    public record PendingConfirm(String token, Long userId, Long conversationId,
+    public record PendingConfirm(String token, Long userId, Long conversationId, String turnId,
                                  String toolName, Map<String, Object> args,
                                  String argsDigest, String title,
                                  List<Map<String, String>> rows, long createdAt) {
@@ -136,13 +138,14 @@ public class AiConfirmService {
      *
      * @param userId         发起用户
      * @param conversationId 会话 ID
+     * @param turnId         本轮对话标识（轨迹的 turnId），「本轮同类一并确认」按它圈定范围
      * @param toolName       写工具名
      * @param args           工具参数
      * @param title          授权卡标题
      * @param rows           授权卡参数明细
      * @return 不透明令牌（客户端只需回传它）
      */
-    public String issue(Long userId, Long conversationId, String toolName,
+    public String issue(Long userId, Long conversationId, String turnId, String toolName,
                         Map<String, Object> args, String title,
                         List<Map<String, String>> rows) {
         purgeExpired();
@@ -160,7 +163,7 @@ public class AiConfirmService {
                 ? Map.of()
                 : new java.util.TreeMap<>(args);
         String digest = digest(frozen);
-        pending.put(token, new PendingConfirm(token, userId, conversationId, toolName,
+        pending.put(token, new PendingConfirm(token, userId, conversationId, turnId, toolName,
                 frozen, digest, title, rows,
                 System.currentTimeMillis()));
         // B2：asked 审计——授权请求已发起（asked/decided 事件对的前半）
@@ -219,10 +222,51 @@ public class AiConfirmService {
             log.warn("[confirm] 参数摘要不匹配，疑似存储被篡改");
             return null;
         }
-        // 走到这里说明本次消费合法，移除令牌实现一次性语义
-        pending.remove(token);
+        // 走到这里说明本次消费合法，移除令牌实现一次性语义。
+        // 用「值匹配才移除」而不是先校验再删：「本轮同类一并确认」执行期间用户又点了其中一张卡，
+        // 两个请求会同时通过上面的校验，只有一个能移除成功，另一个拿不到授权——写操作不会执行两次
+        if (!pending.remove(token, pc)) {
+            log.warn("[confirm] 令牌已被并发消费: {}", token);
+            return null;
+        }
         fireDecided(token, pc.conversationId(), pc.toolName(), "allowed-once");
         return pc;
+    }
+
+    /**
+     * 「本轮其余同类授权一并确认」：取出并消费同一轮、同一工具、仍待确认的其余授权。
+     * <p>
+     * 只认签发时记下的 turnId：同一轮里弹出的卡用户都看得见，被一并确认的都在眼前；
+     * 不跨轮、不跨工具。主令牌由调用方先行消费，此时已不在待确认表里，不会被重复取出。
+     * 逐个走 {@link #consume} 的同一套校验（一次性、用户、会话、工具、摘要），
+     * 期间被用户单独点掉或已过期的兄弟令牌取不到，如实跳过。
+     *
+     * @param turnId        主授权所在的那一轮
+     * @param userId        当前登录用户
+     * @param toolName      与主授权相同的工具名
+     * @param conversationId 当前会话 ID
+     * @return 实际消费成功的兄弟授权；没有则返回空列表
+     */
+    public List<PendingConfirm> consumeSiblings(String turnId, Long userId, String toolName,
+                                                Long conversationId) {
+        List<PendingConfirm> siblings = new ArrayList<>();
+        if (turnId == null || turnId.isBlank() || toolName == null) {
+            return siblings;
+        }
+        // 先抄一份令牌清单再逐个消费：consume 会改动 pending，边遍历边删会漏项
+        List<String> tokens = new ArrayList<>();
+        for (PendingConfirm pc : pending.values()) {
+            if (turnId.equals(pc.turnId()) && toolName.equals(pc.toolName())) {
+                tokens.add(pc.token());
+            }
+        }
+        for (String token : tokens) {
+            PendingConfirm pc = consume(token, userId, toolName, conversationId);
+            if (pc != null) {
+                siblings.add(pc);
+            }
+        }
+        return siblings;
     }
 
     /**

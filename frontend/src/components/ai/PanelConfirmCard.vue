@@ -19,9 +19,10 @@
 
     <template v-if="!history">
       <div v-if="state === 'pending'" class="confirm-actions">
-        <label v-if="!batch" class="confirm-allow" title="勾选后本会话内同类写操作不再弹卡，直接执行">
-          <input v-model="card.alwaysAllow" type="checkbox" class="confirm-allow-box" />
-          <span>始终允许此类操作</span>
+        <!-- 一并确认只在本轮还有同类待确认卡时才有意义；范围由服务端按轮次判定，不跨轮 -->
+        <label v-if="!batch && siblings" class="confirm-allow" title="勾选后本轮里同类、仍待确认的授权一并执行，只限本轮">
+          <input v-model="card.applyToTurn" type="checkbox" class="confirm-allow-box" />
+          <span>本轮其余同类授权一并确认</span>
         </label>
         <button class="confirm-btn primary" @click="emit('confirm')">
           {{ batch ? `全部确认（${card.count} 项）` : '确认办理' }}
@@ -71,6 +72,8 @@ const props = defineProps({
   batch: { type: Boolean, default: false },
   /** 历史只读卡：决策已落库，刷新后重建 */
   history: { type: Boolean, default: false },
+  /** 同一条回复里同类（同工具）、仍待确认的其余卡数：大于 0 才显示「一并确认」 */
+  siblings: { type: Number, default: 0 },
 })
 const emit = defineEmits(['confirm', 'cancel'])
 
@@ -195,7 +198,7 @@ const eyebrow = computed(() => {
   font-size: var(--fs-caption, 12px);
   color: var(--color-text-tertiary, #9c958d);
 }
-/* M8 「始终允许」勾选项（面板紧凑版） */
+/* 「本轮同类一并确认」勾选项（面板紧凑版） */
 .confirm-allow {
   display: inline-flex;
   align-items: center;

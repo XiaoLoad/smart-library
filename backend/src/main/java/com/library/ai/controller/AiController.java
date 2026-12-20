@@ -175,17 +175,21 @@ public class AiController {
      * <p>
      * <b>只传令牌不传参数</b>：服务端按令牌中保存的原始参数执行，
      * 因此客户端无法篡改要执行的写操作内容。令牌一次性、60 秒过期。
+     * <p>
+     * applyToTurn 为 true 时，主操作执行后把<b>同一轮</b>里同工具、仍待确认的授权一并执行，
+     * 逐项结果在返回值的 alsoConfirmed 里。范围由服务端按签发时记下的轮次判定，只限本轮已弹出的卡。
      *
      * @param req 令牌与目标工具名
      * @return 工具执行结果
      */
     @Operation(summary = "确认执行写操作",
-            description = "授权卡「确认办理」的回调。只传令牌不传参数（服务端按令牌保存的原始参数执行，客户端无法篡改）；令牌一次性、60 秒过期。")
+            description = "授权卡「确认办理」的回调。只传令牌不传参数（服务端按令牌保存的原始参数执行，客户端无法篡改）；令牌一次性、60 秒过期。"
+                    + "applyToTurn=true 时同一轮里同工具、仍待确认的授权一并执行，逐项结果在 alsoConfirmed 里。")
     @PostMapping("/confirm")
     public Result<Map<String, Object>> confirm(@Valid @RequestBody AiConfirmRequest req) {
         CurrentUser cu = CurrentUser.get();
         Map<String, Object> result = aiService.confirmWrite(req.getToken(), cu.getUserId(), req.getTool(),
-                req.getConversationId(), Boolean.TRUE.equals(req.getAlwaysAllow()));
+                req.getConversationId(), Boolean.TRUE.equals(req.getApplyToTurn()));
         return Result.success(result);
     }
 

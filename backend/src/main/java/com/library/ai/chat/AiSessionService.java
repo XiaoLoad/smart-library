@@ -108,7 +108,6 @@ public class AiSessionService {
         messageMapper.deleteByConversationId(id);
         conversationMapper.deleteById(id);
         evictMemory(id);
-        // M8：会话删除时清空其「始终允许」白名单
     }
 
     /**

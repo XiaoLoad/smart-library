@@ -19,7 +19,13 @@
     <div v-if="segments.length" class="ac-assist-body" @click="onBodyClick">
       <template v-for="(seg, si) in segments" :key="si">
         <div v-if="seg.type === 'text'" class="markdown" v-html="seg.html"></div>
-        <AuthCard v-else-if="seg.card.kind === 'auth'" :card="seg.card" :batch="!!seg.card.batchFlag" :history="!!seg.card._fromHistory" />
+        <AuthCard
+          v-else-if="seg.card.kind === 'auth'"
+          :card="seg.card"
+          :batch="!!seg.card.batchFlag"
+          :history="!!seg.card._fromHistory"
+          :siblings="countPendingSiblings(m, seg.card)"
+        />
         <GenCard v-else :card="seg.card" />
       </template>
     </div>
@@ -73,6 +79,7 @@ import { AiChatKey } from '../useAiChat'
 import { useSpeech } from '../useSpeech'
 import { handleCodeCopyClick } from '@/utils/markdown'
 import { stripCardMarkers } from '@/utils/messageSegments'
+import { countPendingSiblings } from '../labels'
 
 const props = defineProps({
   m: { type: Object, required: true },

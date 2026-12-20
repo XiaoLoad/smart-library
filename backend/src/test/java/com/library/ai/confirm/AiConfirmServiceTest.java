@@ -42,8 +42,9 @@ class AiConfirmServiceTest {
         });
     }
 
+    /** 主授权：用户 1、会话 10、第 turn-1 轮的 applyBorrow */
     private String issue() {
-        return service.issue(1L, 10L, "applyBorrow",
+        return service.issue(1L, 10L, "turn-1", "applyBorrow",
                 Map.of("bookTitle", "围城"), "借阅《围城》", List.of());
     }
 
@@ -99,7 +100,7 @@ class AiConfirmServiceTest {
         AiConfirmService.PendingConfirm pc = getPending(token);
         // 以同一 token 重登一条 createdAt 在 61 秒前的记录（TTL=60s），构造过期令牌
         replacePending(token, new AiConfirmService.PendingConfirm(
-                pc.token(), pc.userId(), pc.conversationId(), pc.toolName(),
+                pc.token(), pc.userId(), pc.conversationId(), pc.turnId(), pc.toolName(),
                 pc.args(), pc.argsDigest(), pc.title(), pc.rows(),
                 System.currentTimeMillis() - 61_000L));
 
@@ -140,7 +141,7 @@ class AiConfirmServiceTest {
         AiConfirmService.PendingConfirm pc = getPending(token);
         // 以同一 token 重登一条 args 被篡改的记录（摘要基于原参数，校验应拒绝）
         replacePending(token, new AiConfirmService.PendingConfirm(
-                pc.token(), pc.userId(), pc.conversationId(), pc.toolName(),
+                pc.token(), pc.userId(), pc.conversationId(), pc.turnId(), pc.toolName(),
                 Map.of("bookTitle", "被篡改的书"), pc.argsDigest(), pc.title(), pc.rows(),
                 pc.createdAt()));
         assertThat(service.consume(token, 1L, "applyBorrow", 10L)).isNull();
@@ -148,12 +149,61 @@ class AiConfirmServiceTest {
     }
 
     @Test
+    @DisplayName("本轮同类一并确认：同轮同工具的待确认授权一并消费，其他轮与其他工具不动")
+    void consumeSiblingsTakesOnlySameTurnAndTool() {
+        String primary = issue();
+        String sibling = service.issue(1L, 10L, "turn-1", "applyBorrow",
+                Map.of("bookTitle", "活着"), "借阅《活着》", List.of());
+        String otherTurn = service.issue(1L, 10L, "turn-2", "applyBorrow",
+                Map.of("bookTitle", "许三观卖血记"), "借阅《许三观卖血记》", List.of());
+        String otherTool = service.issue(1L, 10L, "turn-1", "renewMyBorrow",
+                Map.of("borrowNo", "BR1"), "续借《围城》", List.of());
+
+        // 主令牌先行消费，再一并确认本轮其余同类
+        assertThat(service.consume(primary, 1L, "applyBorrow", 10L)).isNotNull();
+        List<AiConfirmService.PendingConfirm> siblings =
+                service.consumeSiblings("turn-1", 1L, "applyBorrow", 10L);
+
+        assertThat(siblings).extracting(AiConfirmService.PendingConfirm::token).containsExactly(sibling);
+        assertThat(siblings.get(0).title()).isEqualTo("借阅《活着》");
+        // 一并消费的令牌已失效；其他轮、其他工具的仍待确认
+        assertThat(service.consume(sibling, 1L, "applyBorrow", 10L)).isNull();
+        assertThat(service.consume(otherTurn, 1L, "applyBorrow", 10L)).isNotNull();
+        assertThat(service.consume(otherTool, 1L, "renewMyBorrow", 10L)).isNotNull();
+        // 主、兄弟、另一轮三笔 applyBorrow 与另一工具各记一次 allowed-once，没有多记
+        assertThat(audit).filteredOn(a -> a.equals("decided:applyBorrow:allowed-once")).hasSize(3);
+        assertThat(audit).contains("decided:renewMyBorrow:allowed-once");
+    }
+
+    @Test
+    @DisplayName("一并确认不越界：别人的令牌取不走；轮次标识为空时什么都不动")
+    void consumeSiblingsRespectsOwnerAndBlankTurn() {
+        String foreign = service.issue(2L, 10L, "turn-1", "applyBorrow",
+                Map.of("bookTitle", "围城"), "别人的借阅", List.of());
+        String mine = service.issue(1L, 10L, "turn-1", "applyBorrow",
+                Map.of("bookTitle", "活着"), "自己的借阅", List.of());
+
+        List<AiConfirmService.PendingConfirm> siblings =
+                service.consumeSiblings("turn-1", 1L, "applyBorrow", 10L);
+
+        assertThat(siblings).extracting(AiConfirmService.PendingConfirm::token).containsExactly(mine);
+        // 别人的令牌没被这次一并确认动过，仍待它所属的用户确认
+        assertThat(service.consume(foreign, 2L, "applyBorrow", 10L)).isNotNull();
+
+        String untouched = service.issue(1L, 10L, "turn-9", "applyBorrow",
+                Map.of("bookTitle", "围城"), "t", List.of());
+        assertThat(service.consumeSiblings(null, 1L, "applyBorrow", 10L)).isEmpty();
+        assertThat(service.consumeSiblings(" ", 1L, "applyBorrow", 10L)).isEmpty();
+        assertThat(service.consume(untouched, 1L, "applyBorrow", 10L)).isNotNull();
+    }
+
+    @Test
     @DisplayName("容量上限 fail-closed：1000 条待确认时拒绝新授权请求")
     void capacityGuardRejectsIssue() {
         for (int i = 0; i < 1000; i++) {
-            service.issue((long) i, 10L, "applyBorrow", Map.of(), "t" + i, List.of());
+            service.issue((long) i, 10L, "turn-" + i, "applyBorrow", Map.of(), "t" + i, List.of());
         }
-        assertThatThrownBy(() -> service.issue(1L, 10L, "applyBorrow", Map.of(), "x", List.of()))
+        assertThatThrownBy(() -> service.issue(1L, 10L, "turn-1", "applyBorrow", Map.of(), "x", List.of()))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("授权请求过多");
     }
@@ -173,7 +223,7 @@ class AiConfirmServiceTest {
                 throw new RuntimeException("audit down");
             }
         });
-        String token = s.issue(1L, 10L, "applyBorrow", Map.of(), "t", List.of());
+        String token = s.issue(1L, 10L, "turn-1", "applyBorrow", Map.of(), "t", List.of());
         assertThat(token).startsWith("cfm_");
         assertThat(s.consume(token, 1L, "applyBorrow", 10L)).isNotNull();
     }
