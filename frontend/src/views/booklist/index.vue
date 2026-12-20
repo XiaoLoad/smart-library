@@ -37,21 +37,7 @@
     </section>
 
     <div v-if="lists.length" class="bl-toolbar">
-      <div class="bl-tabs" role="tablist" aria-label="筛选书单">
-        <button
-          v-for="t in tabs"
-          :key="t.value"
-          type="button"
-          class="bl-tab"
-          :class="{ active: tab === t.value }"
-          role="tab"
-          :aria-selected="tab === t.value"
-          @click="tab = t.value"
-        >
-          <span>{{ t.label }}</span>
-          <span class="bl-tab-count">{{ t.count }}</span>
-        </button>
-      </div>
+      <BookListTabs v-model="tab" :tabs="tabs" />
       <span class="bl-result-count">共 {{ filtered.length }} 份书单</span>
     </div>
 
@@ -99,6 +85,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/AppIcon.vue'
 import BookListCard from './components/BookListCard.vue'
+import BookListTabs from './components/BookListTabs.vue'
 import BookListFormDialog from './components/BookListFormDialog.vue'
 import AiBookListDialog from './components/AiBookListDialog.vue'
 import { bookListApi } from '@/api'
@@ -317,53 +304,8 @@ onMounted(async () => {
   justify-content: space-between;
   gap: var(--space-3);
   margin: var(--space-5) 0 var(--space-4);
-  border-bottom: 1px solid var(--color-divider);
-}
-.bl-tabs {
-  display: flex;
-  gap: var(--space-1);
-  margin-bottom: -1px;
-}
-.bl-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: none;
-  border-bottom: 2px solid transparent;
-  background: none;
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--fs-small);
-  cursor: pointer;
-  transition: color var(--duration-fast) var(--ease-soft),
-    border-color var(--duration-fast) var(--ease-soft);
-}
-.bl-tab:hover {
-  color: var(--color-primary);
-}
-.bl-tab.active {
-  border-bottom-color: var(--color-primary);
-  color: var(--color-primary);
-  font-weight: 500;
-}
-.bl-tab-count {
-  min-width: 18px;
-  padding: 0 5px;
-  border-radius: var(--radius-pill);
-  background: var(--color-bg-subtle);
-  color: var(--color-text-tertiary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 18px;
-  text-align: center;
-}
-.bl-tab.active .bl-tab-count {
-  background: var(--color-primary-light);
-  color: var(--color-primary);
 }
 .bl-result-count {
-  padding-bottom: var(--space-2);
   font-size: var(--fs-caption);
   color: var(--color-text-tertiary);
   white-space: nowrap;
@@ -487,11 +429,7 @@ onMounted(async () => {
   .bl-toolbar {
     flex-direction: column;
     align-items: flex-start;
-    gap: 0;
-  }
-  .bl-tabs {
-    width: 100%;
-    overflow-x: auto;
+    gap: var(--space-2);
   }
   .bl-result-count {
     display: none;
