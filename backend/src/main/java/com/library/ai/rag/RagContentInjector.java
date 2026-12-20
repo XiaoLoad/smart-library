@@ -19,12 +19,12 @@ import java.util.List;
    *   <li>没有「资料不足不许编造」的约束，检索到不相关片段时会硬答。</li>
  * </ol>
  * <p>
- * <b>引用编号约定（A4）</b>：注入时给每个片段标注「[资料 N]」（N 从 1 开始），
+ * <b>引用编号约定（A4）</b>：注入时给每个片段标注「[资料 N]（来源：《文档名》）」（N 从 1 开始），
  * 模板要求模型在引用片段内容处标注「[资料 N]」，前端把它渲染为可点击角标。
  * 与 SSE rag 事件的 sourceNo 严格对应（两者都按检索命中顺序编号）。
  * <p>
- * metadataKeysToInclude 只暴露 {@code docTitle}（来源标注所需），
- * {@code documentId} / {@code scope} 等内部字段不进入 prompt。
+ * 只向 prompt 暴露 {@code docTitle}，{@code documentId} / {@code scope} 等内部字段不进入 prompt。
+ * 父类按 metadata 白名单拼接的格式被 {@code format(List)} 整个替换了，文档名由本类自己拼进编号之后。
  * <p>
  * 另外一个天然优势：{@code DefaultContentInjector.inject()} 首行即
  * {@code if (contents.isEmpty()) return chatMessage;}——检索不到片段时完全不注入，
@@ -62,8 +62,8 @@ public final class RagContentInjector {
     /**
      * 在 DefaultContentInjector 的格式化输出基础上为片段补「[资料 N]」前缀。
      * <p>
-     * 继承而非从零实现：DefaultContentInjector 已处理好模板渲染、metadata 白名单、
-     * 空结果短路；这里只拦截 format(List)，把每个片段按顺序编号。
+     * 继承而非从零实现：DefaultContentInjector 已处理好模板渲染与空结果短路；
+     * 这里拦截 format(List)，把每个片段按顺序编号并带上所属文档名。
      */
     private static final class NumberedContentInjector extends DefaultContentInjector {
 
@@ -78,9 +78,21 @@ public final class RagContentInjector {
             for (Content c : contents) {
                 TextSegment segment = c.textSegment();
                 String text = segment == null ? "" : segment.text();
-                sb.append("[资料 ").append(++no).append("] ").append(text).append("\n\n");
+                // 文档名必须跟着片段一起给模型：模板和系统提示词都要求回答标注「（来源：《文档名》）」，
+                // 只给正文的话模型无从得知文档名，只能省略或编造
+                sb.append("[资料 ").append(++no).append("]").append(docTitleOf(segment))
+                        .append(" ").append(text).append("\n\n");
             }
             return sb.toString().strip();
+        }
+
+        /** 片段所属文档名，形如「（来源：《借阅规则》）」；没有文档名时返回空串，不塞占位标题 */
+        private static String docTitleOf(TextSegment segment) {
+            if (segment == null || segment.metadata() == null) {
+                return "";
+            }
+            String title = segment.metadata().getString("docTitle");
+            return title == null || title.isBlank() ? "" : "（来源：《" + title + "》）";
         }
     }
 
