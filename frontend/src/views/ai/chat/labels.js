@@ -7,6 +7,7 @@ export const TOOL_LABELS = {
   queryBooks: '检索馆藏图书',
   queryHotBooks: '查询热门排行',
   queryAnnouncements: '查询公告',
+  searchLibraryRules: '检索馆方知识库',
   // 读者工具
   queryMyBorrows: '查询借阅记录',
   queryMyFines: '查询罚款记录',
@@ -174,6 +175,25 @@ export const parseStoredCardDecisions = (snapshotsJson) => {
           _fromHistory: true,
         }
       })
+  } catch {
+    return []
+  }
+}
+
+/** 落库的知识库引用来源（[{sourceNo, docTitle, snippet}]）→ 视图模型里的 ragSources。
+ *  知识库检索是工具调用，来源在对话过程中才产生，随助手消息一起落库；旧消息没有这一列，按没有引用处理 */
+export const parseStoredRagSources = (ragSourcesJson) => {
+  if (!ragSourcesJson || typeof ragSourcesJson !== 'string') return []
+  try {
+    const arr = JSON.parse(ragSourcesJson)
+    if (!Array.isArray(arr)) return []
+    return arr
+      .filter((s) => s && s.docTitle)
+      .map((s) => ({
+        sourceNo: Number(s.sourceNo) || null,
+        docTitle: s.docTitle,
+        snippet: s.snippet || '',
+      }))
   } catch {
     return []
   }

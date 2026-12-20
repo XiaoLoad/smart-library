@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 通用工具（读者与管理员均注册）：分类检索、馆藏图书检索、馆内公告。
+ * 通用工具（读者与管理员均注册）：分类检索、馆藏图书检索、馆内公告、馆方知识库检索。
  */
 public class CommonTools extends BaseLibraryTools {
 
@@ -176,5 +176,19 @@ public class CommonTools extends BaseLibraryTools {
             }
             return result(list.size(), items);
         });
+    }
+
+    /**
+     * 检索馆方知识库（规章制度等静态资料）。读者与管理员都注册；
+     * 可见范围由按轮注入的检索对象按角色决定，执行体见 {@code RagTurnSources#search}。
+     */
+    @Tool("检索馆方知识库：馆藏以外的馆方资料——借阅规则、逾期罚款标准、办证流程、开放时间、读者须知、"
+            + "馆内通知与内部规章等制度性内容。用户询问这类规定、政策、标准时必须先调用本工具，"
+            + "以返回的资料片段为依据作答，并在引用处标注对应的 [资料 N]（N 为返回里的 sourceNo）。"
+            + "借阅额度、罚款金额、在馆册数等实时数据不在这里，请用对应的查询工具；"
+            + "普通聊天、查书、办理借阅不需要调用")
+    public Map<String, Object> searchLibraryRules(@P("检索词：用一句话描述要查的制度或问题") String query) {
+        return withEvent("searchLibraryRules", "检索：" + (query == null ? "" : query.trim()),
+                v -> lookupRag(query));
     }
 }

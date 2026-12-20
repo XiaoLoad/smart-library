@@ -20,8 +20,8 @@ import { renderMessageSegments } from '@/utils/markdown'
 import { applyLayout } from '@/utils/messageSegments'
 import { classifyAiError, describeWithAction, withRetry, AiErrorKind } from '@/utils/aiErrors'
 import {
-  markInlineGen, parseStoredSnapshots, parseStoredCardDecisions, anchorTime, dayKey, toolLabel,
-  pendingSiblings,
+  markInlineGen, parseStoredSnapshots, parseStoredCardDecisions, parseStoredRagSources,
+  anchorTime, dayKey, toolLabel, pendingSiblings,
 } from './labels'
 
 /** provide/inject 键：页面壳创建一份逻辑，子组件按需取用 */
@@ -44,11 +44,12 @@ export function useAiChat() {
       toolEvents: parseStoredSnapshots(m.toolSnapshots),
       // 快照通道里 kind=card_decision 的记录重建为只读授权卡
       historyCards: parseStoredCardDecisions(m.toolSnapshots),
-      // 思维链、参考资料、过程旁白都不落库，历史消息没有这些块
+      // 思维链、过程旁白不落库，历史消息没有这些块
       reasoningSegments: [],
       reasoningOpen: false,
       reasoningStreaming: false,
-      ragSources: [],
+      // 参考资料随助手消息落库：历史消息据此重建可点击的引用角标
+      ragSources: parseStoredRagSources(m.ragSources),
       ragOpenIndex: -1,
       timeline: [],
       _timelineRunning: false,
@@ -1062,7 +1063,7 @@ export function useAiChat() {
           scrollToBottomIfCurrent()
         }
       } else if (event === 'rag') {
-        // 知识库来源：在调用模型之前推送（早于正文）。sourceNo 与正文引用角标一一对应，去重按编号优先。
+        // 知识库来源：模型调用知识库检索工具时推送，一轮里检索几次就推几次。sourceNo 与正文引用角标一一对应，去重按编号优先。
         // 不关等待指示：检索结果不是模型产出，占位文案会切换为「正在结合参考资料思考」
         const msg = ensureAssistantMsg()
         try {

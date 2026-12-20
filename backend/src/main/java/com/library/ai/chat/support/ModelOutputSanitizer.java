@@ -26,7 +26,7 @@ public final class ModelOutputSanitizer {
      * 用于识别模型误输出到回答正文中的工具调用代码。
      */
     private static final List<String> TOOL_NAMES = List.of(
-            "queryCategories", "queryBooks", "queryHotBooks", "queryAnnouncements",
+            "queryCategories", "queryBooks", "queryHotBooks", "queryAnnouncements", "searchLibraryRules",
             "queryMyBorrows", "queryMyFines", "queryBorrowQuota", "queryMyNotifications",
             "applyBorrow", "renewMyBorrow", "requestReturn", "cancelMyBorrow",
             "adminQueryBorrows", "adminQueryFines", "adminQueryUsers",

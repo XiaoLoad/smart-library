@@ -11,15 +11,8 @@ import com.library.ai.chat.support.ModelOutputSanitizer;
 import com.library.user.entity.User;
 import com.library.security.CurrentUser;
 import dev.langchain4j.data.message.AiMessage;
-import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.memory.ChatMemory;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
-import dev.langchain4j.rag.DefaultRetrievalAugmentor;
-import dev.langchain4j.rag.RetrievalAugmentor;
-import dev.langchain4j.rag.content.Content;
-import dev.langchain4j.rag.content.retriever.ContentRetriever;
-import dev.langchain4j.rag.content.retriever.EmbeddingStoreContentRetriever;
-import dev.langchain4j.store.embedding.filter.Filter;
 import dev.langchain4j.service.AiServices;
 import dev.langchain4j.service.TokenStream;
 import lombok.extern.slf4j.Slf4j;
@@ -29,22 +22,19 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
-import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
-import com.library.ops.service.LibraryConfigService;
 import com.library.user.mapper.UserMapper;
 import com.library.ai.confirm.AiBatchConfirmService;
 import com.library.ai.confirm.AiConfirmService;
 import com.library.ai.model.AiConfig;
 import com.library.ai.model.AiModelFactory;
 import com.library.ai.prompt.AiPrompts;
-import com.library.ai.rag.RagContentInjector;
-import com.library.ai.rag.RagIndexService;
+import com.library.ai.rag.RagRetriever;
+import com.library.ai.rag.RagTurnSources;
 import com.library.ai.tools.AdminTools;
 import com.library.ai.tools.AiToolContext;
 import com.library.ai.tools.AiToolRegistry;
@@ -92,14 +82,11 @@ public class AiService {
     private static final int TITLE_MAX_LEN = 20;
     /** 用户停止生成后，已生成的部分正文落库时在末尾加的标记（模型据此知道上一轮是被停下的） */
     private static final String CANCEL_MARK = "（已停止生成）";
-    /** RAG 来源回传给前端的单个片段摘要最大字符数 */
-    private static final int RAG_SNIPPET_MAX_LEN = 120;
 
     @Autowired private AiConversationMapper conversationMapper;
     @Autowired private AiMessageMapper messageMapper;
     @Autowired private ObjectMapper objectMapper;
     @Autowired private UserMapper userMapper;
-    @Autowired private LibraryConfigService libraryConfigService;
 
     // 拆分后的内聚组件（门面委托目标）
     @Autowired private AiSessionService aiSessionService;
@@ -107,7 +94,7 @@ public class AiService {
     @Autowired private AiFollowUpService aiFollowUpService;
     @Autowired private com.library.ai.tools.AiToolGateway aiToolGateway;
     @Autowired private AiBranchService aiBranchService;
-    @Autowired private RagIndexService ragIndexService;
+    @Autowired private RagRetriever ragRetriever;
     @Autowired private AiConfirmService aiConfirmService;
     @Autowired private AiBatchConfirmService aiBatchConfirmService;
     @Autowired private AiAgentTraceService traceService;
@@ -154,8 +141,8 @@ public class AiService {
      * 事件流：
      * <ul>
      *   <li>{@code delta} —— 增量文本片段</li>
-     *   <li>{@code rag}   —— 本轮检索注入的知识库来源（JSON 数组：[{sourceNo, docTitle, snippet}]，早于 delta；
-     *       sourceNo 与回答正文中的 [资料 N] 引用编号一一对应）</li>
+     *   <li>{@code rag}   —— 知识库检索工具新登记的来源（JSON 数组：[{sourceNo, docTitle, snippet}]）：
+     *       模型调用 searchLibraryRules 时推送，检索多次推多次；sourceNo 与回答正文中的 [资料 N] 引用编号一一对应</li>
      *   <li>{@code tool}  —— 工具调用过程（JSON：{name, phase, detail}）</li>
      *   <li>{@code done}  —— "[DONE]"，表示本轮结束</li>
      *   <li>{@code error} —— 错误消息</li>
@@ -565,14 +552,18 @@ public class AiService {
         commonTools.setCancelChecker(turn::isCancelled);
         roleTools.setCancelChecker(turn::isCancelled);
 
-        // RAG：知识库启用且索引就绪时挂载检索增强；retriever 每请求构造以携带当前用户的可见范围（与渠道无关，构建一次复用）
-        RetrievalAugmentor augmentor = buildAugmentor(admin);
+        // 知识库：由模型按需调用 searchLibraryRules 检索（不再每轮无条件注入）。
+        // 本轮的引用来源集中登记在这里：工具检索到新片段时推 rag 事件，本轮结束时随助手消息落库
+        RagTurnSources ragSources = new RagTurnSources(ragRetriever, admin);
+        commonTools.setRagLookup(query -> {
+            Map<String, Object> result = ragSources.search(query);
+            emitRagSources(emitter, ragSources.takeNewSources());
+            return result;
+        });
 
         // 轮次产物标志：模型一旦有任何输出（正文/思维链/工具响应）就不再切换渠道重跑，
         // 避免重复输出或重复执行工具副作用。50609 限流发生在请求发起阶段、零输出，可安全切换
         java.util.concurrent.atomic.AtomicBoolean produced = new java.util.concurrent.atomic.AtomicBoolean(false);
-        // 参考资料只推一次：渠道切换重跑时 onRetrieved 会再次触发，避免前端重复展示
-        java.util.concurrent.atomic.AtomicBoolean ragEmitted = new java.util.concurrent.atomic.AtomicBoolean(false);
         // 当前尝试的候选下标（onError 回调里据此取下一个候选）
         java.util.concurrent.atomic.AtomicInteger candidateIdx = new java.util.concurrent.atomic.AtomicInteger(0);
 
@@ -766,6 +757,8 @@ public class AiService {
                             log.warn("[AI] 工具快照序列化失败: {}", e.getMessage());
                         }
                     }
+                    // 本轮引用的知识库来源一并落库：历史消息据此重建可点击的引用角标
+                    aiMsg.setRagSources(ragSources.toJson(objectMapper));
                     messageMapper.insert(aiMsg);
                     evictMemory(conversationId);
                 }
@@ -809,23 +802,10 @@ public class AiService {
                         // 用 maxToolCallingRoundTrips（1.15.0 起的新名）；maxSequentialToolsInvocations 已废弃。
                         .maxToolCallingRoundTrips(MAX_TOOL_ROUNDS)
                         .systemMessageProvider(memoryId -> buildSystemPrompt(displayName, cu.getUserType(), mode));
-                if (augmentor != null) {
-                    serviceBuilder.retrievalAugmentor(augmentor);
-                }
                 LibraryAssistant assistant = serviceBuilder.build();
 
                 try {
                     assistant.chat(content)
-                            // 知识库来源回传：在调用 LLM 之前触发（早于 delta），前端据此展示「参考资料」；
-                            // 渠道切换重跑时跳过，避免重复推送
-                            .onRetrieved(contents -> {
-                                if (turn.isCancelled()) {
-                                    return;
-                                }
-                                if (ragEmitted.compareAndSet(false, true)) {
-                                    emitRagSources(emitter, contents);
-                                }
-                            })
                             .onIntermediateResponse(response -> {
                                 if (turn.isCancelled()) {
                                     return;
@@ -1416,70 +1396,16 @@ public class AiService {
     }
 
     /**
-     * 构造 RAG 检索增强器；知识库关闭或索引未就绪时返回 null（调用方跳过挂载，行为与接入前一致）。
-     * <p>
-     * 检索器每请求构造：{@code LibraryAssistant#chat} 没有 {@code @MemoryId}，
-     * dynamicFilter 拿不到用户身份，而 AiServices 本就每请求构建，
-     * 因此直接用<b>静态 filter</b> 按 scope 做权限隔离，比 ThreadLocal 方案更直接且无泄漏风险。
-     * <ul>
-     *   <li>管理员：{@code scope in (public, admin)}，可见全部资料</li>
-     *   <li>读者：{@code scope = public}，admin 类内部规章不会进入其检索结果</li>
-     * </ul>
+     * 把知识库检索工具新登记的来源通过 SSE {@code rag} 事件回传：模型调用 searchLibraryRules 时触发，
+     * 一次对话里检索多次就推多次。来源形如 [{sourceNo, docTitle, snippet}]，编号由 RagTurnSources
+     * 在本轮内连续分配，与回答正文里的「[资料 N]」一一对应，前端据此渲染可点击角标。
+     * 没有新来源（重复检索到同一片段）时不推送。
      */
-    private RetrievalAugmentor buildAugmentor(boolean admin) {
-        if (!ragIndexService.isReady()) {
-            return null;
-        }
-        LibraryConfigService.RagConfig cfg = libraryConfigService.getRagConfig();
-        if (!Boolean.TRUE.equals(cfg.getEnabled())) {
-            return null;
-        }
-        Filter scopeFilter = admin
-                ? metadataKey("scope").isIn(RagIndexService.SCOPE_PUBLIC, RagIndexService.SCOPE_ADMIN)
-                : metadataKey("scope").isEqualTo(RagIndexService.SCOPE_PUBLIC);
-        ContentRetriever retriever = EmbeddingStoreContentRetriever.builder()
-                .embeddingStore(ragIndexService.getStore())
-                .embeddingModel(ragIndexService.getEmbeddingModel())
-                .maxResults(cfg.getMaxResults())
-                .minScore(cfg.getMinScore())
-                .filter(scopeFilter)
-                .build();
-        return DefaultRetrievalAugmentor.builder()
-                .contentRetriever(retriever)
-                // 自定义中文注入模板（默认模板是英文且无来源标注/免责约束）
-                .contentInjector(RagContentInjector.get())
-                .build();
-    }
-
-    /**
-     * 把本轮检索到的知识库来源通过 SSE {@code rag} 事件回传（早于 delta）。
-     * <p>
-     * 引用编号（A4）：按检索命中顺序从 1 编号，与注入 prompt 的「[资料 N]」一一对应，
-     * 前端据此把回答正文中的 [资料 N] 渲染为可点击角标。
-     * 检索结果为空时不推送——不注入内容就没有来源可展示。
-     */
-    private void emitRagSources(SseEmitter emitter, List<Content> contents) {
-        if (contents == null || contents.isEmpty()) {
+    private void emitRagSources(SseEmitter emitter, List<Map<String, Object>> sources) {
+        if (sources == null || sources.isEmpty()) {
             return;
         }
         try {
-            List<Map<String, Object>> sources = new ArrayList<>();
-            int no = 0;
-            for (Content c : contents) {
-                TextSegment segment = c.textSegment();
-                if (segment == null) {
-                    continue;
-                }
-                String title = segment.metadata() == null ? null : segment.metadata().getString("docTitle");
-                Map<String, Object> src = new java.util.LinkedHashMap<>();
-                src.put("sourceNo", ++no);
-                src.put("docTitle", title == null || title.isBlank() ? "未命名文档" : title);
-                src.put("snippet", truncate(segment.text(), RAG_SNIPPET_MAX_LEN));
-                sources.add(src);
-            }
-            if (sources.isEmpty()) {
-                return;
-            }
             sendQuietly(emitter, SseEmitter.event().name("rag")
                     .data(objectMapper.writeValueAsString(sources)));
         } catch (IOException e) {
@@ -1487,15 +1413,6 @@ public class AiService {
         } catch (Exception e) {
             log.warn("[AI] 知识库来源序列化失败: {}", e.getMessage());
         }
-    }
-
-    /** 截断文本（超长时加省略号），用于来源摘要 */
-    private static String truncate(String text, int maxLen) {
-        if (text == null) {
-            return "";
-        }
-        String flat = text.replaceAll("\\s+", " ").trim();
-        return flat.length() <= maxLen ? flat : flat.substring(0, maxLen) + "…";
     }
 
     /** @see ModelOutputSanitizer#stripToolCallArtifacts */

@@ -9,6 +9,7 @@
         <result property="content" column="content"/>
         <result property="toolSummary" column="tool_summary"/>
         <result property="toolSnapshots" column="tool_snapshots"/>
+        <result property="ragSources" column="rag_sources"/>
         <result property="visibility" column="visibility"/>
         <result property="groupKey" column="group_key"/>
         <result property="active" column="active"/>
@@ -59,8 +60,9 @@
     </select>
 
     <insert id="insert" parameterType="com.library.ai.chat.entity.AiMessage" useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO ai_messages (conversation_id, role, content, tool_summary, tool_snapshots, visibility, group_key, active, create_time)
+        INSERT INTO ai_messages (conversation_id, role, content, tool_summary, tool_snapshots, rag_sources, visibility, group_key, active, create_time)
         VALUES (#{conversationId}, #{role}, #{content}, #{toolSummary}, #{toolSnapshots},
+                #{ragSources, javaType=string, jdbcType=VARCHAR},
                 COALESCE(#{visibility, javaType=string, jdbcType=VARCHAR}, 'visible'),
                 #{groupKey, javaType=string, jdbcType=VARCHAR},
                 COALESCE(#{active, javaType=integer, jdbcType=TINYINT}, 1), #{createTime})

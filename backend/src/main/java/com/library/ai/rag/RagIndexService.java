@@ -273,7 +273,9 @@ public class RagIndexService {
     /**
      * 向量检索 Top N 片段。
      *
-     * @param scope 非空时按 scope 过滤（读者传 public）；为空表示不过滤（管理员检索测试可用）
+     * @param scope 检索范围，与 {@link RagRetriever#retrieve} 的约定一致：
+     *              public=仅公开资料（读者视角）；admin=公开+内部规章（管理员视角）；
+     *              为空表示不过滤（管理员检索测试可用）
      */
     public List<EmbeddingMatch<TextSegment>> search(String query, Integer maxResults, Double minScore, String scope) {
         if (query == null || query.isBlank()) {
@@ -284,7 +286,10 @@ public class RagIndexService {
                 .queryEmbedding(model().embed(query).content())
                 .maxResults(maxResults != null ? maxResults : cfg.getMaxResults())
                 .minScore(minScore != null ? minScore : cfg.getMinScore());
-        if (scope != null && !scope.isBlank()) {
+        if (SCOPE_ADMIN.equals(scope)) {
+            // 管理员看的是公开资料加内部规章，不能只按 admin 精确匹配——那样公开资料反而查不到
+            builder.filter(metadataKey("scope").isIn(SCOPE_PUBLIC, SCOPE_ADMIN));
+        } else if (scope != null && !scope.isBlank()) {
             builder.filter(metadataKey("scope").isEqualTo(scope));
         }
         return store.search(builder.build()).matches();
@@ -298,16 +303,6 @@ public class RagIndexService {
     /** 内存索引片段数 */
     public int indexedSegmentCount() {
         return store.size();
-    }
-
-    /** 内存索引只读引用（供 AiService 构造 retriever） */
-    public EmbeddingStore<TextSegment> getStore() {
-        return store;
-    }
-
-    /** embedding 模型（供 AiService 构造 retriever） */
-    public EmbeddingModel getEmbeddingModel() {
-        return model();
     }
 
     // 内部实现

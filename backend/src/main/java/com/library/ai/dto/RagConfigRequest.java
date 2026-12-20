@@ -12,7 +12,7 @@ import lombok.Data;
 @Data
 @Schema(description = "RAG 参数更新请求（管理员，字段留空=保持原值）")
 public class RagConfigRequest {
-    @Schema(description = "RAG 总开关（false 时对话不注入知识库内容）", example = "true")
+    @Schema(description = "RAG 总开关（false 时对话里的知识库检索工具返回「未启用」；检索测试不受影响）", example = "true")
     private Boolean enabled;
     @Schema(description = "检索返回片段数（1~20）", example = "5")
     private Integer maxResults;

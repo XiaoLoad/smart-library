@@ -59,4 +59,14 @@ class AiPromptsTest {
 
         assertThat(prompt).contains("当前会话权限档位：逐步确认").doesNotContain("当前会话权限档位：AI 自动执行");
     }
+
+    @Test
+    @DisplayName("馆规制度类问题要求先调用知识库检索工具：检索不再每轮无条件注入，靠这条规则驱动")
+    void rulesRequireCallingKnowledgeBaseTool() {
+        String prompt = prompts.buildSystemPrompt("赵六", UserType.STUDENT, PermissionMode.CONFIRM);
+
+        assertThat(prompt).contains("必须先调用 searchLibraryRules")
+                .contains("不要调用 searchLibraryRules")
+                .contains("暂未收录相关内容");
+    }
 }

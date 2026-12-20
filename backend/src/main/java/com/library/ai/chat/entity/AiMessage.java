@@ -26,6 +26,13 @@ public class AiMessage {
     @Schema(description = "工具快照数组：JSON（[{tool,type,data,createTime,anchor}]），前端据此重建历史消息的内联卡片；anchor 为卡片之前的正文字符数")
     private String toolSnapshots;
     /**
+     * 本轮引用的知识库来源：JSON 数组（[{sourceNo, docTitle, snippet}]）。
+     * 知识库检索是工具调用，来源在对话过程中才产生，所以随助手消息一起落库；
+     * 前端加载历史消息时据此重建可点击的引用角标。没有引用的消息为 NULL。
+     */
+    @Schema(description = "本轮引用的知识库来源：JSON 数组（[{sourceNo, docTitle, snippet}]），前端据此重建引用角标；没有引用时为空")
+    private String ragSources;
+    /**
      * 可见性：visible=正常渲染；hidden=系统机制消息（[系统回执]/[系统续跑]），
      * 仅落库供模型续跑上下文，前端不渲染（对齐 ZCode 的 internal 消息不进 UI）
      */

@@ -30,6 +30,13 @@ public class InMemoryRagRetriever implements RagRetriever {
     private LibraryConfigService libraryConfigService;
 
     @Override
+    public boolean isEnabled() {
+        // 检索测试不受总开关限制（管理员关着知识库也要能调参），只有对话里的检索受它管
+        return ragIndexService.isReady()
+                && Boolean.TRUE.equals(libraryConfigService.getRagConfig().getEnabled());
+    }
+
+    @Override
     public RagSearchResult retrieve(String query, int maxResults, double minScore, String scope) {
         if (query == null || query.isBlank() || !ragIndexService.isReady()) {
             return new RagSearchResult(List.of(), !ragIndexService.isReady());

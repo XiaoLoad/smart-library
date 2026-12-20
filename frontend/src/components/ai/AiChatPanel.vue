@@ -233,6 +233,7 @@ const TOOL_LABELS = {
   queryBooks: '检索馆藏图书',
   queryHotBooks: '热门图书排行',
   queryAnnouncements: '查询公告',
+  searchLibraryRules: '检索馆方知识库',
   queryMyBorrows: '查询借阅记录',
   queryMyFines: '查询罚款记录',
   queryBorrowQuota: '查询借阅额度',
@@ -584,6 +585,25 @@ const parseStoredCardDecisions = (snapshotsJson) => {
   }
 }
 
+/** 落库的知识库引用来源（[{sourceNo, docTitle, snippet}]）→ 消息上的 ragSources（与助手页一致）。
+ *  知识库检索是工具调用，来源在对话过程中才产生，随助手消息一起落库；旧消息没有这一列，按没有引用处理 */
+const parseStoredRagSources = (ragSourcesJson) => {
+  if (!ragSourcesJson || typeof ragSourcesJson !== 'string') return []
+  try {
+    const arr = JSON.parse(ragSourcesJson)
+    if (!Array.isArray(arr)) return []
+    return arr
+      .filter((s) => s && s.docTitle)
+      .map((s) => ({
+        sourceNo: Number(s.sourceNo) || null,
+        docTitle: s.docTitle,
+        snippet: s.snippet || '',
+      }))
+  } catch {
+    return []
+  }
+}
+
 /** 判定工具快照是否带可视化 type，是则打 _inlineGen 标志提升为一级内联卡片 */
 const markInlineGen = (card) => {
   try {
@@ -734,6 +754,8 @@ const init = async () => {
         toolEvents: parseStoredSnapshots(m.toolSnapshots),
         // M9：历史授权卡（决策态）重建为只读卡片
         historyCards: parseStoredCardDecisions(m.toolSnapshots),
+        // 参考资料随助手消息落库：历史消息据此重建可点击的引用角标
+        ragSources: parseStoredRagSources(m.ragSources),
         reasoningSegments: [],
         reasoningOpen: false,
         reasoningStreaming: false,
@@ -1389,6 +1411,8 @@ const prefillConversation = async (convId) => {
       ...m,
       toolEvents: parseStoredSnapshots(m.toolSnapshots),
       historyCards: parseStoredCardDecisions(m.toolSnapshots),
+      // 参考资料随助手消息落库：历史消息据此重建可点击的引用角标
+      ragSources: parseStoredRagSources(m.ragSources),
       reasoningSegments: [],
       reasoningOpen: false,
       reasoningStreaming: false,

@@ -8,6 +8,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import com.library.ai.chat.AiService;
 import com.library.ai.chat.AiTurnControl;
+import com.library.ai.rag.RagTurnSources;
 import com.library.common.BorrowStatus;
 import com.library.common.FineStatus;
 import com.library.common.UserType;
@@ -150,17 +151,23 @@ public abstract class BaseLibraryTools {
         return cancelChecker != null && cancelChecker.getAsBoolean();
     }
 
-    /**
-     * 「本轮已被用户停止」的结构化结果。所有工具方法都返回 Map，它和正常返回同形，
-     * 模型读到后直接结束回复——抛异常反而会被框架包装成错误文字回给模型，模型可能接着循环调用工具。
-     */
-    private static Map<String, Object> stoppedResult() {
-        Map<String, Object> stopped = new LinkedHashMap<>();
-        stopped.put("success", false);
-        stopped.put("cancelled", true);
-        stopped.put("awaitingConfirm", false);
-        stopped.put("message", "本轮对话已被用户停止，本操作未执行、也没有发起授权。请立即结束回复，不要再调用任何工具");
-        return stopped;
+    /** 馆方知识库检索回调（{@code searchLibraryRules} 工具的执行体），由 AiService 按轮注入 */
+    public interface RagLookup {
+        Map<String, Object> search(String query);
+    }
+
+    private RagLookup ragLookup;
+
+    /** 注入馆方知识库检索回调；未注入时检索工具返回「未启用」 */
+    public void setRagLookup(RagLookup lookup) {
+        this.ragLookup = lookup;
+    }
+
+    /** 执行知识库检索；没有检索可用时如实返回，不检索也不编造 */
+    protected Map<String, Object> lookupRag(String query) {
+        return ragLookup == null
+                ? RagTurnSources.unavailable("馆方知识库未启用，无法检索馆方制度与资料。请如实告知用户，不要凭常识编造。")
+                : ragLookup.search(query);
     }
 
     protected boolean isAdmin() {
@@ -194,17 +201,12 @@ public abstract class BaseLibraryTools {
                                                  Function<Void, Map<String, Object>> action) {
         // 本轮已被用户停止：写操作不执行、不弹卡（此前弹出的卡在取消时已被作废）
         if (isTurnCancelled()) {
-            return stoppedResult();
+            return ToolResults.stopped();
         }
         // 白名单登记制：未登记的写操作一律拒绝执行（fail-closed），防止漏登记工具绕过授权。
         // 三档位共享此底线：登记表是「哪些操作算写操作」的定义，档位只决定「怎么确认」
         if (!AiToolRegistry.requiresConfirm(name)) {
-            Map<String, Object> rejected = new LinkedHashMap<>();
-            rejected.put("success", false);
-            rejected.put("rejected", true);
-            rejected.put("awaitingConfirm", false);
-            rejected.put("message", "工具[" + name + "]未登记为写操作，已拒绝执行");
-            return rejected;
+            return ToolResults.rejected("工具[" + name + "]未登记为写操作，已拒绝执行");
         }
         // 自动执行档：跳过拦截，走普通执行路径（回执卡片/轨迹照常记录）。
         // 影响面大的工具（批量催还、批量柜台办理）不随档位放行，落到下面逐项发卡
@@ -216,12 +218,7 @@ public abstract class BaseLibraryTools {
         // 返回与「未登记」同结构的拒绝结果，模型据此告知用户未办理
         if (batchCollector == null && confirmHandler == null) {
             log.error("[AI] 写门禁未初始化，写操作[{}]已拒绝执行", name);
-            Map<String, Object> rejected = new LinkedHashMap<>();
-            rejected.put("success", false);
-            rejected.put("rejected", true);
-            rejected.put("awaitingConfirm", false);
-            rejected.put("message", "写操作授权门禁未就绪，本次未执行，请稍后重试");
-            return rejected;
+            return ToolResults.rejected("写操作授权门禁未就绪，本次未执行，请稍后重试");
         }
         // 批量授权档：不立即弹卡，累积到本轮批次，由 AiService 在流结束前合并成一张批量卡
         if (permissionMode == PermissionMode.BATCH) {
@@ -288,7 +285,7 @@ public abstract class BaseLibraryTools {
         if (isTurnCancelled()) {
             // 本轮已被用户停止：不执行，也不发 start/error 事件——用户已经离开这一轮，时间线上不该再多出记录
             @SuppressWarnings("unchecked")
-            R stopped = (R) stoppedResult();
+            R stopped = (R) ToolResults.stopped();
             return stopped;
         }
         if (eventEmitter != null) {
@@ -408,7 +405,7 @@ public abstract class BaseLibraryTools {
         try {
             String genType = SNAPSHOT_TYPES.get(toolName);
             int maxLen = DATA_SNAPSHOT_MAX_LEN;
-            Object toSerialize = r;
+            Object toSerialize = withoutModelOnly(r);
             // M13：写操作结果专项投影——快照只服务前端渲染，不进模型上下文，
             // 因此这里可以带全逐项明细（单号/标题/结果），不影响对话 token
             if (r instanceof Map<?, ?> m && m.get("results") instanceof List<?> results
@@ -440,7 +437,7 @@ public abstract class BaseLibraryTools {
                         }
                         head.add(slim);
                     } else {
-                        head.add(list.get(i));
+                        head.add(withoutModelOnly(list.get(i)));
                     }
                 }
                 Map<String, Object> slim = new LinkedHashMap<>();
@@ -448,9 +445,10 @@ public abstract class BaseLibraryTools {
                 slim.put("items", head);
                 slim.put("truncated", list.size() > limit);
                 // 非列表型快照的顶层字段（如额度 maxBooks/used/remaining）也带过来，
-                // 前端渲染进度等组件时需要
+                // 前端渲染进度等组件时需要；只给模型看的字段（下划线开头）不带
                 for (Map.Entry<?, ?> e : m.entrySet()) {
-                    if (!"items".equals(e.getKey()) && !"total".equals(e.getKey())) {
+                    if (!"items".equals(e.getKey()) && !"total".equals(e.getKey())
+                            && !String.valueOf(e.getKey()).startsWith(MODEL_ONLY_PREFIX)) {
                         slim.put(String.valueOf(e.getKey()), e.getValue());
                     }
                 }
@@ -480,6 +478,24 @@ public abstract class BaseLibraryTools {
     private String writeJson(Object o, int maxLen) throws com.fasterxml.jackson.core.JsonProcessingException {
         String json = ctx.objectMapper.writeValueAsString(o);
         return json.length() > maxLen ? json.substring(0, maxLen) + "…" : json;
+    }
+
+    /** 只给模型看的字段统一用下划线开头（如知识库片段的全文）：又长又不是展示内容，不进前端快照 */
+    private static final String MODEL_ONLY_PREFIX = "_";
+
+    /** 去掉下划线开头的字段；没有这类字段时原样返回，不产生多余副本 */
+    private static Object withoutModelOnly(Object value) {
+        if (!(value instanceof Map<?, ?> m)
+                || m.keySet().stream().noneMatch(k -> String.valueOf(k).startsWith(MODEL_ONLY_PREFIX))) {
+            return value;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : m.entrySet()) {
+            if (!String.valueOf(e.getKey()).startsWith(MODEL_ONLY_PREFIX)) {
+                copy.put(String.valueOf(e.getKey()), e.getValue());
+            }
+        }
+        return copy;
     }
 
     /**
