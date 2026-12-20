@@ -505,7 +505,8 @@ export function useAiChat() {
   const permOptions = [
     { value: 'confirm', label: '逐笔确认', title: '每个写操作执行前都请你确认（默认）', adminOnly: false },
     { value: 'batch', label: '批量授权', title: '本轮的写操作合并成一张卡，一次确认整批', adminOnly: false },
-    { value: 'auto', label: '自动执行', title: '写操作直接执行，只展示回执（仅管理员）', adminOnly: true },
+    // 批量催还与批量柜台办理影响面大，服务端门禁在任何档位下都保留确认，这里的说明要与之一致
+    { value: 'auto', label: '自动执行', title: '写操作直接执行，只展示回执；批量催还与批量柜台办理仍需确认（仅管理员）', adminOnly: true },
   ]
 
   const switchPermMode = async (mode) => {

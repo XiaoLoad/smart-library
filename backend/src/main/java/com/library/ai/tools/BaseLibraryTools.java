@@ -87,7 +87,7 @@ public abstract class BaseLibraryTools {
     /** 当前请求的工具事件发射器，由 AiService 在创建工具实例时注入 */
     private ToolEventEmitter eventEmitter;
 
-    /** 当前请求的写操作授权回调，由 AiService 注入；为 null 时写操作不拦截（退化行为） */
+    /** 当前请求的写操作授权回调，由 AiService 注入；为 null 时写操作被拒绝执行（不退化为直接执行） */
     private ConfirmRequestHandler confirmHandler;
 
     /** 当前请求的权限档位，由 AiService 按会话配置注入；默认逐笔确认 */
@@ -175,9 +175,22 @@ public abstract class BaseLibraryTools {
             rejected.put("message", "工具[" + name + "]未登记为写操作，已拒绝执行");
             return rejected;
         }
-        // 自动执行档：跳过拦截，走普通执行路径（回执卡片/轨迹照常记录）
-        if (permissionMode == PermissionMode.AUTO) {
+        // 自动执行档：跳过拦截，走普通执行路径（回执卡片/轨迹照常记录）。
+        // 影响面大的工具（批量催还、批量柜台办理）不随档位放行，落到下面逐项发卡
+        if (permissionMode == PermissionMode.AUTO && !AiToolRegistry.alwaysRequiresConfirm(name)) {
             return withEvent(name, title, action);
+        }
+        // 走到这里都要经过授权：收集器与处理器却都没注入（装配异常）时拒绝执行。
+        // 这里曾经直接执行（fail-open）——门禁没装配好时写操作反而最不该放行。
+        // 返回与「未登记」同结构的拒绝结果，模型据此告知用户未办理
+        if (batchCollector == null && confirmHandler == null) {
+            log.error("[AI] 写门禁未初始化，写操作[{}]已拒绝执行", name);
+            Map<String, Object> rejected = new LinkedHashMap<>();
+            rejected.put("success", false);
+            rejected.put("rejected", true);
+            rejected.put("awaitingConfirm", false);
+            rejected.put("message", "写操作授权门禁未就绪，本次未执行，请稍后重试");
+            return rejected;
         }
         // 批量授权档：不立即弹卡，累积到本轮批次，由 AiService 在流结束前合并成一张批量卡
         if (permissionMode == PermissionMode.BATCH) {
@@ -215,11 +228,6 @@ public abstract class BaseLibraryTools {
                         + "（如紧跟在说明要办理什么的那句话之后），不写的话授权卡排在回答末尾。"));
             }
             return pending;
-        }
-        // 收集器缺失（装配异常）退回同步弹卡，保持 fail-safe
-        if (confirmHandler == null) {
-            log.error("[AI] 写门禁未初始化，写操作[{}]直接执行(fail-open)", name);
-            return withEvent(name, title, action);
         }
         return interceptForConfirm(name, title, rows, args);
     }

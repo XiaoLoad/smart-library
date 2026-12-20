@@ -47,6 +47,7 @@ import com.library.ai.rag.RagContentInjector;
 import com.library.ai.rag.RagIndexService;
 import com.library.ai.tools.AdminTools;
 import com.library.ai.tools.AiToolContext;
+import com.library.ai.tools.AiToolRegistry;
 import com.library.ai.tools.BaseLibraryTools;
 import com.library.ai.tools.CommonTools;
 import com.library.ai.tools.PermissionMode;
@@ -523,7 +524,9 @@ public class AiService {
             AiBatchConfirmService.BatchItem item = new AiBatchConfirmService.BatchItem(toolName, title,
                     rows == null ? List.of() : rows, args);
             batchItems.add(item);
-            if (mode == PermissionMode.CONFIRM) {
+            // 逐笔确认档逐项发卡；auto 档下影响面大的工具（批量催还、批量柜台办理）不随档位放行，
+            // 被门禁拦下后同样逐项发卡——不在这里发，模型说「已发起」而界面上不会有任何卡
+            if (mode == PermissionMode.CONFIRM || AiToolRegistry.alwaysRequiresConfirm(toolName)) {
                 // 授权卡与数据卡共用编号：模型可在回答里用 [卡片 cN] 指定它的位置，编号随工具返回告知模型
                 int seq = cardAnchors.size();
                 cardAnchors.add(answerLen.get());

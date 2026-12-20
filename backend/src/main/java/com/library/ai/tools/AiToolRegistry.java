@@ -37,6 +37,17 @@ public final class AiToolRegistry {
             "adminCancelPickup"
     );
 
+    /**
+     * 任何档位下都必须确认后才执行的写工具。
+     * <p>
+     * 一次调用会影响多条记录（批量催还会给一批读者发通知、批量柜台办理一次改多条借阅状态），
+     * 模型误触发的代价高，自动执行档也不放行。必须是 {@link #WRITE_TOOLS} 的子集。
+     */
+    public static final Set<String> ALWAYS_CONFIRM_TOOLS = Set.of(
+            "adminUrgeOverdue",
+            "adminCounterProcessBatch"
+    );
+
     private AiToolRegistry() {
     }
 
@@ -48,5 +59,12 @@ public final class AiToolRegistry {
      */
     public static boolean requiresConfirm(String toolName) {
         return toolName != null && WRITE_TOOLS.contains(toolName);
+    }
+
+    /**
+     * 判断工具是否在任何档位下都要确认后才执行（见 {@link #ALWAYS_CONFIRM_TOOLS}）。
+     */
+    public static boolean alwaysRequiresConfirm(String toolName) {
+        return toolName != null && ALWAYS_CONFIRM_TOOLS.contains(toolName);
     }
 }

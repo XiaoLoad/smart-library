@@ -3,16 +3,20 @@ package com.library.ai.tools;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * 工具返回的呈现说明单测：会出卡片的查询把卡片编号与引用写法附在给模型的结果里，
  * 其它结果原样返回——写操作、非卡片查询的结果里混进「请写 [卡片 cN]」会误导模型。
+ * <p>
+ * 另覆盖写门禁的档位分支：自动执行档直接执行、影响面大的工具保留确认、门禁未装配时拒绝。
  */
 class BaseLibraryToolsPresentationTest {
 
@@ -97,5 +101,73 @@ class BaseLibraryToolsPresentationTest {
 
         assertThat(pending).containsEntry("batched", true);
         assertThat(pending).doesNotContainKey("_presentation");
+    }
+
+    /** 被拦截时传入的执行逻辑不该被调用：一旦调用就让它直接炸掉测试 */
+    private static Function<Void, Map<String, Object>> mustNotRun() {
+        return v -> {
+            throw new AssertionError("被门禁拦截的写操作不应被执行");
+        };
+    }
+
+    @Test
+    @DisplayName("自动执行档：普通写操作直接执行，不走授权")
+    void autoModeRunsOrdinaryWriteDirectly() {
+        BaseLibraryTools tools = new BaseLibraryTools(1L, 1, null) { };
+        tools.setPermissionMode(PermissionMode.AUTO);
+
+        Map<String, Object> result = tools.withWriteEvent("adminCancelPickup", "取消待取书", List.of(), Map.of(),
+                v -> Collections.<String, Object>singletonMap("success", true));
+
+        assertThat(result).containsEntry("success", true).doesNotContainKey("awaitingConfirm");
+    }
+
+    @Test
+    @DisplayName("自动执行档：批量催还与批量柜台办理仍被拦截，等待用户确认")
+    void autoModeStillInterceptsHighImpactWrites() {
+        BaseLibraryTools tools = new BaseLibraryTools(1L, 1, null) { };
+        tools.setPermissionMode(PermissionMode.AUTO);
+        tools.setBatchCollector((toolName, title, rows, args) -> "c1");
+
+        for (String tool : List.of("adminUrgeOverdue", "adminCounterProcessBatch")) {
+            Map<String, Object> pending = tools.withWriteEvent(tool, "批量操作", List.of(), Map.of(), mustNotRun());
+
+            assertThat(pending).containsEntry("awaitingConfirm", true).containsEntry("queued", true);
+            assertThat(presentation(pending).get("card")).isEqualTo("c1");
+        }
+    }
+
+    @Test
+    @DisplayName("门禁未装配（收集器与处理器都缺失）：写操作被拒绝，不执行")
+    void gateNotInitializedRejectsWrite() {
+        BaseLibraryTools tools = new BaseLibraryTools(1L, 1, null) { };
+        tools.setPermissionMode(PermissionMode.CONFIRM);
+
+        Map<String, Object> rejected = tools.withWriteEvent("applyBorrow", "借阅《活着》", List.of(), Map.of(),
+                mustNotRun());
+
+        assertThat(rejected).containsEntry("success", false)
+                .containsEntry("rejected", true)
+                .containsEntry("awaitingConfirm", false);
+
+        // auto 档下保留确认的工具同样要经过授权：门禁未装配时一样拒绝
+        tools.setPermissionMode(PermissionMode.AUTO);
+        assertThat(tools.withWriteEvent("adminUrgeOverdue", "批量催还", List.of(), Map.of(), mustNotRun()))
+                .containsEntry("rejected", true);
+    }
+
+    @Test
+    @DisplayName("批量档收集器缺失：退回逐笔确认，仍不执行")
+    void batchWithoutCollectorFallsBackToSingleConfirm() {
+        BaseLibraryTools tools = new BaseLibraryTools(1L, 1, null) { };
+        tools.setPermissionMode(PermissionMode.BATCH);
+        List<String> requested = new ArrayList<>();
+        tools.setConfirmHandler((toolName, title, rows, args) -> requested.add(toolName));
+
+        Map<String, Object> pending = tools.withWriteEvent("applyBorrow", "借阅《活着》", List.of(), Map.of(),
+                mustNotRun());
+
+        assertThat(requested).containsExactly("applyBorrow");
+        assertThat(pending).containsEntry("awaitingConfirm", true);
     }
 }
