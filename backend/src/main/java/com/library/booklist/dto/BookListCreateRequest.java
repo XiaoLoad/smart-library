@@ -30,5 +30,6 @@ public class BookListCreateRequest {
     private Map<String, Object> generationMeta;
     @Schema(description = "阅读线阶段；为空时服务端自动创建默认阶段")
     @Valid
+    @Size(max = BookListLimits.MAX_STAGES_PER_LIST, message = "阶段数不能超过6个")
     private List<BookListStageRequest> stages = new ArrayList<>();
 }

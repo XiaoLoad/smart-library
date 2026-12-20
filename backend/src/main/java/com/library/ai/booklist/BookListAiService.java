@@ -48,11 +48,11 @@ public class BookListAiService {
     /**
      * 生成书单预览。
      *
-     * @throws BusinessException(400) 馆藏中没有可推荐图书
+     * @throws BusinessException(400) 主题或数量参数不合法 / 馆藏中没有可推荐图书
      */
     public BookListDraftVo generateDraft(Long userId, BookListGenerateRequest req) {
-        String theme = normalizeTheme(req == null ? null : req.getTheme());
-        int count = clampCount(req == null ? null : req.getCount());
+        String theme = BookListInputValidator.validateTheme(req == null ? null : req.getTheme());
+        int count = BookListInputValidator.validateCount(req == null ? null : req.getCount());
         boolean includeRead = req != null && Boolean.TRUE.equals(req.getIncludeRead());
 
         List<Borrow> borrows = borrowService.listByUser(userId);
@@ -211,22 +211,6 @@ public class BookListAiService {
             return "馆藏中暂无可推荐的新书，可尝试允许包含已读图书";
         }
         return "馆藏中暂无可以加入书单的图书";
-    }
-
-    private int clampCount(Integer count) {
-        if (count == null) {
-            return BookListLimits.AI_DEFAULT_COUNT;
-        }
-        return Math.max(BookListLimits.AI_MIN_COUNT, Math.min(BookListLimits.AI_MAX_COUNT, count));
-    }
-
-    private String normalizeTheme(String theme) {
-        if (theme == null || theme.isBlank()) {
-            return null;
-        }
-        String trimmed = theme.trim();
-        return trimmed.length() > BookListLimits.AI_THEME_MAX_LEN
-                ? trimmed.substring(0, BookListLimits.AI_THEME_MAX_LEN) : trimmed;
     }
 
     private record Strategy(String code, String label) {

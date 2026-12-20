@@ -20,5 +20,6 @@ public class BookListStageRequest {
     private String goal;
     @Schema(description = "阶段内书目（按阅读顺序）")
     @Valid
+    @Size(max = BookListLimits.MAX_ITEMS_PER_LIST, message = "单个书单最多收录50本图书")
     private List<BookListItemRequest> items = new ArrayList<>();
 }

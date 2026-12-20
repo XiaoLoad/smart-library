@@ -118,3 +118,5 @@ wechat:
 logging:
   level:
     com.library: INFO
+    # 上游超时/限流由业务层记录单行摘要并走兜底；关闭 LangChain4j 重试器自带的整段 WARN 堆栈
+    dev.langchain4j.internal.RetryUtils: ERROR

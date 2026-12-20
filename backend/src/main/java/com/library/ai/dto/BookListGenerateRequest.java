@@ -4,6 +4,7 @@ import com.library.common.BookListLimits;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -12,6 +13,7 @@ import lombok.Data;
 public class BookListGenerateRequest {
     @Schema(description = "主题/兴趣（选填，如「中国近代史入门」「科幻小说」）")
     @Size(max = BookListLimits.AI_THEME_MAX_LEN, message = "主题不能超过50字")
+    @Pattern(regexp = "^[^\\p{Cntrl}]*$", message = "主题不能包含换行或控制字符")
     private String theme;
     @Schema(description = "生成数量（4-12，默认 6）")
     @Min(value = BookListLimits.AI_MIN_COUNT, message = "至少生成4本")

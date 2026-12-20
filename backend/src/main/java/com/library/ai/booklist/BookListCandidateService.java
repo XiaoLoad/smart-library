@@ -53,7 +53,8 @@ public class BookListCandidateService {
             // 主题模式：语义召回 + 关键词召回；不足期望数量时用协同过滤/画像候选补充
             addBooksByIds(semanticBookIds(theme), pool, readBookIds, includeRead,
                     "与「" + theme + "」主题相关");
-            for (Book b : bookService.searchOnShelf(theme, BookListLimits.AI_CANDIDATE_POOL)) {
+            for (Book b : bookService.searchOnShelf(
+                    BookListInputValidator.escapeLike(theme), BookListLimits.AI_CANDIDATE_POOL)) {
                 addCandidate(b, pool, readBookIds, includeRead, "馆藏主题相关图书");
             }
             if (pool.size() < desiredCount) {

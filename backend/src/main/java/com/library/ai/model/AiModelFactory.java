@@ -289,6 +289,9 @@ public class AiModelFactory {
                 .httpClientBuilder(new DeepSeekThinkingDisableHttpClient.Builder())
                 .maxTokens(BookListLimits.AI_MAX_TOKENS)
                 .timeout(Duration.ofSeconds(BookListLimits.AI_TIMEOUT_SECONDS))
+                // 关闭内置重试：单渠道超时不再自动重试 2 次（避免 3 倍等待与 RetryUtils 堆栈告警），
+                // 由 BookListAiService 按渠道故障转移并走本地兜底
+                .maxRetries(BookListLimits.AI_MODEL_RETRIES)
                 .logRequests(logRequestsEnabled)
                 .logResponses(logResponsesEnabled)
                 .build();

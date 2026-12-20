@@ -52,6 +52,8 @@ public final class BookListLimits {
     public static final int AI_MAX_ATTEMPTS = 2;
     /** AI 书单生成单渠道超时（秒） */
     public static final long AI_TIMEOUT_SECONDS = 30L;
+    /** 书单模型关闭 LangChain4j 内置重试，由 BookListAiService 按渠道故障转移 */
+    public static final int AI_MODEL_RETRIES = 0;
     /** AI 书单生成最大输出 token */
     public static final int AI_MAX_TOKENS = 1600;
     /** 借阅历史摘要送给模型的最大条数 */
