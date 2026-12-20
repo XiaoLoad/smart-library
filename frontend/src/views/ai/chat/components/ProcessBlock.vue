@@ -35,7 +35,12 @@
                 <span v-if="toggleable(node.card)" class="ac-tool-peek">{{ node.card.expanded ? '收起结果' : '查看结果' }}</span>
               </button>
               <div v-if="node.card.expanded && node.card.data" class="ac-tool-data">
-                <AiGenUi :snapshot="snapshots[ni]" @detail="openBookDetail" @borrow="borrowFromCard" />
+                <AiGenUi
+                  :snapshot="snapshots[ni]"
+                  @detail="openBookDetail"
+                  @borrow="borrowFromCard"
+                  @saved="onBookListSaved"
+                />
               </div>
             </div>
 
@@ -63,7 +68,7 @@ const props = defineProps({
 })
 
 const chat = inject(AiChatKey)
-const { openBookDetail, borrowFromCard } = chat
+const { openBookDetail, borrowFromCard, onBookListSaved } = chat
 
 const running = computed(() => !!props.m._timelineRunning)
 // 运行态恒展开；结束后由读者决定是否展开

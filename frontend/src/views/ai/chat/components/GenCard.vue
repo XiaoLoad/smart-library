@@ -7,7 +7,12 @@
       <span v-if="card._mergeCount > 1" class="ac-gen-meta">合并了 {{ card._mergeCount }} 次检索</span>
       <span v-if="card._fromHistory" class="ac-gen-meta">{{ formatSnapTime(card._snapshotTime) }} 查询</span>
     </header>
-    <AiGenUi :snapshot="snapshot" @detail="openBookDetail" @borrow="borrowFromCard" />
+    <AiGenUi
+      :snapshot="snapshot"
+      @detail="openBookDetail"
+      @borrow="borrowFromCard"
+      @saved="onBookListSaved"
+    />
   </section>
 </template>
 
@@ -23,7 +28,7 @@ const props = defineProps({
 })
 
 const chat = inject(AiChatKey)
-const { openBookDetail, borrowFromCard } = chat
+const { openBookDetail, borrowFromCard, onBookListSaved } = chat
 
 // 合并视图带 _mergedData（多卡去重后的快照），否则取原快照
 const snapshot = computed(() => parseSnapshot(props.card._mergedData || props.card.data))
