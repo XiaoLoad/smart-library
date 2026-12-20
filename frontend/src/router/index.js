@@ -145,6 +145,36 @@ const routes = [
     ],
   },
   {
+    // 读者书单：私有书单与 AI 推荐书单（仅教师/学生可用）
+    path: '/booklist',
+    component: Layout,
+    meta: { hidden: true },
+    children: [
+      {
+        path: '',
+        name: 'MyBookLists',
+        component: () => import('@/views/booklist/index.vue'),
+        meta: { title: '我的书单', roles: [1, 2], keepAlive: true },
+      },
+      {
+        path: ':id',
+        name: 'BookListDetail',
+        component: () => import('@/views/booklist/detail.vue'),
+        meta: {
+          title: '书单详情',
+          hidden: true,
+          activeMenu: '/booklist',
+          roles: [1, 2],
+          // 全局面包屑：详情加载后动态写入书单标题
+          crumbs: reactive([
+            { title: '我的书单', path: '/booklist' },
+            { title: '书单详情' },
+          ]),
+        },
+      },
+    ],
+  },
+  {
     path: '/announce',
     component: Layout,
     redirect: '/announce/list',

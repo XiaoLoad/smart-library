@@ -206,13 +206,19 @@
                     @click.stop="onToggleStatus(row)"
                   >{{ row._statusLoading ? '处理中…' : (row.status === 0 ? '上架' : '下架') }}</button>
                 </template>
-                <button
-                  v-else
-                  type="button"
-                  class="cover-btn is-primary"
-                  :disabled="row.availableCount === 0 || !quota?.canBorrow"
-                  @click.stop="onBorrow(row)"
-                >{{ borrowingId === row.id ? '申请中…' : '借阅' }}</button>
+                <template v-else>
+                  <button
+                    type="button"
+                    class="cover-btn"
+                    @click.stop="openAddToList(row)"
+                  >书单</button>
+                  <button
+                    type="button"
+                    class="cover-btn is-primary"
+                    :disabled="row.availableCount === 0 || !quota?.canBorrow"
+                    @click.stop="onBorrow(row)"
+                  >{{ borrowingId === row.id ? '申请中…' : '借阅' }}</button>
+                </template>
               </div>
             </div>
 
@@ -282,6 +288,13 @@
       @success="loadBooks"
     />
 
+    <!-- 加入书单弹窗（读者） -->
+    <AddToBookListDialog
+      v-model="addToListVisible"
+      :book-id="addToListBook?.id"
+      :book-title="addToListBook?.title"
+    />
+
     <!-- 图书详情为独立页面：/book/detail/:id -->
   </div>
 </template>
@@ -301,6 +314,7 @@ import { useBookTransitionStore } from "@/stores/bookTransition";
 import { useBookEntryStore, ENTRY_SOURCES } from "@/stores/bookEntry";
 import BorrowCodeDialog from "@/components/BorrowCodeDialog.vue";
 import BookFormDialog from "@/components/BookFormDialog.vue";
+import AddToBookListDialog from "@/components/booklist/AddToBookListDialog.vue";
 import { useScrollRestore } from "@/composables/useScrollRestore";
 import { useSnapshotRefresh } from "@/composables/useSnapshotRefresh";
 
@@ -380,6 +394,12 @@ const codeData = ref({
   bookTitle: "",
   qrPayload: "",
 });
+const addToListVisible = ref(false);
+const addToListBook = ref(null);
+const openAddToList = (row) => {
+  addToListBook.value = row;
+  addToListVisible.value = true;
+};
 
 // 图书新增/编辑弹窗（通用组件状态）
 const bookDialogVisible = ref(false);

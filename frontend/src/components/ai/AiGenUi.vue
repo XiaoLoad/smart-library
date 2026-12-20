@@ -205,6 +205,16 @@
       <div v-if="!kpis.length && !chartSpecs.length" class="gi-empty">暂无统计数据</div>
     </div>
 
+    <!-- AI 书单预览卡：导读 + 阅读线 + 保存为书单 -->
+    <BookListDraftCard
+      v-else-if="type === 'booklist_preview'"
+      :snapshot="snapshot"
+      @detail="openDetail"
+      @saved="emit('saved', $event)"
+      @cancelled="emit('cancelled')"
+      @regenerated="emit('regenerated', $event)"
+    />
+
     <!-- 兜底：JSON 展开视图（与原有行为一致） -->
     <div v-else class="gi-fallback">
       <pre>{{ pretty }}</pre>
@@ -216,13 +226,14 @@
 import { computed, ref, reactive, onBeforeUnmount } from 'vue'
 import { useUserStore } from '@/stores/user'
 import AiStatsCharts from './AiStatsCharts.vue'
+import BookListDraftCard from './BookListDraftCard.vue'
 
 const props = defineProps({
   // 快照对象（后端 tool 事件 data 解析后的结果）
   snapshot: { type: Object, default: null },
 })
 
-const emit = defineEmits(['detail', 'borrow'])
+const emit = defineEmits(['detail', 'borrow', 'saved', 'cancelled', 'regenerated'])
 
 /** 借阅入口仅读者可见：管理员（userType=3）不展示借阅按钮 */
 const userStore = useUserStore()

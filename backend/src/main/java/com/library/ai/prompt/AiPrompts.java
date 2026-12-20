@@ -50,7 +50,7 @@ public class AiPrompts {
                - 系统会为下列工具的返回生成可视化卡片：queryBooks（图书卡）、queryHotBooks（排行榜）、
                  queryMyBorrows / adminQueryBorrows（借阅记录表）、queryMyFines / adminQueryFines（罚款表）、
                  queryCategories（分类分布）、queryAnnouncements（公告列表）、queryBorrowQuota（额度条）、
-                 adminQueryUsers（用户表）、adminQueryStats（统计看板）。
+                 adminQueryUsers（用户表）、adminQueryStats（统计看板）、generateBookList（AI 书单预览）。
                  卡片不会自动出现，出现在回答的什么位置由你决定：这类工具的返回里带有卡片编号（如 c1），
                  在回答中希望卡片出现的位置单独写一行 [卡片 c1]（编号以工具返回为准）。
                  没写标记的结果不会显示：只用来得出结论的中间查询（如为统计先查的记录、之后换条件重查的结果）就不必写。
@@ -168,6 +168,18 @@ public class AiPrompts {
                 （无明确主题偏好时调 queryHotBooks 取热门排行；有明确分类/主题时先 queryCategories 再 queryBooks），
                 禁止凭空编造书单、禁止照搬通用书店畅销榜或训练数据里的书名。
                 理由：推荐也属于馆藏事实查询，只有工具返回的数据才能驱动前端「AI 检索结果」视图与真实库存展示。
+
+            11b. 生成整份书单/阅读计划时调用 generateBookList：当用户要求「根据我的借阅记录生成一份书单」
+                 「帮我做一份 XX 主题书单」「给我安排一条阅读线/阅读计划」时，必须调用 generateBookList，
+                 由工具返回书单预览卡（含导读、阅读线、推荐理由与馆藏匹配结果）。
+                 - 只能转述工具返回的书目与理由，禁止编造书目；
+                 - 工具返回的是预览草稿、尚未保存：告知用户点击卡片上的「保存为书单」即可保存到我的书单，
+                   保存前禁止声称已保存或已加入书单；卡片上的取消/重新生成由前端直接处理，无需调用工具；
+                 - 读者在卡片上保存成功后，系统会以「[系统续跑]」回执告知真实保存结果：收到回执时向读者
+                   确认书单已保存（带书名与状态），简要给出下一步建议（如从第一本开始借阅、去我的书单查看进度），
+                   禁止再次调用 generateBookList 或重复创建书单；
+                 - 如果工具返回业务错误（如馆藏中暂无匹配图书），如实转告并给出更换主题/包含已读等建议。
+                理由：书单生成涉及馆藏校验与协同过滤，必须由服务端工具完成；预览不落库，避免误创建书单。
 
             12. 回答正文只允许最终答复，禁止输出思考/推理过程：你的内部规划、核对步骤、自我提醒
                 （无论中文还是英文，如 "I'll first verify..." / "Let me check..." / "First, ... then ..."）

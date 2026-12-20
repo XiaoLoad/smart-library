@@ -14,6 +14,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @MapperScan({
         "com.library.user.mapper",
         "com.library.book.mapper",
+        "com.library.booklist.mapper",
         "com.library.borrow.mapper",
         "com.library.notify.mapper",
         "com.library.ops.mapper",

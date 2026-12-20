@@ -25,6 +25,9 @@ public interface BookMapper {
 
     Book selectByIsbn(@Param("isbn") String isbn);
 
+    /** 按 ID 批量查询（含已下架图书，供书单等需要保留历史条目的场景展示） */
+    List<Book> selectByIds(@Param("ids") List<Long> ids);
+
     /**
      * 按书名模糊匹配在架图书（仅 status=1）。
      * 用于 AI 借阅按书名定位书目：命中多本时由调用方返回候选让用户消歧，不自行选取。

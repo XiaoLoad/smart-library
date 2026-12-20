@@ -590,7 +590,7 @@ export function useAiChat() {
     const idx = pendingQueue.findIndex((q) => q.convId === convId)
     if (idx < 0) return
     const next = pendingQueue.splice(idx, 1)[0]
-    await sendInternal(next.content, { continuation: false, convId })
+    await sendInternal(next.content, { continuation: !!next.continuation, convId })
   }
 
   /** 停止生成（只作用于当前会话，其他会话的后台流不受影响），并清掉它的排队消息 */
@@ -785,6 +785,23 @@ export function useAiChat() {
     if (b?.id == null) return
     entryStore.enter({ fromName: ENTRY_SOURCES.AI_ASSISTANT, fromPath: route.fullPath })
     router.push(`/book/detail/${b.id}`)
+  }
+
+  /**
+   * AI 书单卡片保存成功回执：以系统续跑身份把真实保存结果带回对话上下文，
+   * 让模型向读者确认已保存并给出下一步建议；不伪造用户气泡（沿用授权续跑同一机制）。
+   */
+  const onBookListSaved = async (payload) => {
+    const receipt = payload?.receipt
+    const convId = currentConvId.value
+    if (!receipt || convId === null) return
+    // 卡片可能在模型收尾正文尚未结束时就被点击保存：与普通排队消息共用队列，
+    // 但保留 continuation 标记，确保回执以隐藏续跑身份发出而不是伪造用户发言
+    if (streamingMap.has(convId)) {
+      pendingQueue.push({ convId, content: receipt, continuation: true })
+      return
+    }
+    await sendInternal(receipt, { continuation: true, convId })
   }
 
   /** 图书卡「借阅」→ 以读者口吻把借阅请求发给 AI，走授权卡确认流程。
@@ -1454,9 +1471,10 @@ export function useAiChat() {
     switchPermMode,
     // 各会话是否正在生成（会话栏的动态指示）
     streamingMap,
-    // 图书卡
+    // 图书卡与 AI 书单卡
     openBookDetail,
     borrowFromCard,
+    onBookListSaved,
     // 文案
     toolLabel,
   }

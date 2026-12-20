@@ -1,5 +1,8 @@
 package com.library.ai.tools;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.library.ai.dto.BookListDraftVo;
+import com.library.ai.dto.BookListGenerateRequest;
 import com.library.common.BorrowStatus;
 import com.library.common.exception.BusinessException;
 import com.library.book.entity.Book;
@@ -158,6 +161,39 @@ public class ReaderTools extends BaseLibraryTools {
     public Map<String, Object> recommendBooks() {
         return withEvent("recommendBooks", null, v ->
                 ctx.recommendService.recommendForUserTool(userId, 8));
+    }
+
+    /**
+     * 生成 AI 书单草稿（只读预览，不写数据库）。
+     * <p>
+     * 保存由读者点击书单预览卡片上的「保存为书单」调用普通 REST 接口完成，
+     * 因此不登记为写工具、不弹授权卡；模型也被告知保存前不得声称已保存。
+     */
+    @Tool("根据当前读者的借阅历史与馆藏，生成一份 AI 推荐书单草稿（含导读、阅读线、每本书推荐理由）。"
+            + "用于回答「根据我的借阅记录生成书单」「帮我做一份 XX 主题书单」「给我一份阅读计划」类请求。"
+            + "theme 为主题或兴趣（可省略）；count 为书目数量（4-12，默认 6）；includeRead 为是否包含已读图书（默认否）。"
+            + "返回的是预览草稿，不会自动保存；结果会以书单预览卡片展示，请告知用户点击卡片上的「保存为书单」"
+            + "保存到我的书单，保存前禁止说已保存；只能转述工具返回的书目，禁止编造。")
+    public Map<String, Object> generateBookList(@P("主题/兴趣，可省略") String theme,
+                                                @P("书目数量 4-12，可省略，默认 6") Integer count,
+                                                @P("是否包含已读过的图书，可省略，默认否") Boolean includeRead) {
+        return withEvent("generateBookList",
+                "主题：" + (theme == null || theme.isBlank() ? "根据借阅记录" : theme.trim())
+                        + (count != null ? "，数量：" + count : ""),
+                v -> {
+                    BookListGenerateRequest req = new BookListGenerateRequest();
+                    req.setTheme(theme);
+                    req.setCount(count);
+                    req.setIncludeRead(includeRead);
+                    BookListDraftVo draft = ctx.bookListAiService.generateDraft(userId, req);
+                    Map<String, Object> m = ctx.objectMapper.convertValue(draft,
+                            new TypeReference<Map<String, Object>>() {
+                            });
+                    m.put("nextStep", "书单草稿已生成并展示在卡片中。请用一两句话概括书单主题与阅读线，"
+                            + "提醒用户点击卡片上的「保存为书单」保存到我的书单；不要编造草稿之外的书，"
+                            + "保存前不要声称已保存。");
+                    return m;
+                });
     }
 
     /**

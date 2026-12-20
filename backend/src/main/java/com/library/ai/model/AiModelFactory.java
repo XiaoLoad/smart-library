@@ -2,6 +2,7 @@ package com.library.ai.model;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.library.common.BookListLimits;
 import com.library.common.exception.BusinessException;
 import com.library.security.OutboundUrlGuard;
 import dev.langchain4j.model.openai.OpenAiChatModel;
@@ -52,6 +53,9 @@ public class AiModelFactory {
 
     /** 缓存各渠道配置构建的非流式模型（key = 配置 hash）。建议追问等辅助任务使用，独立超时更快失败 */
     private final Map<String, OpenAiChatModel> syncModelCache = new ConcurrentHashMap<>();
+
+    /** 缓存书单导读生成用的非流式模型（输出上限与超时都高于建议追问，单独缓存避免串用） */
+    private final Map<String, OpenAiChatModel> bookListModelCache = new ConcurrentHashMap<>();
 
     // 模型请求/响应日志开关（application.yml app.ai.log-requests/log-responses）
     // 完整 prompt 含用户借阅记录等个人信息，日志打开等于把 PII 写进日志文件——生产必须关闭
@@ -262,6 +266,36 @@ public class AiModelFactory {
                 .logResponses(logResponsesEnabled)
                 .build();
         syncModelCache.put(hash, model);
+        return model;
+    }
+
+    /**
+     * 书单导读生成用非流式模型：关闭深度思考，输出上限与超时按书单场景单独配置。
+     * 不复用建议追问模型（后者只有 200 tokens / 20 秒，生成导读会被截断）。
+     */
+    public OpenAiChatModel getOrBuildBookListModel(AiConfig cfg) {
+        String hash = cfg.provider() + "|" + cfg.apiKey() + "|" + cfg.model() + "|" + cfg.endpoint()
+                + "|booklist|log=" + logRequestsEnabled + "," + logResponsesEnabled;
+        OpenAiChatModel cached = bookListModelCache.get(hash);
+        if (cached != null) {
+            return cached;
+        }
+        String baseUrl = resolveBaseUrl(cfg.endpoint(), cfg.provider());
+        OpenAiChatModel model = OpenAiChatModel.builder()
+                .baseUrl(baseUrl)
+                .apiKey(cfg.apiKey())
+                .modelName(cfg.model())
+                // 结构化 JSON 生成不需要思维链；关闭思考避免输出被 reasoning 挤占
+                .httpClientBuilder(new DeepSeekThinkingDisableHttpClient.Builder())
+                .maxTokens(BookListLimits.AI_MAX_TOKENS)
+                .timeout(Duration.ofSeconds(BookListLimits.AI_TIMEOUT_SECONDS))
+                // 关闭内置重试：单渠道超时不再自动重试 2 次（避免 3 倍等待与 RetryUtils 堆栈告警），
+                // 由 BookListAiService 按渠道故障转移并走本地兜底
+                .maxRetries(BookListLimits.AI_MODEL_RETRIES)
+                .logRequests(logRequestsEnabled)
+                .logResponses(logResponsesEnabled)
+                .build();
+        bookListModelCache.put(hash, model);
         return model;
     }
 

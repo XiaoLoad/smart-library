@@ -13,6 +13,7 @@ export const TOOL_LABELS = {
   queryBorrowQuota: '查询借阅额度',
   queryMyNotifications: '查询通知消息',
   recommendBooks: '推荐图书',
+  generateBookList: '生成推荐书单',
   applyBorrow: '提交借阅申请',
   renewMyBorrow: '续借图书',
   requestReturn: '申请归还',
@@ -40,6 +41,7 @@ const TOOL_KINDS = {
   queryBorrowQuota: '查询额度',
   queryMyNotifications: '查询通知',
   recommendBooks: '推荐图书',
+  generateBookList: '生成书单',
   applyBorrow: '提交借阅',
   renewMyBorrow: '办理续借',
   requestReturn: '办理归还',
@@ -90,6 +92,7 @@ export const GEN_CARD_TITLES = {
   fine_table: '罚款记录',
   user_table: '读者列表',
   stats_dashboard: '馆藏统计',
+  booklist_preview: 'AI 推荐书单',
 }
 export const GEN_UI_TYPES = new Set(Object.keys(GEN_CARD_TITLES))
 export const genCardTitle = (card) => GEN_CARD_TITLES[card._genType] || '数据'

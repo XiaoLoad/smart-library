@@ -98,6 +98,7 @@ app:
     ai-chat-per-minute: 10
     ai-confirm-per-minute: 20
     ai-asr-per-minute: 12
+    ai-booklist-per-minute: 5
   # 模型请求/响应日志（打印完整 prompt 与工具结果，含个人借阅数据）
   # 安全默认关闭；仅 application-dev.yml 显式打开，生产禁止开启。
   ai:
@@ -117,3 +118,5 @@ wechat:
 logging:
   level:
     com.library: INFO
+    # 上游超时/限流由业务层记录单行摘要并走兜底；关闭 LangChain4j 重试器自带的整段 WARN 堆栈
+    dev.langchain4j.internal.RetryUtils: ERROR

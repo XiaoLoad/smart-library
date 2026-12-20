@@ -121,6 +121,7 @@
                     :snapshot="parseSnapshot(seg.card._mergedData || seg.card.data)"
                     @detail="openBookDetail"
                     @borrow="borrowFromCard"
+                    @saved="onBookListSaved"
                   />
                 </div>
               </template>
@@ -235,6 +236,8 @@ const TOOL_LABELS = {
   queryMyFines: '查询罚款记录',
   queryBorrowQuota: '查询借阅额度',
   queryMyNotifications: '查询通知消息',
+  recommendBooks: '推荐图书',
+  generateBookList: '生成推荐书单',
   applyBorrow: '提交借阅申请',
   renewMyBorrow: '续借图书',
   requestReturn: '申请归还图书',
@@ -464,6 +467,7 @@ const GEN_CARD_TITLES = {
   fine_table: '罚款记录',
   user_table: '用户列表',
   stats_dashboard: '统计看板',
+  booklist_preview: 'AI 推荐书单',
 }
 const GEN_UI_TYPES = new Set(Object.keys(GEN_CARD_TITLES))
 const genCardTitle = (card) => GEN_CARD_TITLES[card._genType] || '数据卡片'
@@ -771,6 +775,19 @@ const openBookDetail = (b) => {
     aiPanelConvId: currentConvId,
   })
   router.push(`/book/detail/${b.id}`)
+}
+
+// 面板流式串行：若卡片在模型收尾正文结束前被保存，先把回执暂存，流结束后自动续跑
+let pendingBookListReceipt = null
+/** AI 书单卡片保存成功回执：以系统续跑身份把真实保存结果带回对话上下文（与助手页同款） */
+const onBookListSaved = async (payload) => {
+  const receipt = payload?.receipt
+  if (!receipt) return
+  if (generating.value) {
+    pendingBookListReceipt = receipt
+    return
+  }
+  await sendInternal(receipt, { continuation: true })
 }
 
 /** GenUI 图书卡「借阅」→ 发送借阅消息给 AI，走 applyBorrow 授权卡确认流程
@@ -1258,6 +1275,11 @@ const sendInternal = async (content, { continuation }) => {
     if (generating.value) {
       generating.value = false
       emitState(false, true)
+    }
+    if (pendingBookListReceipt && !generating.value) {
+      const receipt = pendingBookListReceipt
+      pendingBookListReceipt = null
+      sendInternal(receipt, { continuation: true })
     }
     if (assistantMsg) {
       assistantMsg.pending = false

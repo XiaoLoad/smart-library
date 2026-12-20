@@ -10,22 +10,56 @@
  * 因此接上 onActivated / onDeactivated 停启；非缓存组件不会触发这两个钩子，无副作用。
  */
 
-import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
-import { probeQuality } from './quality'
+import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { useAppStore } from '@/stores/app'
+import { prefersReducedMotion, probeQuality } from './quality'
 import { readScenePalette } from './palette'
+import { registerThemeScene } from './themePreview'
+
+/**
+ * 预取三维场景与渲染舞台的代码分包。
+ * 列表页在空闲时调用，进入详情页后动态 import 直接命中模块缓存，
+ * 场景创建与首帧渲染不必再等 three 分包下载。
+ */
+export function prefetchThreeStage({ load, minWidth }) {
+  if (minWidth && window.innerWidth < minWidth) return
+  if (prefersReducedMotion()) return
+  load().catch(() => {
+    // 预取失败不阻断页面，真正挂载时还会再次加载
+  })
+  import('./stage').catch(() => {
+    // 同上
+  })
+}
 
 export function useThreeStage({ hostRef, load, minWidth, params }) {
   const ready = ref(false)
+  /* 探测不通过或场景创建失败时置 true，调用方据此立即展示静态降级内容 */
+  const disabled = ref(false)
   let stage = null
+  let content = null
+  let unregisterTheme = null
   let disposed = false
   /* 是否处于活动状态：keep-alive 页面被切走时置 false，场景创建后不要自动开跑 */
   let active = true
 
+  // 主题切换后通知场景按新色板重绘，避免三维层一直停留在创建时的主题
+  const appStore = useAppStore()
+  watch(
+    () => appStore.theme,
+    () => {
+      if (!content || disposed) return
+      content.setPalette?.(readScenePalette())
+    }
+  )
+
   onMounted(async () => {
     const quality = probeQuality(minWidth)
-    if (quality.tier === 'off' || !hostRef.value) return
+    if (quality.tier === 'off' || !hostRef.value) {
+      disabled.value = true
+      return
+    }
 
-    let content = null
     try {
       // stage.js 依赖 three，必须一起走动态 import，否则 three 会被静态拉进页面级分包，
       // 降级设备也就省不掉这份体积了
@@ -46,11 +80,26 @@ export function useThreeStage({ hostRef, load, minWidth, params }) {
           ready.value = true
         },
       })
+      // 支持实时换色的场景登记到换肤预览表：液体扫过时三维层跟着目标主题同步变色
+      if (typeof content.setPalette === 'function') {
+        unregisterTheme = registerThemeScene({
+          previewTheme: (theme) => {
+            content?.setPalette?.(readScenePalette(theme))
+            stage?.renderNow?.()
+          },
+          restoreTheme: () => {
+            content?.setPalette?.(readScenePalette())
+            stage?.renderNow?.()
+          },
+        })
+      }
       if (active) stage.start()
     } catch (e) {
       // 三维层是氛围增强：模块加载失败或上下文创建失败时保持静态降级，不影响页面
       content?.dispose?.()
+      content = null
       stage = null
+      disabled.value = true
     }
   })
 
@@ -66,9 +115,12 @@ export function useThreeStage({ hostRef, load, minWidth, params }) {
 
   onBeforeUnmount(() => {
     disposed = true
+    unregisterTheme?.()
+    unregisterTheme = null
     stage?.destroy()
     stage = null
+    content = null
   })
 
-  return { ready }
+  return { ready, disabled }
 }

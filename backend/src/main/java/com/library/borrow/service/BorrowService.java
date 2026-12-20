@@ -111,6 +111,17 @@ public class BorrowService {
     }
 
     /**
+     * 查询指定读者的全部借阅记录（显式传 userId，供书单进度、AI 书单历史摘要等使用）。
+     * 不走 CurrentUser，避免在异步线程/工具调用里丢失登录上下文。
+     */
+    public List<Borrow> listByUser(Long userId) {
+        if (userId == null) {
+            return List.of();
+        }
+        return borrowMapper.selectList(userId, false, null, null);
+    }
+
+    /**
      * 借阅申请（以当前登录读者身份）。
      *
      * @throws BusinessException(403) 用户不存在或已禁用 / 管理员账号不可借阅

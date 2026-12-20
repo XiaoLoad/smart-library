@@ -67,6 +67,12 @@
         SELECT * FROM books WHERE isbn = #{isbn}
     </select>
 
+    <select id="selectByIds" resultMap="bookMap">
+        SELECT * FROM books
+        WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+
     <!-- 仅供 AI 借阅按书名定位：短名优先，便于同名多版本时把最贴近的候选排在前面 -->
     <select id="selectByTitleLike" resultMap="bookMap">
         SELECT * FROM books
