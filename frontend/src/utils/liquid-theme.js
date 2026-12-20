@@ -24,6 +24,8 @@
  *   liquidReveal({ originEl: btnEl, onCommit: () => appStore.toggleTheme() })
  */
 
+import { previewSceneTheme, restoreSceneTheme } from '@/three/core/themePreview'
+
 const DEFAULT_DURATION = 2400 // pour+splash ≈ 35%，rise ≈ 65%
 const Z_INDEX = 2147483000 // 高于项目 progress(9999) 与一切业务层
 
@@ -246,6 +248,9 @@ export function liquidReveal(opts) {
   /* ===== 快照：DOM 克隆 + 运行时状态同步 ===== */
   // cloneNode 不复制事件监听（避免重复绑定）；随后清掉全部 id（避免重复 ID），
   // 再把表单值、内部滚动位置、Canvas 像素等"运行时状态"逐节点抄过来。
+  // 三维场景先按目标主题同步渲染一帧再复制，复制完立刻恢复当前主题：
+  // 揭示层里是新主题的三维画面，未揭示的原层仍是旧主题，液体扫过时一起实时变色。
+  previewSceneTheme(toTheme)
   hideThreeLayers()
   const snapApp = app.cloneNode(true)
   snapApp.removeAttribute('id')
@@ -254,6 +259,7 @@ export function liquidReveal(opts) {
   for (let i = 0; i < staleIds.length; i++) staleIds[i].removeAttribute('id')
   scroller.appendChild(snapApp)
   syncSnapshotState(app, snapApp)
+  restoreSceneTheme()
 
   // 初始滚动对齐：快照滚动容器跟随窗口当前滚动量
   let lastScrollY = window.scrollY || window.pageYOffset || 0
@@ -453,6 +459,9 @@ export function liquidReveal(opts) {
   }
 
   function complete() {
+    // 移除揭示层前先把三维场景切到目标主题并渲染一帧：
+    // 否则遮罩消失的瞬间会露出原画布上的旧主题画面，再被下一帧新主题覆盖，产生一次回闪
+    previewSceneTheme(toTheme)
     cleanup()
     // 提交主题瞬间禁用全页过渡，避免 Element 表格等组件的
     // background/color transition 产生一帧闪白；下一帧恢复。

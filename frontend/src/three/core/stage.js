@@ -17,6 +17,9 @@ export function createStage({ host, content, quality, onReady }) {
     antialias: quality.antialias,
     alpha: true,
     powerPreference: 'low-power',
+    // 书单书架需要保留绘制缓冲：液体换肤会把页面 DOM 克隆成静态快照，
+    // 缓冲可读时 2D 快照才能复制 WebGL 画面，换肤过程中书架不会消失
+    preserveDrawingBuffer: content.preserveDrawingBuffer === true,
   })
   renderer.setPixelRatio(quality.dpr)
   // 背景透明，透出容器自身的 CSS 渐变，三维层只负责纸页
@@ -89,6 +92,12 @@ export function createStage({ host, content, quality, onReady }) {
   observer.observe(host)
   document.addEventListener('visibilitychange', onVisibilityChange)
 
+  /* 立即按当前场景状态渲染一帧：换肤抓快照前用它把目标主题画面同步写入绘制缓冲 */
+  const renderNow = () => {
+    if (disposed) return
+    renderer.render(content.scene, content.camera)
+  }
+
   const destroy = () => {
     if (disposed) return
     disposed = true
@@ -103,5 +112,5 @@ export function createStage({ host, content, quality, onReady }) {
     renderer.domElement.remove()
   }
 
-  return { start, stop, destroy }
+  return { start, stop, destroy, renderNow }
 }

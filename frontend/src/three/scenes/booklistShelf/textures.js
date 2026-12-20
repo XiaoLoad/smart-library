@@ -283,7 +283,7 @@ export function preloadCoverImages(books) {
 }
 
 /** 生成封面卡贴图：优先用预加载好的封面，否则先画占位再异步补绘 */
-export function createCoverTexture(book, palette, index, isAlive, preloaded) {
+export function createCoverTexture(book, palette, index, isAlive, preloaded, onLoaded) {
   const canvas = document.createElement('canvas')
   canvas.width = CONFIG.coverW
   canvas.height = CONFIG.coverH
@@ -301,6 +301,7 @@ export function createCoverTexture(book, palette, index, isAlive, preloaded) {
     if (!isSameOrigin(url)) img.crossOrigin = 'anonymous'
     img.onload = () => {
       if (isAlive && !isAlive()) return
+      onLoaded?.(img)
       drawCover(canvas, book, palette, index, img)
       texture.needsUpdate = true
     }

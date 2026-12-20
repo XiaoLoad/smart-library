@@ -86,13 +86,16 @@ function createQuadGeometry(points) {
   return geo
 }
 
-export function createScene({ palette, host, params }) {
+export function createScene({ palette: initialPalette, host, params }) {
   const scene = new Scene()
   const camera = new OrthographicCamera(-1, 1, 1, -1, CONFIG.near, CONFIG.far)
   camera.position.set(0, 0, CONFIG.cameraZ)
 
+  let palette = initialPalette || {}
   const books = Array.isArray(params?.books) ? params.books : []
   const preloadedCovers = Array.isArray(params?.coverImages) ? params.coverImages : []
+  // 保存每本书已加载的封面图，主题切换重绘封面卡时可直接复用，不必重新请求
+  const coverImages = preloadedCovers.slice()
   const layout = buildLayout(books)
   const { bookHeight, coverWidth, spineWidth, depthX, depthY, coverDrop } = SHELF_CONFIG
   const dx = coverWidth * depthX
@@ -149,7 +152,10 @@ export function createScene({ palette, host, params }) {
       palette,
       item.index,
       isAlive,
-      preloadedCovers[item.index]
+      coverImages[item.index],
+      (img) => {
+        coverImages[item.index] = img
+      }
     )
     textures.add(spineTex)
     textures.add(coverTex)
@@ -194,6 +200,10 @@ export function createScene({ palette, host, params }) {
       baseY: item.baseY,
       baseZ,
       weight: 0,
+      spineMat,
+      coverMat,
+      spineTex,
+      coverTex,
     })
   }
 
@@ -343,6 +353,43 @@ export function createScene({ palette, host, params }) {
     }
   }
 
+  // 主题切换时按新色板重绘贴图与材质颜色，不重建场景，避免书架闪断或残留旧主题
+  const applyPalette = (nextPalette) => {
+    if (!nextPalette || disposed) return
+    // 换肤收尾已按目标主题预览过一帧，主题提交后的监听若色板一致就不必再重绘一次
+    const unchanged = Object.keys(nextPalette).every((key) => palette[key] === nextPalette[key])
+    if (unchanged) return
+    palette = nextPalette
+    capMat.color.set(palette.bgElevated || CONFIG.defaultPanelLight)
+    spineEdgeMat.color.set(palette.bgSubtle || CONFIG.defaultPanel)
+    for (const entry of groups) {
+      const { item } = entry
+      const nextSpineTex = createSpineTexture(item.book, palette, item.index)
+      const nextCoverTex = createCoverTexture(
+        item.book,
+        palette,
+        item.index,
+        isAlive,
+        coverImages[item.index],
+        (img) => {
+          coverImages[item.index] = img
+        }
+      )
+      entry.spineMat.map = nextSpineTex
+      entry.spineMat.needsUpdate = true
+      entry.coverMat.map = nextCoverTex
+      entry.coverMat.needsUpdate = true
+      textures.add(nextSpineTex)
+      textures.add(nextCoverTex)
+      textures.delete(entry.spineTex)
+      textures.delete(entry.coverTex)
+      entry.spineTex.dispose()
+      entry.coverTex.dispose()
+      entry.spineTex = nextSpineTex
+      entry.coverTex = nextCoverTex
+    }
+  }
+
   const dispose = () => {
     if (disposed) return
     disposed = true
@@ -358,5 +405,14 @@ export function createScene({ palette, host, params }) {
     scene.clear()
   }
 
-  return { scene, camera, update, resize, dispose }
+  return {
+    scene,
+    camera,
+    update,
+    resize,
+    dispose,
+    setPalette: applyPalette,
+    // 保留绘制缓冲，液体换肤的静态快照才能复制 WebGL 画面，换肤时书架不会消失
+    preserveDrawingBuffer: true,
+  }
 }

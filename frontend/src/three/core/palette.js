@@ -29,11 +29,27 @@ const TOKENS = {
   divider: '--color-divider',
 }
 
-export function readScenePalette() {
+function readTokens() {
   const styles = getComputedStyle(document.documentElement)
   const palette = {}
   for (const key in TOKENS) {
     palette[key] = styles.getPropertyValue(TOKENS[key]).trim()
   }
+  return palette
+}
+
+/**
+ * 读取三维场景用色。
+ * @param {string} [theme] 指定主题（如液体换肤时预读目标主题）；不传则按当前主题读取
+ */
+export function readScenePalette(theme) {
+  if (!theme) return readTokens()
+  const html = document.documentElement
+  const prev = html.getAttribute('data-theme')
+  if (prev === theme) return readTokens()
+  html.setAttribute('data-theme', theme)
+  const palette = readTokens()
+  if (prev === null) html.removeAttribute('data-theme')
+  else html.setAttribute('data-theme', prev)
   return palette
 }
