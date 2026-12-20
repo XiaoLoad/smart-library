@@ -90,32 +90,32 @@
       </div>
     </div>
 
-    <!-- 首次生成中（从表单发起时整块显示加载；预览里点重新生成则保留旧草稿并显示按钮 loading） -->
-    <div v-else-if="step === 'form' || !draft" class="abd-loading" role="status">
-      <div class="abd-orbit" aria-hidden="true"><span></span></div>
-      <p class="abd-loading-title">正在为你编排书单</p>
-      <ol class="abd-loading-steps">
-        <li><b>01</b><span>分析你的借阅记录与阅读偏好</span></li>
-        <li><b>02</b><span>从馆藏中通过协同过滤与主题语义召回候选</span></li>
-        <li><b>03</b><span>生成阅读线、导读与每本书的推荐理由</span></li>
-      </ol>
-      <p class="abd-loading-tip">AI 暂不可用时会自动生成基础书单，不会中断流程</p>
-    </div>
+    <!-- 首次生成中（从表单发起时整块显示生成动画；预览里点重新生成则保留旧草稿并叠加遮罩） -->
+    <AiBookListGenerating v-else-if="step === 'form' || !draft" />
 
     <!-- 第二步：固定高度的双栏预览，左右各自滚动，不滚动整个弹窗 -->
-    <AiBookListPreview
-      v-else
-      :draft="draft"
-      :title="editTitle"
-      :description="editDescription"
-      :saving="saving"
-      :regenerating="generating"
-      @update:title="editTitle = $event"
-      @update:description="editDescription = $event"
-      @save="saveDraft"
-      @regenerate="generate"
-      @back="backToForm"
-    />
+    <div v-else class="abd-preview">
+      <AiBookListPreview
+        :draft="draft"
+        :title="editTitle"
+        :description="editDescription"
+        :saving="saving"
+        :regenerating="generating"
+        @update:title="editTitle = $event"
+        @update:description="editDescription = $event"
+        @save="saveDraft"
+        @regenerate="generate"
+        @back="backToForm"
+      />
+      <Transition name="abd-fade">
+        <div v-if="generating" class="abd-regen" role="status" aria-live="polite">
+          <div class="abd-regen-box">
+            <span class="abd-regen-orbit" aria-hidden="true"><i></i></span>
+            <p>正在重新编排书单…</p>
+          </div>
+        </div>
+      </Transition>
+    </div>
   </el-dialog>
 </template>
 
@@ -124,6 +124,7 @@ import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { bookListApi } from '@/api'
+import AiBookListGenerating from './AiBookListGenerating.vue'
 import AiBookListPreview from './AiBookListPreview.vue'
 import {
   AI_COUNT_DEFAULT,
@@ -402,61 +403,64 @@ const saveDraft = async () => {
   color: var(--color-text-tertiary);
 }
 .abd-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-5); }
-/* 首次生成中 */
-.abd-loading {
+
+/* 预览外层与重新生成遮罩 */
+.abd-preview { position: relative; }
+.abd-regen {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--color-bg-elevated) 72%, transparent);
+  backdrop-filter: blur(2px);
+}
+.abd-regen-box {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: var(--space-7) var(--space-5) var(--space-6);
-  text-align: center;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--space-6);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-elevated);
+  box-shadow: var(--shadow-md);
 }
-.abd-orbit {
+.abd-regen-orbit {
+  position: relative;
   width: 40px;
   height: 40px;
-  display: grid;
-  place-items: center;
   border: 1px solid var(--color-border);
   border-radius: 50%;
   animation: abd-spin 2.4s linear infinite;
 }
-.abd-orbit span {
+.abd-regen-orbit i {
+  position: absolute;
+  top: -4px;
+  left: 50%;
   width: 8px;
   height: 8px;
+  margin-left: -4px;
   border-radius: 50%;
   background: var(--color-primary);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-primary) 18%, transparent);
+}
+.abd-regen-box p {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--color-text-secondary);
+}
+.abd-fade-enter-active,
+.abd-fade-leave-active {
+  transition: opacity var(--duration-fast) var(--ease-soft);
+}
+.abd-fade-enter-from,
+.abd-fade-leave-to {
+  opacity: 0;
 }
 @keyframes abd-spin {
   to { transform: rotate(360deg); }
 }
-.abd-loading-title {
-  margin: var(--space-4) 0 var(--space-3);
-  font-family: var(--font-serif);
-  font-size: var(--fs-h3);
-  color: var(--color-text);
-}
-.abd-loading-steps {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  text-align: left;
-  font-size: var(--fs-small);
-  color: var(--color-text-secondary);
-}
-.abd-loading-steps li {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-3);
-}
-.abd-loading-steps b {
-  font-family: var(--font-mono);
-  font-size: var(--fs-caption);
-  font-weight: 400;
-  color: var(--color-primary);
-}
-.abd-loading-tip { margin: var(--space-4) 0 0; font-size: var(--fs-caption); color: var(--color-text-tertiary); }
 @media (max-width: 640px) {
   .abd-head { flex-direction: column; align-items: flex-start; gap: var(--space-2); }
   .abd-form { padding: var(--space-4); }
