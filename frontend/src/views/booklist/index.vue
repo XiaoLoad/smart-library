@@ -104,10 +104,15 @@ import AiBookListDialog from './components/AiBookListDialog.vue'
 import { bookListApi } from '@/api'
 import { useScrollRestore } from '@/composables/useScrollRestore'
 import { useSnapshotRefresh } from '@/composables/useSnapshotRefresh'
+import { prefetchThreeStage } from '@/three/core/useStage'
 import { BOOK_LIST_SOURCE_AI } from '@/utils/bookList'
 
 // 缓存名与路由 name 一致，keep-alive 与滚动恢复都依赖它
 defineOptions({ name: 'MyBookLists' })
+
+// 与 BookShelf3D 的 3D 启用宽度保持一致，窄屏不预取 three 分包
+const SHELF_MIN_WIDTH = 1180
+const PREFETCH_IDLE_TIMEOUT = 1500
 
 const route = useRoute()
 const router = useRouter()
@@ -158,8 +163,26 @@ const applySnapshot = (snap) => {
 
 const { reload } = useSnapshotRefresh({ fetch: fetchSnapshot, apply: applySnapshot })
 
+// 列表页空闲时预热详情页 3D 书架的分包，点击卡片时再兜底触发一次
+const prefetchShelf = () => {
+  prefetchThreeStage({
+    load: () => import('@/three/scenes/booklistShelf/index.js'),
+    minWidth: SHELF_MIN_WIDTH,
+  })
+}
+
+const schedulePrefetchShelf = () => {
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(prefetchShelf, { timeout: PREFETCH_IDLE_TIMEOUT })
+  } else {
+    window.setTimeout(prefetchShelf, 0)
+  }
+}
+
 const openList = (item) => {
-  if (item?.id != null) router.push(`/booklist/${item.id}`)
+  if (item?.id == null) return
+  prefetchShelf()
+  router.push(`/booklist/${item.id}`)
 }
 
 const onCreated = (detail) => {
@@ -173,6 +196,7 @@ onMounted(async () => {
   } catch {
     // 拦截器已提示
   }
+  schedulePrefetchShelf()
   if (route.query.ai === '1') {
     aiVisible.value = true
     router.replace({ path: '/booklist' })

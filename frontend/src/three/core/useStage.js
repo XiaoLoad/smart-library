@@ -11,11 +11,29 @@
  */
 
 import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
-import { probeQuality } from './quality'
+import { prefersReducedMotion, probeQuality } from './quality'
 import { readScenePalette } from './palette'
+
+/**
+ * 预取三维场景与渲染舞台的代码分包。
+ * 列表页在空闲时调用，进入详情页后动态 import 直接命中模块缓存，
+ * 场景创建与首帧渲染不必再等 three 分包下载。
+ */
+export function prefetchThreeStage({ load, minWidth }) {
+  if (minWidth && window.innerWidth < minWidth) return
+  if (prefersReducedMotion()) return
+  load().catch(() => {
+    // 预取失败不阻断页面，真正挂载时还会再次加载
+  })
+  import('./stage').catch(() => {
+    // 同上
+  })
+}
 
 export function useThreeStage({ hostRef, load, minWidth, params }) {
   const ready = ref(false)
+  /* 探测不通过或场景创建失败时置 true，调用方据此立即展示静态降级内容 */
+  const disabled = ref(false)
   let stage = null
   let disposed = false
   /* 是否处于活动状态：keep-alive 页面被切走时置 false，场景创建后不要自动开跑 */
@@ -23,7 +41,10 @@ export function useThreeStage({ hostRef, load, minWidth, params }) {
 
   onMounted(async () => {
     const quality = probeQuality(minWidth)
-    if (quality.tier === 'off' || !hostRef.value) return
+    if (quality.tier === 'off' || !hostRef.value) {
+      disabled.value = true
+      return
+    }
 
     let content = null
     try {
@@ -51,6 +72,7 @@ export function useThreeStage({ hostRef, load, minWidth, params }) {
       // 三维层是氛围增强：模块加载失败或上下文创建失败时保持静态降级，不影响页面
       content?.dispose?.()
       stage = null
+      disabled.value = true
     }
   })
 
@@ -70,5 +92,5 @@ export function useThreeStage({ hostRef, load, minWidth, params }) {
     stage = null
   })
 
-  return { ready }
+  return { ready, disabled }
 }

@@ -51,19 +51,14 @@
         </div>
       </div>
 
-      <!-- 右侧封面扇面：一眼看清这份书单读的是哪些书 -->
-      <div class="blh-visual" aria-hidden="true">
-        <div v-if="books.length" class="blh-stack" :class="`is-count-${stackCount}`">
-          <div v-for="(b, i) in books" :key="b.key" class="blh-book" :class="'book-' + i">
-            <img
-              v-if="b.coverUrl && !brokenCovers.has(b.key)"
-              :src="b.coverUrl"
-              :alt="b.title"
-              @error="brokenCovers.add(b.key)"
-            />
-            <span v-else class="blh-book-fb">{{ b.title?.charAt(0) || '书' }}</span>
-          </div>
-        </div>
+      <!-- 3D 书架：展示全部书目；悬停抽出封面，点击进入详情 -->
+      <div class="blh-visual">
+        <BookShelf3D
+          v-if="books.length"
+          :key="shelfKey"
+          :books="books"
+          @select="emit('select-book', $event)"
+        />
         <div v-else class="blh-visual-empty">
           <span>{{ detail.title?.charAt(0) || '书' }}</span>
           <em>READING LIST</em>
@@ -74,35 +69,39 @@
 </template>
 
 <script setup>
-import { computed, reactive } from 'vue'
+import { computed } from 'vue'
 import { formatDateTime } from '@/utils/datetime.js'
 import { clampPercent, sourceLabel } from '@/utils/bookList'
+import BookShelf3D from '@/components/booklist/BookShelf3D.vue'
 
-const MAX_VISUAL_BOOKS = 5
 const MAX_AMBIENT_BOOKS = 2
 
 const props = defineProps({
   detail: { type: Object, required: true },
 })
-const emit = defineEmits(['next'])
+const emit = defineEmits(['next', 'select-book'])
 
-const brokenCovers = reactive(new Set())
 const percent = computed(() => clampPercent(props.detail.progressPercent))
+
+// 全部书目都进入 3D 书架（不再截断本数）
 const books = computed(() => {
   const list = []
+  let index = 0
   for (const stage of props.detail.stages || []) {
     for (const item of stage.items || []) {
       list.push({
-        key: item.itemId ?? `${item.bookId}-${list.length}`,
-        title: item.title,
+        key: item.itemId ?? `${item.bookId}-${index}`,
+        bookId: item.bookId,
+        title: item.title || '',
+        author: item.author || '',
         coverUrl: item.coverUrl || '',
       })
-      if (list.length >= MAX_VISUAL_BOOKS) return list
+      index++
     }
   }
   return list
 })
-const stackCount = computed(() => Math.min(books.value.length, MAX_VISUAL_BOOKS))
+const shelfKey = computed(() => books.value.map((b) => b.key).join('|'))
 const ambientBooks = computed(() =>
   books.value.filter((b) => b.coverUrl).slice(0, MAX_AMBIENT_BOOKS)
 )
@@ -157,10 +156,10 @@ const ambientBooks = computed(() =>
 .blh-inner {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(240px, 0.8fr);
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
   align-items: center;
   gap: var(--space-5);
-  min-height: 300px;
+  min-height: 380px;
   padding: var(--space-6);
 }
 .blh-copy {
@@ -185,7 +184,7 @@ const ambientBooks = computed(() =>
   margin: var(--space-3) 0 0;
   max-width: 100%;
   font-family: var(--font-serif);
-  font-size: clamp(1.7rem, 3vw, 2.35rem);
+  font-size: clamp(1.7rem, 2.6vw, 2.35rem);
   font-weight: 600;
   line-height: 1.25;
   letter-spacing: var(--ls-tight);
@@ -300,107 +299,12 @@ const ambientBooks = computed(() =>
   color: color-mix(in srgb, var(--color-text-inverse) 80%, transparent);
 }
 
-/* 右侧封面扇面 */
+/* 3D 书架容器 */
 .blh-visual {
   position: relative;
-  height: 236px;
   min-width: 0;
+  height: 356px;
 }
-.blh-stack {
-  position: absolute;
-  inset: 0;
-}
-.blh-book {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 106px;
-  height: 150px;
-  margin: -75px 0 0 -53px;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  border-radius: var(--radius-sm);
-  border: 1px solid color-mix(in srgb, var(--color-text) 18%, transparent);
-  background: var(--color-bg-elevated);
-  box-shadow: 0 18px 34px -16px color-mix(in srgb, var(--color-text) 65%, transparent);
-  transition: transform var(--duration-slow) var(--ease-out);
-}
-.blh-book img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.blh-book-fb {
-  font-family: var(--font-serif);
-  font-size: 34px;
-  color: var(--color-primary);
-}
-.blh-stack.is-count-1 .book-0 {
-  transform: rotate(-3deg) scale(1.06);
-  z-index: 2;
-}
-.blh-stack.is-count-2 .book-0 {
-  transform: translate(-38px, 4px) rotate(-6deg);
-  z-index: 1;
-}
-.blh-stack.is-count-2 .book-1 {
-  transform: translate(38px, -2px) rotate(6deg) scale(0.96);
-  z-index: 2;
-}
-.blh-stack.is-count-3 .book-0 {
-  transform: translate(-74px, 8px) rotate(-9deg) scale(0.96);
-  z-index: 1;
-}
-.blh-stack.is-count-3 .book-1 {
-  transform: translate(0, -6px) scale(1.05);
-  z-index: 2;
-}
-.blh-stack.is-count-3 .book-2 {
-  transform: translate(74px, 10px) rotate(9deg) scale(0.92);
-  z-index: 1;
-}
-.blh-stack.is-count-4 .book-0 {
-  transform: translate(-88px, 10px) rotate(-10deg) scale(0.92);
-  z-index: 1;
-}
-.blh-stack.is-count-4 .book-1 {
-  transform: translate(-20px, -6px) rotate(-2deg) scale(1.02);
-  z-index: 2;
-}
-.blh-stack.is-count-4 .book-2 {
-  transform: translate(48px, 6px) rotate(6deg) scale(0.95);
-  z-index: 2;
-}
-.blh-stack.is-count-4 .book-3 {
-  transform: translate(104px, 18px) rotate(13deg) scale(0.84);
-  z-index: 1;
-}
-.blh-stack.is-count-5 .book-0 {
-  transform: translate(-72px, 2px) rotate(-5deg) scale(1.04);
-  z-index: 5;
-}
-.blh-stack.is-count-5 .book-1 {
-  transform: translate(6px, -8px) rotate(4deg);
-  z-index: 4;
-}
-.blh-stack.is-count-5 .book-2 {
-  transform: translate(72px, 10px) rotate(11deg) scale(0.92);
-  z-index: 3;
-}
-.blh-stack.is-count-5 .book-3 {
-  transform: translate(-128px, 18px) rotate(-12deg) scale(0.86);
-  z-index: 2;
-}
-.blh-stack.is-count-5 .book-4 {
-  transform: translate(124px, 24px) rotate(17deg) scale(0.8);
-  z-index: 1;
-}
-.blh:hover .blh-stack.is-count-5 .book-0 { transform: translate(-80px, 0) rotate(-7deg) scale(1.05); }
-.blh:hover .blh-stack.is-count-5 .book-1 { transform: translate(8px, -12px) rotate(5deg); }
-.blh:hover .blh-stack.is-count-5 .book-2 { transform: translate(82px, 12px) rotate(13deg) scale(0.92); }
-.blh:hover .blh-stack.is-count-5 .book-3 { transform: translate(-140px, 20px) rotate(-14deg) scale(0.86); }
-.blh:hover .blh-stack.is-count-5 .book-4 { transform: translate(136px, 26px) rotate(19deg) scale(0.8); }
 .blh-visual-empty {
   position: absolute;
   inset: 0;
@@ -409,6 +313,9 @@ const ambientBooks = computed(() =>
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--color-text-inverse) 14%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-text) 12%, transparent);
   color: color-mix(in srgb, var(--color-text-inverse) 75%, transparent);
 }
 .blh-visual-empty span {
@@ -427,17 +334,110 @@ const ambientBooks = computed(() =>
   font-size: 10px;
   letter-spacing: 0.18em;
 }
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .blh-inner {
     grid-template-columns: 1fr;
     min-height: 0;
     padding: var(--space-5);
   }
   .blh-visual {
-    display: none;
+    height: 320px;
   }
   .blh-title {
     font-size: var(--fs-h2);
+  }
+}
+
+/* ===== 档案书架主题：奶白纸面 + 淡墨网格，对齐 Wenku8_Flutter 立体书架 ===== */
+.blh {
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  background:
+    radial-gradient(
+      90% 110% at 82% 18%,
+      color-mix(in srgb, var(--color-primary) 9%, transparent) 0%,
+      transparent 62%
+    ),
+    var(--color-bg-subtle);
+  box-shadow: var(--shadow-md);
+}
+.blh::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.7;
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--color-text) 5%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--color-text) 5%, transparent) 1px, transparent 1px);
+  background-size: 28px 28px;
+  mask-image: linear-gradient(100deg, transparent 0%, black 42%, black 100%);
+}
+.blh-ambient {
+  display: none;
+}
+.blh-inner {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-height: 450px;
+  padding: var(--space-6);
+}
+.blh-visual {
+  height: 440px;
+}
+.blh-eyebrow {
+  color: var(--color-primary);
+}
+.blh-time {
+  color: var(--color-text-tertiary);
+}
+.blh-title {
+  color: var(--color-text);
+}
+.blh-desc {
+  color: var(--color-text-secondary);
+}
+.blh-chip {
+  border-color: var(--color-border);
+  background: var(--color-bg-subtle);
+  color: var(--color-text-secondary);
+}
+.blh-progress-head {
+  color: var(--color-text-secondary);
+}
+.blh-progress-head strong {
+  color: var(--color-primary);
+}
+.blh-track {
+  background: var(--color-bg-muted);
+}
+.blh-track span {
+  background: linear-gradient(90deg, var(--color-primary), var(--color-secondary));
+}
+.blh-cta {
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+  box-shadow: var(--shadow-md);
+}
+.blh-cta-label {
+  color: color-mix(in srgb, var(--color-text-inverse) 72%, transparent);
+}
+.blh-done-note {
+  color: var(--color-text-secondary);
+}
+.blh-visual-empty {
+  border-color: var(--color-border);
+  background: var(--color-bg-subtle);
+  color: var(--color-text-tertiary);
+}
+.blh-visual-empty span {
+  border-color: color-mix(in srgb, var(--color-primary) 32%, transparent);
+}
+@media (max-width: 960px) {
+  .blh-inner {
+    padding: var(--space-5);
+  }
+  .blh-visual {
+    height: 340px;
   }
 }
 </style>

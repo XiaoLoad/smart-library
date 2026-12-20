@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.library.book.entity.Book;
 import com.library.book.service.BookService;
+import com.library.booklist.dto.BookListCoverVo;
 import com.library.booklist.dto.BookListDetailVo;
 import com.library.booklist.dto.BookListItemVo;
 import com.library.booklist.dto.BookListStageVo;
@@ -13,7 +14,6 @@ import com.library.booklist.entity.BookListItem;
 import com.library.booklist.entity.BookListStage;
 import com.library.booklist.mapper.BookListMapper;
 import com.library.borrow.service.BorrowService;
-import com.library.common.BookListLimits;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -164,11 +164,13 @@ public class BookListProgressService {
                 if (containsBookId != null && containsBookId.equals(item.getBookId())) {
                     contains = true;
                 }
+                // 卡片封面墙需要展示全部书目：即使没有封面图也返回书名，前端生成占位封面
                 Book book = books.get(item.getBookId());
-                if (book != null && book.getCoverUrl() != null && !book.getCoverUrl().isBlank()
-                        && vo.getCoverUrls().size() < BookListLimits.COVER_PREVIEW_COUNT) {
-                    vo.getCoverUrls().add(book.getCoverUrl());
-                }
+                BookListCoverVo cover = new BookListCoverVo();
+                cover.setBookId(item.getBookId());
+                cover.setTitle(book == null ? "未知图书" : book.getTitle());
+                cover.setCoverUrl(book == null ? null : book.getCoverUrl());
+                vo.getCoverBooks().add(cover);
             }
             int total = listItems.size();
             vo.setBookCount(total);

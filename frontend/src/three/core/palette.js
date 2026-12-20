@@ -18,6 +18,15 @@ const TOKENS = {
   clay: '--color-warning',
   rust: '--color-danger',
   stone: '--color-text-tertiary',
+  bg: '--color-bg',
+  bgElevated: '--color-bg-elevated',
+  bgSubtle: '--color-bg-subtle',
+  bgMuted: '--color-bg-muted',
+  text: '--color-text',
+  textSecondary: '--color-text-secondary',
+  textTertiary: '--color-text-tertiary',
+  border: '--color-border',
+  divider: '--color-divider',
 }
 
 export function readScenePalette() {

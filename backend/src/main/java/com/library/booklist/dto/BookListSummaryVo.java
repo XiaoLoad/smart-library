@@ -32,8 +32,8 @@ public class BookListSummaryVo {
     private Integer notStartedCount;
     @Schema(description = "完成百分比 0-100")
     private Integer progressPercent;
-    @Schema(description = "封面预览（最多 3 张）")
-    private List<String> coverUrls = new ArrayList<>();
+    @Schema(description = "全部书目封面（按阅读顺序，供书单卡片封面墙使用）")
+    private List<BookListCoverVo> coverBooks = new ArrayList<>();
     @Schema(description = "查询参数指定图书时：该书是否已在书单中")
     private Boolean containsBook;
     @Schema(description = "创建时间")

@@ -27,7 +27,7 @@
 
     <template v-else>
       <!-- 顶部主题 Hero：以书单封面做氛围底图 + 右侧封面扇面 -->
-      <BookListHero :detail="detail" @next="scrollToNext" />
+      <BookListHero :detail="detail" @next="scrollToNext" @select-book="openBookById" />
 
       <p v-if="editing" class="bl-edit-banner">
         管理模式：可上移 / 下移调整阅读顺序、向阶段添加图书或移出书目；完成后点击右上角「完成管理」。
@@ -198,6 +198,18 @@ const openBook = (item) => {
     fromPath: `/booklist/${detail.value.id}`,
   })
   router.push(`/book/detail/${item.bookId}`)
+}
+
+// 3D 书架点击回调：按 bookId 找到对应条目并复用图书详情跳转
+const openBookById = (bookId) => {
+  if (bookId == null || !detail.value) return
+  for (const stage of detail.value.stages || []) {
+    const item = (stage.items || []).find((i) => i.bookId === bookId)
+    if (item) {
+      openBook(item)
+      return
+    }
+  }
 }
 
 const scrollToNext = () => {

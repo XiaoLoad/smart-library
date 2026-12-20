@@ -54,8 +54,6 @@ public final class BookListLimits {
     public static final long AI_TIMEOUT_SECONDS = 30L;
     /** AI 书单生成最大输出 token */
     public static final int AI_MAX_TOKENS = 1600;
-    /** 书单详情/摘要中展示的封面堆叠上限 */
-    public static final int COVER_PREVIEW_COUNT = 3;
     /** 借阅历史摘要送给模型的最大条数 */
     public static final int AI_HISTORY_SUMMARY_LIMIT = 10;
     /** 候选简介在提示词中的截断长度 */

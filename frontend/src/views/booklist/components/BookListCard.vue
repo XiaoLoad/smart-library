@@ -7,29 +7,30 @@
     @click="emit('open', item)"
     @keyup.enter="emit('open', item)"
   >
-    <!-- 封面舞台：把书单前几本封面扇形摊开，一眼看出这是什么书单 -->
-    <div class="blc-stage">
-      <div class="blc-stage-glow" aria-hidden="true"></div>
-      <div
-        class="blc-stack"
-        :class="[`is-count-${stackCount}`, { 'is-empty': !covers.length }]"
-      >
-        <template v-if="covers.length">
-          <div v-for="(url, i) in covers" :key="url + i" class="blc-book" :class="'book-' + i">
+    <!-- 封面墙：书单内全部图书按阅读顺序铺满封面区域 -->
+    <div class="blc-stage" :class="{ 'is-empty': !covers.length }">
+      <div v-if="covers.length" class="blc-wall" :aria-label="`共 ${covers.length} 本书`">
+        <div v-for="(row, ri) in coverRows" :key="ri" class="blc-row">
+          <div
+            v-for="(b, i) in row"
+            :key="b.bookId ?? i"
+            class="blc-tile"
+            :class="'tone-' + b.tone"
+          >
             <img
-              v-if="!brokenCovers.has(url)"
-              :src="url"
-              :alt="item.title"
+              v-if="b.coverUrl && !brokenCovers.has(b.bookId)"
+              :src="b.coverUrl"
+              :alt="b.title || item.title"
               loading="lazy"
-              @error="brokenCovers.add(url)"
+              @error="brokenCovers.add(b.bookId)"
             />
-            <span v-else class="blc-book-fb">{{ item.title?.charAt(0) || '书' }}</span>
+            <span v-else class="blc-tile-char">{{ b.title?.charAt(0) || '书' }}</span>
           </div>
-        </template>
-        <div v-else class="blc-fallback">
-          <span class="blc-fallback-char">{{ item.title?.charAt(0) || '书' }}</span>
-          <em>READING LIST</em>
         </div>
+      </div>
+      <div v-else class="blc-fallback">
+        <span class="blc-fallback-char">{{ item.title?.charAt(0) || '书' }}</span>
+        <em>READING LIST</em>
       </div>
 
       <span class="blc-source" :class="{ 'is-ai': item.source === BOOK_LIST_SOURCE_AI }">
@@ -76,18 +77,58 @@ import { computed, reactive } from 'vue'
 import { formatDateTime } from '@/utils/datetime.js'
 import { BOOK_LIST_SOURCE_AI, clampPercent, sourceLabel } from '@/utils/bookList'
 
+const TONE_COUNT = 5
+// 行数随书本数量增加，保证每本都有位置且铺满封面区域
+const ROW_LIMIT_ONE = 4
+const ROW_LIMIT_TWO = 12
+const ROW_LIMIT_THREE = 24
+const ROW_LIMIT_FOUR = 40
+const ROWS_ONE = 1
+const ROWS_TWO = 2
+const ROWS_THREE = 3
+const ROWS_FOUR = 4
+const ROWS_FIVE = 5
+
 const props = defineProps({
   item: { type: Object, required: true },
 })
 const emit = defineEmits(['open'])
 
-const MAX_STACK_COVERS = 3
 const brokenCovers = reactive(new Set())
 const covers = computed(() => {
-  const list = Array.isArray(props.item.coverUrls) ? props.item.coverUrls.filter(Boolean) : []
-  return list.slice(0, MAX_STACK_COVERS)
+  const raw = Array.isArray(props.item.coverBooks) ? props.item.coverBooks : []
+  // 兼容旧接口字段 coverUrls，避免前端先于后端更新时封面区域空白
+  const legacy = Array.isArray(props.item.coverUrls) ? props.item.coverUrls : []
+  const list = raw.length
+    ? raw
+    : legacy.map((url, i) => ({ bookId: `legacy-${i}`, title: '', coverUrl: url }))
+  return list.map((b, i) => ({
+    bookId: b.bookId ?? i,
+    title: b.title || '',
+    coverUrl: b.coverUrl || '',
+    tone: i % TONE_COUNT,
+  }))
 })
-const stackCount = computed(() => Math.max(1, covers.value.length))
+const coverRows = computed(() => {
+  const list = covers.value
+  const n = list.length
+  if (!n) return []
+  let rowCount = ROWS_FIVE
+  if (n <= ROW_LIMIT_ONE) rowCount = ROWS_ONE
+  else if (n <= ROW_LIMIT_TWO) rowCount = ROWS_TWO
+  else if (n <= ROW_LIMIT_THREE) rowCount = ROWS_THREE
+  else if (n <= ROW_LIMIT_FOUR) rowCount = ROWS_FOUR
+  const base = Math.floor(n / rowCount)
+  const rem = n % rowCount
+  const rows = []
+  let cursor = 0
+  for (let r = 0; r < rowCount; r++) {
+    const size = base + (r < rem ? 1 : 0)
+    rows.push(list.slice(cursor, cursor + size))
+    cursor += size
+  }
+  return rows
+})
 const percent = computed(() => clampPercent(props.item.progressPercent))
 const isDone = computed(() => props.item.bookCount > 0 && props.item.progressPercent >= 100)
 const updatedText = computed(() => {
@@ -120,14 +161,12 @@ const updatedText = computed(() => {
   box-shadow: 0 0 0 2px var(--color-primary-light), var(--shadow-lg);
 }
 
-/* 封面舞台 */
+/* 封面墙：auto-fit 自动按书本数量铺满整个封面区域 */
 .blc-stage {
   position: relative;
-  height: 156px;
+  height: 166px;
   overflow: hidden;
-  background:
-    radial-gradient(circle at 18% 20%, var(--color-bg-subtle), transparent 60%),
-    linear-gradient(150deg, var(--color-bg-subtle), var(--color-bg-muted));
+  background: linear-gradient(150deg, var(--color-bg-subtle), var(--color-bg-muted));
 }
 .blc-stage::after {
   content: '';
@@ -135,84 +174,62 @@ const updatedText = computed(() => {
   inset: auto 0 0 0;
   height: 1px;
   background: var(--color-divider);
+  z-index: 3;
 }
-.blc-stage-glow {
-  position: absolute;
-  width: 180px;
-  height: 180px;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--color-primary) 14%, transparent), transparent 68%);
-  pointer-events: none;
-}
-.blc-stack {
+.blc-wall {
   position: absolute;
   inset: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--color-border);
 }
-.blc-book {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 70px;
-  height: 100px;
-  margin: -50px 0 0 -35px;
-  border-radius: var(--radius-sm);
-  overflow: hidden;
+/* 每行等分高度、行内书本等分宽度，全部书目铺满整个封面区域 */
+.blc-row {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 2px;
+}
+.blc-tile {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: grid;
   place-items: center;
-  border: 1px solid color-mix(in srgb, var(--color-text) 12%, transparent);
-  background: var(--color-bg-elevated);
-  box-shadow: 0 14px 24px -14px color-mix(in srgb, var(--color-text) 55%, transparent);
-  transition: transform var(--duration-slow) var(--ease-out);
+  overflow: hidden;
+  background: var(--color-bg-muted);
 }
-.blc-book img {
+.blc-tile.tone-0 { background: color-mix(in srgb, var(--color-primary) 24%, var(--color-bg-muted)); }
+.blc-tile.tone-1 { background: color-mix(in srgb, var(--color-secondary) 26%, var(--color-bg-muted)); }
+.blc-tile.tone-2 { background: color-mix(in srgb, var(--color-warning) 24%, var(--color-bg-muted)); }
+.blc-tile.tone-3 { background: color-mix(in srgb, var(--color-danger) 20%, var(--color-bg-muted)); }
+.blc-tile.tone-4 { background: color-mix(in srgb, var(--color-info) 22%, var(--color-bg-muted)); }
+.blc-tile img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  display: block;
+  transition: transform var(--duration-slow) var(--ease-out);
 }
-.blc-book-fb {
+.blc:hover .blc-tile img {
+  transform: scale(1.05);
+}
+.blc-tile-char {
   font-family: var(--font-serif);
-  font-size: 24px;
-  color: var(--color-primary);
+  font-size: clamp(12px, 2.2vw, 22px);
+  font-weight: 600;
+  color: color-mix(in srgb, var(--color-text) 72%, transparent);
+  user-select: none;
 }
-.blc-stack.is-count-1 .book-0 {
-  transform: translate(0, -2px) rotate(-3deg);
-  z-index: 2;
-}
-.blc-stack.is-count-2 .book-0 {
-  transform: translate(-26px, 4px) rotate(-7deg);
-  z-index: 1;
-}
-.blc-stack.is-count-2 .book-1 {
-  transform: translate(26px, -2px) rotate(6deg);
-  z-index: 2;
-}
-.blc-stack.is-count-3 .book-0 {
-  transform: translate(-44px, 8px) rotate(-10deg);
-  z-index: 1;
-}
-.blc-stack.is-count-3 .book-1 {
-  transform: translate(0, -6px);
-  z-index: 2;
-}
-.blc-stack.is-count-3 .book-2 {
-  transform: translate(44px, 8px) rotate(10deg);
-  z-index: 1;
-}
-.blc:hover .blc-stack.is-count-3 .book-0 { transform: translate(-52px, 10px) rotate(-13deg); }
-.blc:hover .blc-stack.is-count-3 .book-1 { transform: translate(0, -10px); }
-.blc:hover .blc-stack.is-count-3 .book-2 { transform: translate(52px, 10px) rotate(13deg); }
-.blc:hover .blc-stack.is-count-2 .book-0 { transform: translate(-32px, 5px) rotate(-9deg); }
-.blc:hover .blc-stack.is-count-2 .book-1 { transform: translate(32px, -4px) rotate(8deg); }
 .blc-fallback {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: var(--space-1);
   color: var(--color-primary);
 }
