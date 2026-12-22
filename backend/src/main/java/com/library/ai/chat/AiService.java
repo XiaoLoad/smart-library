@@ -8,6 +8,7 @@ import com.library.ai.chat.mapper.AiConversationMapper;
 import com.library.ai.chat.mapper.AiMessageMapper;
 import com.library.ai.chat.support.AnswerLayout;
 import com.library.ai.chat.support.ModelOutputSanitizer;
+import com.library.ai.chat.support.ThinkTagStreamFilter;
 import com.library.user.entity.User;
 import com.library.security.CurrentUser;
 import dev.langchain4j.data.message.AiMessage;
@@ -355,7 +356,8 @@ public class AiService {
         // <think> 标签兜底过滤器：部分本地模型/中转网关不返回 reasoning_content 字段，
         // 而是把思维链以 <think>...</think> 包裹在正文流中输出。此过滤器把标签内
         // 内容改道为 thinking 事件（与字段路径归一），正文只保留最终回答。
-        ThinkTagStreamFilter thinkFilter = new ThinkTagStreamFilter(emitter);
+        ThinkTagStreamFilter thinkFilter = new ThinkTagStreamFilter(
+                text -> sendQuietly(emitter, SseEmitter.event().name("thinking").data(text)));
 
         // 本次回复实际执行完成的工具调用（按顺序记录工具名），随助手消息落库为摘要
         java.util.List<String> toolCalls = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -1516,10 +1518,6 @@ public class AiService {
         return com.library.ai.chat.support.ModelOutputSanitizer.stripToolCallArtifacts(text);
     }
 
-    /** 思维链标签（部分本地模型/网关把思维链以 <think> 包裹输出在正文流中），兼容常见变体（ThinkTagStreamFilter 用） */
-    private static final java.util.regex.Pattern THINK_OPEN_TAG =
-            java.util.regex.Pattern.compile("<(think|thinking|reason|reasoning|thought)>");
-
     /**
      * 构建系统 Prompt（委托 {@link AiPrompts}）。
      *
@@ -1577,126 +1575,6 @@ public class AiService {
         return aiFollowUpService.generateFollowUps(conversationId);
     }
 
-    /** 非流式模型构建（建议追问等辅助任务），配置 hash 缓存复用 */
-
-    /**
-     * 正文流中的思维链标签过滤器（有状态，单次回复生命周期）。
-     * 流式增量可能把 "<think>"、"</think>" 拆在任意两个分片里，因此跨分片缓冲：
-     * 常态直通；遇到可能是标签开头的尾部残片时暂存，等下一分片拼接后判定；
-     * 进入标签后把内容作为 thinking 事件发出，直到遇到闭合标签。
-     */
-    private static class ThinkTagStreamFilter {
-        private final org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter;
-        /** true = 当前处于标签内（思维链），false = 正文直通 */
-        private boolean inThink = false;
-        /** 跨分片缓冲：可能是未完标签开头的尾部字符 */
-        private String pending = "";
-
-        ThinkTagStreamFilter(org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter) {
-            this.emitter = emitter;
-        }
-
-        /** 喂入一个正文增量，返回应作为正文（delta）发出的部分；思维链部分直接以 thinking 事件转发 */
-        String feed(String chunk) {
-            if (chunk == null || chunk.isEmpty()) {
-                return "";
-            }
-            StringBuilder out = new StringBuilder();
-            String buf = pending + chunk;
-            pending = "";
-            int i = 0;
-            while (i < buf.length()) {
-                if (inThink) {
-                    int close = findTag(buf, i, true);
-                    if (close >= 0) {
-                        emitThinking(buf.substring(i, close));
-                        i = close + endTagLen(buf, close);
-                        inThink = false;
-                    } else {
-                        // 标签未闭合：尾部可能是 "</thi" 残片，留待下个分片
-                        int hold = holdbackLen(buf, i, true);
-                        int emitUpTo = Math.max(i, buf.length() - hold);
-                        if (emitUpTo > i) {
-                            emitThinking(buf.substring(i, emitUpTo));
-                        }
-                        pending = buf.substring(emitUpTo);
-                        i = buf.length();
-                    }
-                } else {
-                    int open = findTag(buf, i, false);
-                    if (open >= 0) {
-                        out.append(buf, i, open);
-                        i = open + openTagLen(buf, open);
-                        inThink = true;
-                    } else {
-                        // 尾部可能是 "<thi" 残片，留待下个分片判定
-                        int hold = holdbackLen(buf, i, false);
-                        int emitUpTo = Math.max(i, buf.length() - hold);
-                        out.append(buf, i, emitUpTo);
-                        pending = buf.substring(emitUpTo);
-                        i = buf.length();
-                    }
-                }
-            }
-            return out.toString();
-        }
-
-        /**
-         * 流结束时冲刷缓冲：把 pending 中残留的正文增量返回（此时不可能再有标签开头，
-         * 残片是普通文本），或标签内残留以 thinking 事件发出。必须在 onCompleteResponse 调用，
-         * 否则末尾 1~4 个字符会滞留在缓冲中丢失。
-         */
-        String flush() {
-            if (pending.isEmpty()) {
-                return "";
-            }
-            String rest = pending;
-            pending = "";
-            if (inThink) {
-                emitThinking(rest);
-                return "";
-            }
-            return rest;
-        }
-
-        /** 从 from 开始查找下一个思维链开/闭标签，返回下标或 -1（跳过 pending 逻辑由调用方保证 buf 完整性） */
-        private int findTag(String s, int from, boolean closing) {
-            java.util.regex.Matcher m = (closing ? THINK_CLOSE_TAG : THINK_OPEN_TAG)
-                    .matcher(s).region(from, s.length());
-            return m.find() ? m.start() : -1;
-        }
-
-        private int openTagLen(String s, int at) {
-            java.util.regex.Matcher m = THINK_OPEN_TAG.matcher(s).region(at, s.length());
-            return m.find() && m.start() == at ? m.group().length() : 0;
-        }
-
-        private int endTagLen(String s, int at) {
-            java.util.regex.Matcher m = THINK_CLOSE_TAG.matcher(s).region(at, s.length());
-            return m.find() && m.start() == at ? m.group().length() : 0;
-        }
-
-        /** 需要暂存等待下一分片的最大尾部长度（按开/闭标签族里最长的字面长度取，防止跨包截断泄漏） */
-        private int holdbackLen(String s, int from, boolean closing) {
-            // 闭标签族最长是 </reasoning>（12），比 "</thinking>"（11）还长 1，固定取 11 会导致
-            // 分片恰好断在 "</reasoni" 时把半个闭合标签当正文发出，这里显式写最长的
-            int maxTag = closing ? "</reasoning>".length() : "<reasoning>".length();
-            return Math.min(maxTag - 1, s.length() - from);
-        }
-
-        private void emitThinking(String text) {
-            if (text == null || text.isEmpty()) {
-                return;
-            }
-            // 复用外层静默发送：emitter 已完成时 IllegalStateException 不穿透（同 sendQuietly 注释）
-            sendQuietly(emitter, org.springframework.web.servlet.mvc.method.annotation.SseEmitter
-                    .event().name("thinking").data(text));
-        }
-    }
-
-    /** 思维链闭合标签 */
-    private static final java.util.regex.Pattern THINK_CLOSE_TAG =
-            java.util.regex.Pattern.compile("</(?:think|thinking|reason|reasoning|thought)>");
 }
 
 
