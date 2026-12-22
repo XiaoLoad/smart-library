@@ -24,13 +24,19 @@ public final class ModelOutputSanitizer {
     /**
      * 已注册的全部工具名（与 CommonTools/ReaderTools/AdminTools 的 @Tool 方法名保持一致），
      * 用于识别模型误输出到回答正文中的工具调用代码。
+     * ModelOutputSanitizerTest 按工具类上的注解逐个核对：新增工具不在这里登记，
+     * 模型漏写进正文的调用语句就会原样留给用户。
      */
     private static final List<String> TOOL_NAMES = List.of(
+            // CommonTools：读者与管理员都注册
             "queryCategories", "queryBooks", "queryHotBooks", "queryAnnouncements", "searchLibraryRules",
+            // ReaderTools
             "queryMyBorrows", "queryMyFines", "queryBorrowQuota", "queryMyNotifications",
+            "recommendBooks", "generateBookList",
             "applyBorrow", "renewMyBorrow", "requestReturn", "cancelMyBorrow",
-            "adminQueryBorrows", "adminQueryFines", "adminQueryUsers",
-            "adminQueryStats", "adminCounterProcess", "adminCancelPickup");
+            // AdminTools
+            "adminQueryBorrows", "adminQueryFines", "adminQueryUsers", "adminQueryStats",
+            "adminCounterProcess", "adminCounterProcessBatch", "adminUrgeOverdue", "adminCancelPickup");
 
     /** 围栏代码块（``` ... ```） */
     private static final Pattern FENCED_BLOCK = Pattern.compile("```[\\s\\S]*?```");
