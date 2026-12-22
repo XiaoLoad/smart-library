@@ -1,5 +1,6 @@
 package com.library.ai.tools;
 
+import com.library.common.BorrowStatus;
 import com.library.common.EnabledStatus;
 import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
@@ -12,6 +13,7 @@ import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +26,9 @@ import com.library.ai.chat.AiService;
  * 全馆借阅/罚款/读者查询、运营统计概览、柜台统一办理、取消待取书借阅。
  */
 public class AdminTools extends BaseLibraryTools {
+
+    /** 罚款查询返回条数上限（与工具说明一致，避免长列表撑大模型上下文与快照） */
+    private static final int FINE_RESULT_LIMIT = 20;
 
     public AdminTools(Long userId, Integer userType, AiToolContext ctx) {
         super(userId, userType, ctx);
@@ -65,30 +70,60 @@ public class AdminTools extends BaseLibraryTools {
 
     /**
      * 查询全馆罚款记录（管理员）。
+     * <p>
+     * 生成式 UI 的罚款表要能看出「谁没缴」：除罚款本身外还按 userId 补读者姓名、身份、
+     * 学号/工号与班级/院系。管理员在对话里要据此核对具体读者，因此这里返回完整编号
+     * （与 adminQueryUsers 的脱敏口径不同——查读者名录不需要完整编号，查未缴罚款需要）。
      */
-    @Tool("【管理员】查询全馆所有读者的罚款记录，可按状态过滤（0=未缴,1=已缴），不传为全部，最多返回 20 条")
+    @Tool("【管理员】查询全馆所有读者的罚款记录，可按状态过滤（0=未缴,1=已缴），不传或传 all 表示全部，最多返回 20 条。"
+            + "每条含读者姓名、身份、学号/工号、班级/院系、书名、借阅码、金额、逾期天数、状态与生成时间")
     public Map<String, Object> adminQueryFines(@P("罚款状态：0=未缴,1=已缴,all=全部，可省略") String status) {
         return withEvent("adminQueryFines", "状态：" + (status == null || status.isBlank() ? "全部" : status), v -> {
             Integer statusInt = parseStatus(status);
             List<Fine> list = ctx.fineMapper.selectList(null, true);
             List<Map<String, Object>> items = new ArrayList<>();
+            Map<Long, User> userCache = new HashMap<>();
+            int matched = 0;
             for (Fine f : list) {
-                if (statusInt != null && (f.getStatus() == null || f.getStatus() != statusInt)) {
+                if (statusInt != null && !statusInt.equals(f.getStatus())) {
                     continue;
                 }
+                matched++;
+                if (items.size() >= FINE_RESULT_LIMIT) {
+                    continue;
+                }
+                User u = findFineUser(f.getUserId(), userCache);
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("id", f.getId());
-                m.put("userName", f.getUserName());
+                m.put("userName", f.getUserName() != null ? f.getUserName()
+                        : (u == null ? null : u.getRealName()));
+                m.put("role", u == null ? null : userTypeLabel(u.getUserType()));
+                m.put("studentNo", u == null ? null : u.getStudentNo());
+                m.put("teacherNo", u == null ? null : u.getTeacherNo());
+                m.put("className", u == null ? null : u.getClassName());
+                m.put("department", u == null ? null : u.getDepartment());
                 m.put("borrowNo", f.getBorrowNo());
                 m.put("bookTitle", f.getBookTitle());
                 m.put("amount", f.getAmount() == null ? null : f.getAmount().toPlainString());
                 m.put("daysOverdue", f.getDaysOverdue());
                 m.put("status", fineStatusLabel(f.getStatus()));
+                m.put("reason", f.getReason());
                 m.put("createTime", str(f.getCreateTime()));
                 items.add(m);
             }
-            return result(items.size(), items);
+            return result(matched, items);
         });
+    }
+
+    /** 罚款记录对应的读者信息（同一用户只查一次；读者已删除时返回 null） */
+    private User findFineUser(Long userId, Map<Long, User> cache) {
+        if (userId == null) {
+            return null;
+        }
+        if (!cache.containsKey(userId)) {
+            cache.put(userId, ctx.userMapper.selectById(userId));
+        }
+        return cache.get(userId);
     }
 
     /**
@@ -191,8 +226,16 @@ public class AdminTools extends BaseLibraryTools {
             + "返回办理动作（pickup=取书/return=归还/confirm=归还确认）和办理结果")
     public Map<String, Object> adminCounterProcess(@P("借阅码（如 BR202609090001），必须实际核对，禁止猜测") String borrowNo) {
         String no = blankToNull(borrowNo);
-        return withWriteEvent("adminCounterProcess", "柜台办理 " + no,
-                List.of(row("借阅码", no)),
+        Borrow b = findBorrow(no);
+        String title = b != null && b.getBookTitle() != null ? "柜台办理《" + b.getBookTitle() + "》" : "柜台办理 " + no;
+        List<Map<String, String>> rows = new ArrayList<>();
+        rows.add(row("借阅码", no));
+        if (b != null) {
+            rows.add(row("读者", b.getUserName()));
+            rows.add(row("当前状态", statusLabel(b.getStatus())));
+            rows.add(row("办理事项", counterActionText(b.getStatus())));
+        }
+        return withWriteEvent("adminCounterProcess", title, rows,
                 Map.of("borrowNo", no == null ? "" : no),
                 v -> doCounterProcess(no));
     }
@@ -229,11 +272,12 @@ public class AdminTools extends BaseLibraryTools {
         if (nos.isEmpty()) {
             throw new BusinessException("请提供至少一个借阅码");
         }
-        // 授权卡明细：每条一行「借阅码 → 书名」需要先查库，但门禁拦截阶段不应产生查询副作用之外的动作；
-        // 直接以借阅码列表作为明细（确认后执行时返回逐项含书名的结果）
+        // 授权卡明细：每条记录一行「借阅码 → 书名 · 读者 · 状态」，让管理员在确认前能逐条核对
         List<Map<String, String>> rows = new ArrayList<>();
         rows.add(row("记录数", String.valueOf(nos.size())));
-        rows.add(row("借阅码", String.join("、", nos)));
+        for (String no : nos) {
+            rows.add(row(no, borrowBrief(findBorrow(no))));
+        }
         return withWriteEvent("adminCounterProcessBatch", "批量柜台办理（" + nos.size() + " 条）",
                 rows,
                 Map.of("borrowNos", String.join(",", nos)),
@@ -297,7 +341,9 @@ public class AdminTools extends BaseLibraryTools {
         }
         List<Map<String, String>> rows = new ArrayList<>();
         rows.add(row("催还单数", String.valueOf(nos.size())));
-        rows.add(row("借阅码", String.join("、", nos)));
+        for (String no : nos) {
+            rows.add(row(no, borrowBrief(findBorrow(no))));
+        }
         return withWriteEvent("adminUrgeOverdue", "逾期催还（" + nos.size() + " 条）",
                 rows,
                 Map.of("borrowNos", String.join(",", nos)),
@@ -342,15 +388,21 @@ public class AdminTools extends BaseLibraryTools {
             @P(value = "取消原因（可省略，不超过 50 字），写入记录备注", required = false) String reason) {
         String no = blankToNull(borrowNo);
         String cause = blankToNull(reason);
+        Borrow b = findBorrow(no);
+        String title = b != null && b.getBookTitle() != null ? "取消取书《" + b.getBookTitle() + "》" : "取消取书 " + no;
         List<Map<String, String>> rows = new ArrayList<>();
         rows.add(row("借阅码", no));
+        if (b != null) {
+            rows.add(row("读者", b.getUserName()));
+            rows.add(row("当前状态", statusLabel(b.getStatus())));
+        }
         if (cause != null) {
             rows.add(row("取消原因", cause));
         }
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("borrowNo", no == null ? "" : no);
         args.put("reason", cause == null ? "" : cause);
-        return withWriteEvent("adminCancelPickup", "取消取书 " + no, rows, args, v -> doCancelPickup(no, cause));
+        return withWriteEvent("adminCancelPickup", title, rows, args, v -> doCancelPickup(no, cause));
     }
 
     /** 执行已确认的取消（授权卡确认后由 {@link AiService} 调用，绕过门禁） */
@@ -396,6 +448,29 @@ public class AdminTools extends BaseLibraryTools {
             m.put("message", first != null ? str(first.get("message")) : "办理失败");
         }
         return m;
+    }
+
+    /** 授权卡里一条借阅记录的摘要：《书名》· 读者 · 状态；查不到记录时如实说明 */
+    private String borrowBrief(Borrow b) {
+        if (b == null) {
+            return "未找到该借阅记录";
+        }
+        String book = b.getBookTitle() == null || b.getBookTitle().isBlank() ? "未知书名" : b.getBookTitle();
+        String reader = b.getUserName() == null || b.getUserName().isBlank() ? "未知读者" : b.getUserName();
+        return "《" + book + "》· " + reader + " · " + statusLabel(b.getStatus());
+    }
+
+    /** 柜台办理按记录状态自动分流的动作说明（与 BorrowService.batchProcess 的分流一致） */
+    private String counterActionText(Integer status) {
+        if (status == null) {
+            return "按当前状态自动分流";
+        }
+        return switch (status) {
+            case BorrowStatus.PENDING_PICKUP -> "取书确认";
+            case BorrowStatus.BORROWING, BorrowStatus.OVERDUE -> "归还并结算逾期罚款";
+            case BorrowStatus.PENDING_RETURN_CONFIRM -> "归还确认";
+            default -> "按当前状态自动分流";
+        };
     }
 
     private String actionLabel(String action) {

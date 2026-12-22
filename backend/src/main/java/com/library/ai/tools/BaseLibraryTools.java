@@ -9,6 +9,7 @@ import java.util.function.Function;
 import com.library.ai.chat.AiService;
 import com.library.ai.chat.AiTurnControl;
 import com.library.ai.rag.RagTurnSources;
+import com.library.borrow.entity.Borrow;
 import com.library.common.BorrowStatus;
 import com.library.common.FineStatus;
 import com.library.common.UserType;
@@ -577,6 +578,12 @@ public abstract class BaseLibraryTools {
 
     protected String blankToNull(String s) {
         return (s == null || s.isBlank()) ? null : s.trim();
+    }
+
+    /** 按借阅码查借阅记录（授权卡明细展示用）：查不到返回 null，由调用方回落为只显示借阅码 */
+    protected Borrow findBorrow(String borrowNo) {
+        String no = blankToNull(borrowNo);
+        return no == null ? null : ctx.borrowMapper.selectByBorrowNo(no);
     }
 
     protected String str(Object o) {
