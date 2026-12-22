@@ -4,6 +4,7 @@ import com.library.common.PageResult;
 import com.library.common.Result;
 import com.library.common.exception.BusinessException;
 import com.library.ai.dto.AiBatchConfirmRequest;
+import com.library.ai.dto.AiBatchDeleteRequest;
 import com.library.ai.dto.AiCancelRequest;
 import com.library.ai.dto.AiCardDecisionRequest;
 import com.library.ai.dto.AiChatRequest;
@@ -136,6 +137,17 @@ public class AiController {
     public Result<Void> deleteConversation(@Parameter(description = "会话 ID") @PathVariable Long id) {
         aiService.deleteConversation(id);
         return Result.success("已删除", null);
+    }
+
+    /**
+     * 批量删除会话（多选管理）
+     */
+    @Operation(summary = "批量删除会话",
+            description = "整批删除当前用户选中的会话及其消息；不存在的 ID 忽略，含他人会话时整批拒绝 403；返回实际删除数量")
+    @PostMapping("/conversation/batch-delete")
+    public Result<Integer> batchDeleteConversations(@Valid @RequestBody AiBatchDeleteRequest req) {
+        int deleted = aiService.deleteConversations(req.getIds());
+        return Result.success("已删除 " + deleted + " 个对话", deleted);
     }
 
     /**

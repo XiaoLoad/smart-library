@@ -133,6 +133,11 @@ public class AiService {
         aiSessionService.deleteConversation(id);
     }
 
+    /** @see AiSessionService#deleteConversations */
+    public int deleteConversations(List<Long> ids) {
+        return aiSessionService.deleteConversations(ids);
+    }
+
     // 流式对话
 
     /**

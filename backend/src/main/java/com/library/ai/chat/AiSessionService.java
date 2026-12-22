@@ -20,9 +20,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * AI 会话与记忆服务（从 AiService 迁出）。
@@ -109,14 +113,68 @@ public class AiSessionService {
         if (c == null) {
             return;
         }
-        if (!c.getUserId().equals(cu.getUserId())) {
+        if (c.getUserId() == null || !c.getUserId().equals(cu.getUserId())) {
             throw new BusinessException(403, "无权删除该会话");
         }
-        messageMapper.deleteByConversationId(id);
+        deleteOwned(c);
+    }
+
+    /**
+     * 批量删除会话（多选管理）：仅本人可删，整批要么全部成功要么全部不删。
+     * <p>
+     * 不存在的 ID 忽略（幂等）；只要有一条属于他人就整批拒绝 403、
+     * 不删除任何一条，避免半删状态。返回实际删除的会话数。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int deleteConversations(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return 0;
+        }
+        CurrentUser cu = CurrentUser.get();
+        List<AiConversation> toDelete = new ArrayList<>();
+        for (Long id : new LinkedHashSet<>(ids)) {
+            if (id == null) {
+                continue;
+            }
+            AiConversation c = conversationMapper.selectById(id);
+            if (c == null) {
+                continue;
+            }
+            if (!Objects.equals(c.getUserId(), cu.getUserId())) {
+                throw new BusinessException(403, "无权删除该会话");
+            }
+            toDelete.add(c);
+        }
+        for (AiConversation c : toDelete) {
+            deleteOwned(c);
+        }
+        return toDelete.size();
+    }
+
+    /** 删除已校验归属的会话：先取消仍在生成的轮次，再清理消息、轮次状态、会话与记忆缓存（审计轨迹保留） */
+    private void deleteOwned(AiConversation c) {
+        cancelRunningTurn(c.getId());
+        messageMapper.deleteByConversationId(c.getId());
         // 被授权卡挂起的轮次状态一并清掉，不留无法续跑的孤儿记录
-        turnStateMapper.deleteByConversationId(id);
-        conversationMapper.deleteById(id);
-        evictMemory(id);
+        turnStateMapper.deleteByConversationId(c.getId());
+        conversationMapper.deleteById(c.getId());
+        evictMemory(c.getId());
+    }
+
+    /**
+     * 会话仍有在跑的轮次时先取消：否则模型流在会话删除后仍会落库，撞 ai_messages 外键并留下错误日志。
+     * 兜底多端/直接调接口删除生成中的会话；取消失败不影响本次删除。
+     */
+    private void cancelRunningTurn(Long conversationId) {
+        AiTurnControl turn = AiTurnRegistry.get(conversationId);
+        if (turn == null) {
+            return;
+        }
+        try {
+            turn.cancel();
+        } catch (RuntimeException e) {
+            log.warn("[AI] 删除会话前取消在跑轮次失败 conversationId={}: {}", conversationId, e.getMessage());
+        }
     }
 
     /**
