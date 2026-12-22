@@ -25,6 +25,7 @@ export const TOOL_LABELS = {
   adminQueryFines: '查询全馆罚款',
   adminQueryUsers: '查询读者信息',
   adminQueryStats: '统计馆藏概览',
+  adminQueryAnalytics: '馆内数据分析',
   adminCounterProcess: '办理柜台业务',
   adminCounterProcessBatch: '批量办理柜台业务',
   adminUrgeOverdue: '催还逾期',
@@ -53,6 +54,7 @@ const TOOL_KINDS = {
   adminQueryFines: '查询罚款',
   adminQueryUsers: '查询读者',
   adminQueryStats: '统计概览',
+  adminQueryAnalytics: '数据分析',
   adminCounterProcess: '柜台办理',
   adminCounterProcessBatch: '批量办理',
   adminUrgeOverdue: '催还逾期',
@@ -95,6 +97,7 @@ export const GEN_CARD_TITLES = {
   fine_table: '罚款记录',
   user_table: '读者列表',
   stats_dashboard: '馆藏统计',
+  analytics_result: '数据分析',
   booklist_preview: 'AI 推荐书单',
 }
 export const GEN_UI_TYPES = new Set(Object.keys(GEN_CARD_TITLES))

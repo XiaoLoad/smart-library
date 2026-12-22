@@ -20,7 +20,7 @@ class CommonToolsRagToolTest {
     /** 只带 ObjectMapper 的工具上下文：快照序列化要用，其余依赖本测试用不到 */
     private static AiToolContext bareContext() {
         return new AiToolContext(null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, new ObjectMapper());
+                null, null, null, null, null, null, null, new ObjectMapper());
     }
 
     @Test

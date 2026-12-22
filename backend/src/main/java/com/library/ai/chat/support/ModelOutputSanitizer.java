@@ -36,7 +36,7 @@ public final class ModelOutputSanitizer {
             "recommendBooks", "generateBookList",
             "applyBorrow", "renewMyBorrow", "requestReturn", "cancelMyBorrow",
             // AdminTools
-            "adminQueryBorrows", "adminQueryFines", "adminQueryUsers", "adminQueryStats",
+            "adminQueryBorrows", "adminQueryFines", "adminQueryUsers", "adminQueryStats", "adminQueryAnalytics",
             "adminCounterProcess", "adminCounterProcessBatch", "adminUrgeOverdue", "adminCancelPickup");
 
     /** 围栏代码块（``` ... ```） */

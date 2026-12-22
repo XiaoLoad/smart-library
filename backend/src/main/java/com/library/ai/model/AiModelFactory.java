@@ -41,6 +41,9 @@ public class AiModelFactory {
     private static final long MODEL_TIMEOUT_SECONDS = 300L;
     /** 建议追问：模型调用超时（秒）——辅助任务必须快速返回，失败静默不影响主对话 */
     private static final long FOLLOW_UP_TIMEOUT_SECONDS = 20L;
+    /** 管理员自由分析 SQL 生成超时（秒）与输出上限：只输出一段 JSON+SQL，需足够但不过长 */
+    private static final long ANALYTICS_TIMEOUT_SECONDS = 30L;
+    private static final int ANALYTICS_MAX_TOKENS = 1200;
     /** 渠道冷却时长：刚被上游拒绝的渠道在此时间内不再作为首选，避免每次对话都先撞一次限流 */
     private static final long CHANNEL_COOLDOWN_MS = 60_000L;
 
@@ -56,6 +59,9 @@ public class AiModelFactory {
 
     /** 缓存书单导读生成用的非流式模型（输出上限与超时都高于建议追问，单独缓存避免串用） */
     private final Map<String, OpenAiChatModel> bookListModelCache = new ConcurrentHashMap<>();
+
+    /** 缓存管理员自由分析 SQL 生成用的非流式模型 */
+    private final Map<String, OpenAiChatModel> analyticsModelCache = new ConcurrentHashMap<>();
 
     // 模型请求/响应日志开关（application.yml app.ai.log-requests/log-responses）
     // 完整 prompt 含用户借阅记录等个人信息，日志打开等于把 PII 写进日志文件——生产必须关闭
@@ -298,6 +304,33 @@ public class AiModelFactory {
                 .logResponses(logResponsesEnabled)
                 .build();
         bookListModelCache.put(hash, model);
+        return model;
+    }
+
+    /**
+     * 管理员自由分析 SQL 生成用非流式模型：关闭深度思考，输出上限只容纳 JSON + 单条 SQL。
+     * 不复用书单/建议追问模型，避免 maxTokens/超时相互挤压。
+     */
+    public OpenAiChatModel getOrBuildAnalyticsModel(AiConfig cfg) {
+        String hash = cfg.provider() + "|" + cfg.apiKey() + "|" + cfg.model() + "|" + cfg.endpoint()
+                + "|analytics|log=" + logRequestsEnabled + "," + logResponsesEnabled;
+        OpenAiChatModel cached = analyticsModelCache.get(hash);
+        if (cached != null) {
+            return cached;
+        }
+        String baseUrl = resolveBaseUrl(cfg.endpoint(), cfg.provider());
+        OpenAiChatModel model = OpenAiChatModel.builder()
+                .baseUrl(baseUrl)
+                .apiKey(cfg.apiKey())
+                .modelName(cfg.model())
+                .httpClientBuilder(new DeepSeekThinkingDisableHttpClient.Builder())
+                .maxTokens(ANALYTICS_MAX_TOKENS)
+                .timeout(Duration.ofSeconds(ANALYTICS_TIMEOUT_SECONDS))
+                .maxRetries(0)
+                .logRequests(logRequestsEnabled)
+                .logResponses(logResponsesEnabled)
+                .build();
+        analyticsModelCache.put(hash, model);
         return model;
     }
 

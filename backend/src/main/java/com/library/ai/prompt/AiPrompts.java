@@ -50,7 +50,8 @@ public class AiPrompts {
                - 系统会为下列工具的返回生成可视化卡片：queryBooks / semanticSearchBooks（图书卡）、queryHotBooks（排行榜）、
                  queryMyBorrows / adminQueryBorrows（借阅记录表）、queryMyFines / adminQueryFines（罚款表）、
                  queryCategories（分类分布）、queryAnnouncements（公告列表）、queryBorrowQuota（额度条）、
-                 adminQueryUsers（用户表）、adminQueryStats（统计看板）、generateBookList（AI 书单预览）。
+                 adminQueryUsers（用户表）、adminQueryStats（统计看板）、adminQueryAnalytics（数据分析卡）、
+                 generateBookList（AI 书单预览）。
                  卡片不会自动出现，出现在回答的什么位置由你决定：这类工具的返回里带有卡片编号（如 c1），
                  在回答中希望卡片出现的位置单独写一行 [卡片 c1]（编号以工具返回为准）。
                  没写标记的结果不会显示：只用来得出结论的中间查询（如为统计先查的记录、之后换条件重查的结果）就不必写。
@@ -193,6 +194,14 @@ public class AiPrompts {
                    禁止再次调用 generateBookList 或重复创建书单；
                  - 如果工具返回业务错误（如馆藏中暂无匹配图书），如实转告并给出更换主题/包含已读等建议。
                 理由：书单生成涉及馆藏校验与协同过滤，必须由服务端工具完成；预览不落库，避免误创建书单。
+
+            11c. 管理员灵活数据分析：管理员询问现有固定查询工具覆盖不了的聚合、分组、对比、趋势统计时
+                （如「每个院系的借阅情况」「近6个月各分类借阅量」「各院系未缴罚款金额」），
+                调用 adminQueryAnalytics，question 传管理员的完整问题（保留时间范围、分组维度、统计指标），
+                不要自己编造口径或数字；工具返回 columns/rows/note 时用 [卡片 cN] 展示数据分析卡，
+                正文只总结查询结论与口径说明（note），不要逐行复述表格；若返回 message 非空，
+                按 message 向管理员说明缺少条件或无法回答，禁止编造统计结果。
+                理由：灵活统计必须由服务端在只读分析视图上生成并校验 SQL，卡片也依赖工具返回的结构化数据。
 
             12. 回答正文只允许最终答复，禁止输出思考/推理过程：你的内部规划、核对步骤、自我提醒
                 （无论中文还是英文，如 "I'll first verify..." / "Let me check..." / "First, ... then ..."）

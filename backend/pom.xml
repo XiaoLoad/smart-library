@@ -26,6 +26,7 @@
     <langchain4j.version>1.22.0</langchain4j.version>
     <!-- embeddings 系列使用独立版本号，与 core 1.22.0 对应的最新版为 1.22.0-beta32（不存在纯 1.22.0） -->
     <langchain4j.embeddings.version>1.22.0-beta32</langchain4j.embeddings.version>
+    <jsqlparser.version>5.1</jsqlparser.version>
   </properties>
 
   <dependencies>
@@ -151,6 +152,13 @@
       <groupId>dev.langchain4j</groupId>
       <artifactId>langchain4j-embeddings-bge-small-zh-v15-q</artifactId>
       <version>${langchain4j.embeddings.version}</version>
+    </dependency>
+
+    <!-- SQL AST 解析：管理员自由分析的只读 SQL 校验（JSqlParser 5.x，与 PageHelper 传递版本保持一致） -->
+    <dependency>
+      <groupId>com.github.jsqlparser</groupId>
+      <artifactId>jsqlparser</artifactId>
+      <version>${jsqlparser.version}</version>
     </dependency>
 
     <!-- 测试 -->
