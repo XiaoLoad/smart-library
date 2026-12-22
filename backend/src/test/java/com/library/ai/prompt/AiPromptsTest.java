@@ -1,6 +1,5 @@
 package com.library.ai.prompt;
 
-import com.library.ai.tools.AiToolRegistry;
 import com.library.ai.tools.PermissionMode;
 import com.library.common.UserType;
 import com.library.ops.service.LibraryConfigService;
@@ -42,14 +41,13 @@ class AiPromptsTest {
     }
 
     @Test
-    @DisplayName("自动执行档的说明点名每一项仍需确认的工具，与门禁的保留清单一致")
-    void autoModeLineNamesEveryAlwaysConfirmTool() {
+    @DisplayName("自动执行档的说明：全部写操作直接执行、无授权卡，不留任何例外工具")
+    void autoModeLineCoversAllWritesDirectly() {
         String prompt = prompts.buildSystemPrompt("李四", UserType.ADMIN, PermissionMode.AUTO);
 
-        for (String tool : AiToolRegistry.ALWAYS_CONFIRM_TOOLS) {
-            assertThat(prompt).contains(tool);
-        }
-        assertThat(prompt).contains("影响面大").contains("禁止宣称这两项已执行");
+        assertThat(prompt).contains("所有写操作在你调用工具的瞬间即被执行")
+                .contains("不存在授权卡")
+                .doesNotContain("仍会弹出一张授权卡");
     }
 
     @Test

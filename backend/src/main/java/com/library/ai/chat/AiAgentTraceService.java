@@ -86,8 +86,13 @@ public class AiAgentTraceService {
         /** B2：授权已裁决（decided 事件，outcome = allowed-once/rejected/cancelled/expired/unavailable） */
         public void recordApprovalDecided(String toolName, String outcome) {
             if (toolName != null && !toolName.isBlank() && outcome != null && !outcome.isBlank()) {
-                approvalAudit.add("decided:" + toolName + ":" + outcome);
+                approvalAudit.add(decidedEntry(toolName, outcome));
             }
+        }
+
+        /** decided 事件在轨迹里的条目；流结束后补录到轨迹行的条目（见 appendApprovalDecided）必须与它同格式 */
+        static String decidedEntry(String toolName, String outcome) {
+            return "decided:" + toolName + ":" + outcome;
         }
 
         public List<String> getApprovalAudit() {
@@ -228,18 +233,21 @@ public class AiAgentTraceService {
     }
 
     /**
-     * B2：向已落库的轨迹追加一条授权审计事件（decided 补录）。
+     * B2：向已落库的轨迹补录一条授权裁决（decided）。
      * <p>
-     * 用户点授权卡发生在流结束、轨迹已落库之后，此时内存收集器已失效——
-     * 裁决结果按 turnId 直接 UPDATE 到 DB 行上。查询不到该轮轨迹时静默跳过。
-     * 调用方负责组装条目文本（如 "decided:applyBorrow:allowed-once"）。
+     * 用户点授权卡通常发生在流结束、轨迹已落库之后，此时内存收集器已不再被读取——
+     * 裁决结果按 turnId 直接 UPDATE 到 DB 行上，条目格式与收集器记下的一致。
+     * 流还在跑时轨迹行尚未落库，更新影响 0 行：那时的裁决由收集器记下、随轨迹一起落库，
+     * 所以确认服务对流内、流外的裁决一律调这里，不会重复记录。
+     * 查询不到该轮轨迹、或写入出错时静默跳过——审计补录失败不影响确认主流程。
      */
-    public void appendAuditEvent(String turnId, String entry) {
-        if (turnId == null || turnId.isBlank() || entry == null || entry.isBlank()) {
+    public void appendApprovalDecided(String turnId, String toolName, String outcome) {
+        if (turnId == null || turnId.isBlank() || toolName == null || toolName.isBlank()
+                || outcome == null || outcome.isBlank()) {
             return;
         }
         try {
-            traceMapper.appendApprovalAudit(turnId, entry);
+            traceMapper.appendApprovalAudit(turnId, Collector.decidedEntry(toolName, outcome));
         } catch (Exception e) {
             // 审计补录失败不影响确认主流程
         }

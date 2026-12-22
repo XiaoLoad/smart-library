@@ -240,7 +240,9 @@ class AiTurnStateServiceTest {
                 .contains("共 4 项，成功 2 项，取消 1 项，失败 1 项").contains("逐项列出单号汇总");
 
         assertThat(AiTurnStateService.buildGuide(List.of(msg(1L, "assistant", RECEIPT_CANCELLED))))
-                .contains("已被用户全部取消").contains("禁止再发起任何授权卡");
+                .contains("已被用户全部取消")
+                .contains("本轮不要再为这些操作重发授权")
+                .contains("后续消息中再次明确要求办理");
 
         assertThat(AiTurnStateService.buildGuide(List.of()))
                 .contains("没有得到任何执行结果").contains("重新发起授权");

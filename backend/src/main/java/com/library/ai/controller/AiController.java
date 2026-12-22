@@ -103,6 +103,23 @@ public class AiController {
     }
 
     /**
+     * 建议追问（done 后由前端单独拉取，不占用对话 SSE）
+     */
+    @Operation(summary = "生成建议追问", description = "基于会话最近消息生成最多 3 条建议追问，供最新回答下方展示；仅本人会话可查")
+    @GetMapping("/conversation/{id}/followups")
+    public Result<List<String>> followUps(@Parameter(description = "会话 ID") @PathVariable Long id) {
+        AiConversation conv = conversationMapper.selectById(id);
+        if (conv == null) {
+            throw new BusinessException(404, "会话不存在");
+        }
+        CurrentUser cu = CurrentUser.get();
+        if (conv.getUserId() == null || !conv.getUserId().equals(cu.getUserId())) {
+            throw new BusinessException(403, "无权查看该会话");
+        }
+        return Result.success(aiService.generateFollowUps(id));
+    }
+
+    /**
      * 创建新会话
      */
     @Operation(summary = "创建新会话", description = "标题初始为「新对话」，首条消息后自动生成标题")
@@ -284,7 +301,8 @@ public class AiController {
             item.setTool(pc.toolName());
             item.setTitle(pc.title());
             item.setRows(pc.rows() == null ? List.of() : pc.rows());
-            item.setTtlSeconds(60);
+            // 剩余有效期按签发时刻实算：恢复出的卡片直接按真实剩余时间倒计时，而不是重新给满 60 秒
+            item.setTtlSeconds((int) aiConfirmService.remainingSeconds(pc.createdAt()));
             item.setCreatedAt(pc.createdAt());
             item.setTurnId(pc.turnId());
             list.add(item);
@@ -299,7 +317,8 @@ public class AiController {
      * 用户本人资产，保持逐笔确认不做放开。降档（任何档位切回 confirm）不受限。
      */
     @Operation(summary = "设置权限档位",
-            description = "confirm 逐笔确认 / batch 批量授权 / auto 自动执行；auto 仅管理员可切换到，降档不受限。仅会话本人可设置。")
+            description = "confirm 逐笔确认 / batch 批量授权 / auto 自动执行（所有写操作直接执行，不弹授权卡）；"
+                    + "auto 仅管理员可切换到，降档不受限。仅会话本人可设置。")
     @PostMapping("/conversation/{id}/permission-mode")
     public Result<Void> setPermissionMode(@Parameter(description = "会话 ID") @PathVariable Long id,
                                           @Parameter(description = "权限档位：confirm/batch/auto") @RequestParam String mode) {

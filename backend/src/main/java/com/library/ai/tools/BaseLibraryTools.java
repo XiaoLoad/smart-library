@@ -208,9 +208,10 @@ public abstract class BaseLibraryTools {
         if (!AiToolRegistry.requiresConfirm(name)) {
             return ToolResults.rejected("工具[" + name + "]未登记为写操作，已拒绝执行");
         }
-        // 自动执行档：跳过拦截，走普通执行路径（回执卡片/轨迹照常记录）。
-        // 影响面大的工具（批量催还、批量柜台办理）不随档位放行，落到下面逐项发卡
-        if (permissionMode == PermissionMode.AUTO && !AiToolRegistry.alwaysRequiresConfirm(name)) {
+        // 自动执行档：跳过拦截，所有登记的写操作直接执行（回执卡片/轨迹照常记录）。
+        // 用户预期 auto 档完全不弹授权卡——批量催还等影响面大的工具同样自动执行，
+        // 依赖轨迹审计（trace.markGate 记录门禁触发）做事后追责，而不是事前确认
+        if (permissionMode == PermissionMode.AUTO) {
             return withEvent(name, title, action);
         }
         // 走到这里都要经过授权：收集器与处理器却都没注入（装配异常）时拒绝执行。

@@ -38,10 +38,10 @@ public final class AiToolRegistry {
     );
 
     /**
-     * 任何档位下都必须确认后才执行的写工具。
-     * <p>
-     * 一次调用会影响多条记录（批量催还会给一批读者发通知、批量柜台办理一次改多条借阅状态），
-     * 模型误触发的代价高，自动执行档也不放行。必须是 {@link #WRITE_TOOLS} 的子集。
+     * 影响面大的写工具（批量催还、批量柜台办理）：一次调用会改动多条记录。
+     * 当前在所有档位下都随档位语义走（auto 档直接执行、不弹卡），追责依赖轨迹审计
+     * （门禁触发 markGate 记入轨迹）；保留登记便于后续按需恢复「auto 档也强制确认」。
+     * 必须是 {@link #WRITE_TOOLS} 的子集。
      */
     public static final Set<String> ALWAYS_CONFIRM_TOOLS = Set.of(
             "adminUrgeOverdue",
@@ -63,6 +63,7 @@ public final class AiToolRegistry {
 
     /**
      * 判断工具是否在任何档位下都要确认后才执行（见 {@link #ALWAYS_CONFIRM_TOOLS}）。
+     * 当前档位语义下 auto 档不调用此判断拦截（写入口已直接放行），保留给需要恢复强制确认时使用。
      */
     public static boolean alwaysRequiresConfirm(String toolName) {
         return toolName != null && ALWAYS_CONFIRM_TOOLS.contains(toolName);

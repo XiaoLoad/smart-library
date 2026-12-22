@@ -262,6 +262,8 @@ public class AiModelFactory {
                 // 限制输出长度：3 条短句 + JSON 语法的上限（留余量防截断），避免生成冗长输出拖慢返回
                 .maxTokens(200)
                 .timeout(Duration.ofSeconds(FOLLOW_UP_TIMEOUT_SECONDS))
+                // 建议追问是增强能力：单渠道超时不再自动重试，避免失败时长时间占用请求
+                .maxRetries(0)
                 .logRequests(logRequestsEnabled)
                 .logResponses(logResponsesEnabled)
                 .build();

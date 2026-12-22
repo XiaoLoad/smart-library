@@ -111,30 +111,25 @@ class BaseLibraryToolsPresentationTest {
     }
 
     @Test
-    @DisplayName("自动执行档：普通写操作直接执行，不走授权")
-    void autoModeRunsOrdinaryWriteDirectly() {
+    @DisplayName("自动执行档：所有登记的写操作（含批量催还等影响面大的）都直接执行，不弹授权卡")
+    void autoModeRunsAllWritesDirectly() {
         BaseLibraryTools tools = new BaseLibraryTools(1L, 1, null) { };
         tools.setPermissionMode(PermissionMode.AUTO);
+        List<String> requested = new ArrayList<>();
+        tools.setBatchCollector((toolName, title, rows, args) -> {
+            requested.add(toolName);
+            return "c1";
+        });
 
-        Map<String, Object> result = tools.withWriteEvent("adminCancelPickup", "取消待取书", List.of(), Map.of(),
-                v -> Collections.<String, Object>singletonMap("success", true));
+        for (String tool : List.of("adminCancelPickup", "adminUrgeOverdue", "adminCounterProcessBatch")) {
+            Map<String, Object> result = tools.withWriteEvent(tool, "写操作", List.of(), Map.of(),
+                    v -> Collections.<String, Object>singletonMap("success", true));
 
-        assertThat(result).containsEntry("success", true).doesNotContainKey("awaitingConfirm");
-    }
-
-    @Test
-    @DisplayName("自动执行档：批量催还与批量柜台办理仍被拦截，等待用户确认")
-    void autoModeStillInterceptsHighImpactWrites() {
-        BaseLibraryTools tools = new BaseLibraryTools(1L, 1, null) { };
-        tools.setPermissionMode(PermissionMode.AUTO);
-        tools.setBatchCollector((toolName, title, rows, args) -> "c1");
-
-        for (String tool : List.of("adminUrgeOverdue", "adminCounterProcessBatch")) {
-            Map<String, Object> pending = tools.withWriteEvent(tool, "批量操作", List.of(), Map.of(), mustNotRun());
-
-            assertThat(pending).containsEntry("awaitingConfirm", true).containsEntry("queued", true);
-            assertThat(presentation(pending).get("card")).isEqualTo("c1");
+            assertThat(result).as("auto 档 %s 应直接执行", tool)
+                    .containsEntry("success", true).doesNotContainKey("awaitingConfirm");
         }
+        // 不进收集器、不签发令牌
+        assertThat(requested).isEmpty();
     }
 
     @Test
@@ -149,11 +144,6 @@ class BaseLibraryToolsPresentationTest {
         assertThat(rejected).containsEntry("success", false)
                 .containsEntry("rejected", true)
                 .containsEntry("awaitingConfirm", false);
-
-        // auto 档下保留确认的工具同样要经过授权：门禁未装配时一样拒绝
-        tools.setPermissionMode(PermissionMode.AUTO);
-        assertThat(tools.withWriteEvent("adminUrgeOverdue", "批量催还", List.of(), Map.of(), mustNotRun()))
-                .containsEntry("rejected", true);
     }
 
     @Test

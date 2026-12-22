@@ -1,6 +1,7 @@
 package com.library.ai.confirm;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.library.ai.chat.AiAgentTraceService;
 import com.library.common.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -12,6 +13,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * B2：授权令牌服务审计与 fail-closed 行为单测。
@@ -22,12 +25,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class AiConfirmServiceTest {
 
     private AiConfirmService service;
+    private AiAgentTraceService traceService;
     /** 审计记录：["asked:toolName"] / ["decided:toolName:outcome"] */
     private CopyOnWriteArrayList<String> audit;
 
     @BeforeEach
     void setUp() {
-        service = new AiConfirmService(new ObjectMapper());
+        traceService = mock(AiAgentTraceService.class);
+        service = new AiConfirmService(new ObjectMapper(), traceService);
         audit = new CopyOnWriteArrayList<>();
         service.setAuditListener(10L, new AiConfirmService.ApprovalAuditListener() {
             @Override
@@ -36,7 +41,7 @@ class AiConfirmServiceTest {
             }
 
             @Override
-            public void onDecided(String token, String toolName, String outcome) {
+            public void onDecided(String turnId, String token, String toolName, String outcome) {
                 audit.add("decided:" + toolName + ":" + outcome);
             }
         });
@@ -229,7 +234,7 @@ class AiConfirmServiceTest {
     @Test
     @DisplayName("审计回调抛异常不影响主流程（回调吞异常）")
     void auditListenerFailureDoesNotBreakIssue() {
-        AiConfirmService s = new AiConfirmService(new ObjectMapper());
+        AiConfirmService s = new AiConfirmService(new ObjectMapper(), mock(AiAgentTraceService.class));
         s.setAuditListener(10L, new AiConfirmService.ApprovalAuditListener() {
             @Override
             public void onAsked(String token, String toolName) {
@@ -237,12 +242,68 @@ class AiConfirmServiceTest {
             }
 
             @Override
-            public void onDecided(String token, String toolName, String outcome) {
+            public void onDecided(String turnId, String token, String toolName, String outcome) {
                 throw new RuntimeException("audit down");
             }
         });
         String token = s.issue(1L, 10L, "turn-1", "applyBorrow", Map.of(), "t", List.of());
         assertThat(token).startsWith("cfm_");
         assertThat(s.consume(token, 1L, "applyBorrow", 10L)).isNotNull();
+    }
+
+    @Test
+    @DisplayName("流结束后监听器已解除：确认、取消、按轮作废、过期的裁决仍按令牌签发时的轮次补录到轨迹行")
+    void decidedIsAppendedAfterListenerReleased() throws Exception {
+        String token = service.issue(1L, 10L, "turn-9", "applyBorrow",
+                Map.of("bookTitle", "围城"), "借阅《围城》", List.of());
+        String sibling = service.issue(1L, 10L, "turn-9", "renewMyBorrow",
+                Map.of("borrowNo", "BR1"), "续借《围城》", List.of());
+        String expired = service.issue(1L, 10L, "turn-9", "requestReturn",
+                Map.of("borrowNo", "BR1"), "归还《围城》", List.of());
+        // 本轮轨迹落库后监听器被解除；用户过了一会儿才处理授权卡
+        service.clearAuditListener(10L);
+        audit.clear();
+
+        assertThat(service.consume(token, 1L, "applyBorrow", 10L)).isNotNull();
+        service.revoke(issue());
+        // 过期路径：把一张仍待确认的卡改成 61 秒前签发（有效期 60 秒）再去消费
+        AiConfirmService.PendingConfirm pc = getPending(expired);
+        replacePending(expired, new AiConfirmService.PendingConfirm(
+                pc.token(), pc.userId(), pc.conversationId(), pc.turnId(), pc.toolName(),
+                pc.args(), pc.argsDigest(), pc.title(), pc.rows(),
+                System.currentTimeMillis() - 61_000L));
+        assertThat(service.consume(expired, 1L, "requestReturn", 10L)).isNull();
+        // 按轮作废：这一轮剩下的待确认授权（续借那张）一并作废
+        service.revokeTurn("turn-9");
+
+        // 四条路径都按令牌自己的轮次补录，监听器一次都没被调用
+        verify(traceService).appendApprovalDecided("turn-9", "applyBorrow", "allowed-once");
+        verify(traceService).appendApprovalDecided("turn-1", "applyBorrow", "cancelled");
+        verify(traceService).appendApprovalDecided("turn-9", "renewMyBorrow", "cancelled");
+        verify(traceService).appendApprovalDecided("turn-9", "requestReturn", "expired");
+        assertThat(audit).isEmpty();
+    }
+
+    @Test
+    @DisplayName("流内裁决两条通道都走：监听器拿到令牌自己的轮次，轨迹行按它补录")
+    void decidedCarriesItsOwnTurnIdToBothChannels() {
+        String stale = service.issue(1L, 10L, "turn-old", "applyBorrow", Map.of(), "上一轮的借阅", List.of());
+        List<String> seenTurns = new CopyOnWriteArrayList<>();
+        service.setAuditListener(10L, new AiConfirmService.ApprovalAuditListener() {
+            @Override
+            public void onAsked(String token, String toolName) {
+            }
+
+            @Override
+            public void onDecided(String turnId, String token, String toolName, String outcome) {
+                seenTurns.add(turnId);
+            }
+        });
+
+        service.revoke(stale);
+
+        // 同会话当前这轮的监听器据此认出「不是本轮签发的授权」，不把它记进本轮轨迹
+        assertThat(seenTurns).containsExactly("turn-old");
+        verify(traceService).appendApprovalDecided("turn-old", "applyBorrow", "cancelled");
     }
 }

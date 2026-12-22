@@ -48,6 +48,11 @@ public class AiSessionService {
     public static final String CONTINUATION_PREFIX = "[系统续跑] ";
 
     private static final String MEMORY_CACHE_NAME = "chatMemory";
+    /** 旧版取消回执里的永久禁办措辞（加载历史时替换为仅限当轮的表述） */
+    private static final String LEGACY_CANCEL_BAN = "用户已明确拒绝，不要再为它发起授权";
+    /** 新版取消回执措辞：只约束当轮，后续用户再次明确要求仍可重新发起授权 */
+    private static final String SCOPED_CANCEL_NOTE = "本次授权请求未执行，本轮剩余步骤不要再为它重发授权；"
+            + "若用户在后续消息中再次明确要求办理，按新的请求重新调用写工具发起授权即可";
 
     @Autowired private AiConversationMapper conversationMapper;
     @Autowired private AiMessageMapper messageMapper;
@@ -168,7 +173,12 @@ public class AiSessionService {
         if ("user".equalsIgnoreCase(m.getRole())) {
             memory.add(UserMessage.from(m.getContent()));
         } else if ("assistant".equalsIgnoreCase(m.getRole())) {
-            memory.add(dev.langchain4j.data.message.AiMessage.from(m.getContent()));
+            String content = m.getContent();
+            // 兼容旧落库的取消回执：旧文案把取消写成永久禁办，导致用户后续再次要求办理时模型不调用写工具、不弹授权卡
+            if (content.startsWith("[系统回执]") && content.contains(LEGACY_CANCEL_BAN)) {
+                content = content.replace(LEGACY_CANCEL_BAN, SCOPED_CANCEL_NOTE);
+            }
+            memory.add(dev.langchain4j.data.message.AiMessage.from(content));
         }
     }
 

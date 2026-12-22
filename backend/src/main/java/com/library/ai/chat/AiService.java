@@ -24,7 +24,6 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.library.user.mapper.UserMapper;
@@ -37,7 +36,6 @@ import com.library.ai.rag.RagRetriever;
 import com.library.ai.rag.RagTurnSources;
 import com.library.ai.tools.AdminTools;
 import com.library.ai.tools.AiToolContext;
-import com.library.ai.tools.AiToolRegistry;
 import com.library.ai.tools.BaseLibraryTools;
 import com.library.ai.tools.CommonTools;
 import com.library.ai.tools.PermissionMode;
@@ -147,9 +145,8 @@ public class AiService {
      *   <li>{@code tool}  —— 工具调用过程（JSON：{name, phase, detail}）</li>
      *   <li>{@code done}  —— "[DONE]"，表示本轮结束</li>
      *   <li>{@code error} —— 错误消息</li>
-     *   <li>{@code followups} —— 建议追问（JSON 字符串数组）：done 之后后台线程生成
-     *       （关思考+限长的非流式调用，1-2s），完成经同一连接推送，之后才 emitter.complete()；
-     *       前端渲染为最新回答下方的可点击 chips（点击即发送）</li>
+     *   <li>建议追问不再占用对话 SSE：done 后主连接立刻关闭，由前端调
+     *       {@code GET /ai/conversation/{id}/followups} 单独拉取，避免连接被追问生成拖住</li>
      * </ul>
      * <p>
      * 记忆策略：每请求从 DB 加载历史「纯文本」消息（用户提问 + AI 最终回答）构建窗口记忆；
@@ -257,10 +254,11 @@ public class AiService {
         AiAgentTraceService.Collector trace = traceService.newCollector(
                 conversationId, cu.getUserId(), cu.getUserType(), resume == null ? content : resume.originalQuery());
 
-        // B2：授权审计回调绑定到当轮轨迹（asked/decided 事件对）。
-        // asked 在流内触发（写内存收集器，随轨迹统一落库）；
-        // decided 多发生在流结束、轨迹已落库之后（用户点授权卡）——按 turnId 直接补录到 DB 行，
-        // 双通道保证 asked/decided 成对，不出现悬空审计
+        // B2：授权审计（asked/decided 事件对）记到当轮轨迹，分两条通道：
+        // · 流还在跑：下面的回调把事件记进内存收集器，随轨迹一起落库（asked 只会发生在流内）；
+        // · 流结束之后：用户多半在流结束后才点授权卡，那时回调已被解除（见 persistTrace），
+        //   由确认服务按令牌的轮次标识直接补录到轨迹行（见 AiConfirmService#fireDecided）。
+        // 流内的补录更新不到尚未落库的轨迹行，两条通道不会重复记录
         AiConfirmService.ApprovalAuditListener confirmAudit = new AiConfirmService.ApprovalAuditListener() {
             @Override
             public void onAsked(String token, String toolName) {
@@ -268,13 +266,16 @@ public class AiService {
             }
 
             @Override
-            public void onDecided(String token, String toolName, String outcome) {
-                trace.recordApprovalDecided(toolName, outcome);
-                traceService.appendAuditEvent(trace.getTurnId(), "decided:" + toolName + ":" + outcome);
+            public void onDecided(String turnId, String token, String toolName, String outcome) {
+                // 只记本轮签发的授权：同会话别的轮次留下的令牌（如上一轮遗留令牌的过期清理）
+                // 恰好在本轮流内被裁决，不能记进本轮轨迹
+                if (trace.getTurnId().equals(turnId)) {
+                    trace.recordApprovalDecided(toolName, outcome);
+                }
             }
         };
         // 多会话并行支持：审计监听器按会话登记（内部 ConcurrentHashMap），同会话新一轮覆盖旧轮；
-        // 流结束时 clearAuditListener 清理，避免监听器集合随会话累积泄漏
+        // 本轮轨迹落库后解除（见 persistTrace），避免监听器集合随会话累积泄漏
         aiConfirmService.setAuditListener(conversationId, confirmAudit);
         aiBatchConfirmService.setAuditListener(conversationId, new AiBatchConfirmService.BatchApprovalAuditListener() {
             @Override
@@ -283,9 +284,10 @@ public class AiService {
             }
 
             @Override
-            public void onDecided(String token, String outcome) {
-                trace.recordApprovalDecided("batch", outcome);
-                traceService.appendAuditEvent(trace.getTurnId(), "decided:batch:" + outcome);
+            public void onDecided(String turnId, String token, String outcome) {
+                if (trace.getTurnId().equals(turnId)) {
+                    trace.recordApprovalDecided("batch", outcome);
+                }
             }
         });
 
@@ -318,23 +320,34 @@ public class AiService {
         AiSseSessionRegistry.register(conversationId, emitter);
         // 流结束/超时/出错时注销，避免推送到已关闭的通道。
         // A6 补 onError：客户端中途断网/刷新时容器走 error 回调（不触发 completion），
-        // 缺它会让 registry 残留死通道，下一次 tool_result 推送靠 ping 探测才发现失败
-        Runnable unregister = () -> {
-            AiSseSessionRegistry.unregister(conversationId, emitter);
-            // 多会话并行支持：同时清理本会话的审计监听器（随流生命周期，不随会话累积）
-            aiConfirmService.clearAuditListener(conversationId);
-            aiBatchConfirmService.clearAuditListener(conversationId);
-        };
+        // 缺它会让 registry 残留死通道，下一次 tool_result 推送靠 ping 探测才发现失败。
+        // 授权审计监听器不在这里解除：连接出错或超时时模型流可能还在跑，连接结束不等于本轮结束，
+        // 它要活到本轮轨迹落库（见 persistTrace）
+        Runnable unregister = () -> AiSseSessionRegistry.unregister(conversationId, emitter);
         emitter.onCompletion(unregister);
+        // 超时收尾先补发 done 再 complete：前端 SSE 解析以事件驱动，只 complete 不发终止事件时，
+        // 部分场景（如容器异步超时但连接仍在）前端会一直停在生成态；done 与正常结束同形，UI 才能闭环
         emitter.onTimeout(() -> {
             unregister.run();
             // 诊断：记录超时原因，区分「5 分钟流超时」与「客户端断开」（后者走 onError/onCompletion）
             log.info("[AI] SSE 连接超时关闭 conversationId={}（流总时长超过 {}s）", conversationId, SSE_TIMEOUT_MS / 1000);
+            try {
+                sendQuietly(emitter, SseEmitter.event().name("done").data("[DONE]"));
+            } catch (Exception ignored) {
+                // 连接已断，直接收尾
+            }
+            emitter.complete();
         });
+        // 客户端断开时响应已废，绝不能在 onError 里调 complete()——会抛 AsyncRequestNotUsableException
+        // 并被全局异常处理器按 JSON Result 收尾，因 Content-Type 已是 text/event-stream 而级联报错。
+        // Spring 会自行终结已出错的异步请求；回答照常落库（persistAnswer 不依赖连接存活）。
+        // 这三个回调各自只有一个委托，重复登记是覆盖而不是叠加：同一个连接只登记一次。
+        // 以前这里之外还登记过只打日志的 onError 和只补发 done 的 onTimeout，把这里的注销都顶掉了，
+        // 死通道要等下次推送探测才发现
         emitter.onError(t -> {
             unregister.run();
             // 客户端已断开：模型流仍在跑，但所有 emitter.send 会静默失败，
-            // 最终回答照常落库（onCompleteResponse 不依赖连接存活）——用户重新打开页面
+            // 最终回答照常落库（persistAnswer 不依赖连接存活）——用户重新打开页面
             // 能从历史消息看到完整回答，符合「断连不丢答案」语义
             log.info("[AI] SSE 客户端连接中断 conversationId={}，回答将继续生成并落库", conversationId);
         });
@@ -530,20 +543,24 @@ public class AiService {
                 payload.put("tool", toolName);
                 payload.put("title", title);
                 payload.put("rows", rows == null ? List.of() : rows);
-                payload.put("ttlSeconds", 60);
-                sendQuietly(emitter, SseEmitter.event().name("confirm")
+                payload.put("ttlSeconds", (int) aiConfirmService.TOKEN_TTL_SECONDS);
+                emitter.send(SseEmitter.event().name("confirm")
                         .data(objectMapper.writeValueAsString(payload)));
-            } catch (IOException e) {
-                // 客户端已断开：作废令牌，用户重发消息后需重新发起授权
+            } catch (IOException | IllegalStateException e) {
+                // 客户端已断开/通道不可用：作废令牌并告知模型未发卡，用户重发消息后需重新发起授权
                 if (token != null) {
                     aiConfirmService.revoke(token);
-                    log.warn("[AI] 授权卡推送失败，令牌已作废 tool={}", toolName);
                 }
+                log.warn("[AI] 授权卡推送失败，令牌已作废 conversationId={} tool={}: {}",
+                        conversationId, toolName, e.getMessage());
+                throw new BusinessException(503, "授权卡推送失败，本次未发起办理，请稍后重试");
             } catch (Exception e) {
                 if (token != null) {
                     aiConfirmService.revoke(token);
-                    log.warn("[AI] 授权卡推送失败，令牌已作废 tool={}: {}", toolName, e.getMessage());
                 }
+                log.warn("[AI] 授权卡推送失败，令牌已作废 conversationId={} tool={}: {}",
+                        conversationId, toolName, e.getMessage());
+                throw new BusinessException(503, "授权卡推送失败，本次未发起办理，请稍后重试");
             }
         };
         commonTools.setConfirmHandler(confirmCb);
@@ -559,20 +576,30 @@ public class AiService {
                 return null;
             }
             trace.markGate(toolName);
-            AiBatchConfirmService.BatchItem item = new AiBatchConfirmService.BatchItem(toolName, title,
-                    rows == null ? List.of() : rows, args);
-            batchItems.add(item);
-            // 逐笔确认档逐项发卡；auto 档下影响面大的工具（批量催还、批量柜台办理）不随档位放行，
-            // 被门禁拦下后同样逐项发卡——不在这里发，模型说「已发起」而界面上不会有任何卡
-            if (mode == PermissionMode.CONFIRM || AiToolRegistry.alwaysRequiresConfirm(toolName)) {
+            // 只有 batch 档才累积批次；confirm/auto 档的单卡直接发，不进批量清单
+            if (mode == PermissionMode.BATCH) {
+                batchItems.add(new AiBatchConfirmService.BatchItem(toolName, title,
+                        rows == null ? List.of() : rows, args));
+            }
+            // 逐笔确认档逐项发卡；auto 档所有写操作直接执行、不进收集器也不发卡；
+            // batch 档统一进批量卡，不再出现单卡 + 批量卡重复签发
+            boolean singleCard = mode == PermissionMode.CONFIRM;
+            if (singleCard) {
                 // 授权卡与数据卡共用编号：模型可在回答里用 [卡片 cN] 指定它的位置，编号随工具返回告知模型
                 int seq = cardAnchors.size();
                 cardAnchors.add(answerLen.get());
                 String cardId = "c" + (seq + 1);
                 cardIds.add(cardId);
                 authSeqs.add(seq);
-                emitSingleConfirm(emitter, conversationId, cu.getUserId(), trace.getTurnId(),
+                boolean sent = emitSingleConfirm(emitter, conversationId, cu.getUserId(), trace.getTurnId(),
                         toolName, title, rows, args, seq, cardId, turn);
+                if (!sent) {
+                    // 发卡失败：令牌已在 emitSingleConfirm 内作废，不能告知模型「已进入授权清单」
+                    if (!turn.isCancelled()) {
+                        throw new BusinessException(503, "授权卡推送失败，本次未发起办理，请稍后重试");
+                    }
+                    return null;
+                }
                 return cardId;
             }
             return null;
@@ -614,15 +641,16 @@ public class AiService {
                 }
                 AiTurnRegistry.unregister(conversationId, turn);
                 Long answerId = persistAnswer(response == null ? null : fallbackText(response), false);
-                // M6a：记录 token 用量并落库轨迹
+                // M6a：记录 token 用量
                 recordTokenUsage(trace, response);
-                traceService.save(trace);
                 // M7：batch 档——本轮收集到的写操作在 done 前合并成一张批量卡统一请求确认。
                 // confirm 档已在收集时逐项推卡（emitSingleConfirm），此处跳过
                 String batchToken = null;
                 if (!batchItems.isEmpty() && mode == PermissionMode.BATCH) {
                     batchToken = emitBatchConfirm(emitter, conversationId, cu.getUserId(), trace.getTurnId(), batchItems);
                 }
+                // 轨迹放在签发批量卡之后落库：签发即一条 asked 审计事件，先落库它就记不进轨迹
+                persistTrace(trace, conversationId);
                 boolean suspended = suspendIfPending(answerId, batchToken);
                 try {
                     // A2：done 事件回传本轮 user 消息的落库 id——前端本地消息是
@@ -639,29 +667,14 @@ public class AiService {
                 } catch (IOException e) {
                     // 忽略
                 }
-                // 建议追问（方案 A）：主回答已落库，后台线程立即生成（关思考+限长，1-2s），
-                // 完成后经同一 SSE 连接推 followups 事件再收尾——省掉前端 REST 往返，
-                // chips 出现更快。用户已关页时 sendQuietly 静默、complete 安全收尾
-                final SseEmitter followUpEmitter = emitter;
-                final Long followUpConversationId = conversationId;
-                CompletableFuture.runAsync(() -> {
-                    try {
-                        List<String> followUps = generateFollowUpsInternal(followUpConversationId);
-                        if (!followUps.isEmpty()) {
-                            sendQuietly(followUpEmitter, SseEmitter.event().name("followups")
-                                    .data(objectMapper.writeValueAsString(followUps)));
-                        }
-                    } catch (Exception e) {
-                        // 生成/推送失败静默收尾，不影响本轮已完成的回答
-                        log.info("[AI] 建议追问后台生成/推送失败：{}", aiModelFactory.truncateAttempt(e));
-                    } finally {
-                        try {
-                            followUpEmitter.complete();
-                        } catch (Exception ignored) {
-                            // emitter 已完成/已超时
-                        }
-                    }
-                });
+                // 主回答已结束：立刻关闭连接，不再被后台建议追问拖住。
+                // 否则前端会一直停留在「生成中/停止」态，确认授权后的续跑也被迫延后；
+                // 建议追问改由前端在 done 后调 followups 接口异步拉取。
+                try {
+                    emitter.complete();
+                } catch (Exception ignored) {
+                    // 连接已断开/已超时，容器自行收尾
+                }
             }
 
             /** 用户停止生成：已生成的部分落库并标记，本轮签发的授权作废，轨迹记为用户停止 */
@@ -675,7 +688,7 @@ public class AiService {
                 aiConfirmService.revokeTurn(trace.getTurnId());
                 persistAnswer(null, true);
                 trace.markCancelled();
-                traceService.save(trace);
+                persistTrace(trace, conversationId);
                 log.info("[AI] 用户停止生成 conversationId={}：已生成 {} 字，工具调用 {} 次",
                         conversationId, answerBuf.length(), toolCalls.size());
                 // 连接多半已被前端断开；补发 done 并 complete，让容器这一侧也收干净
@@ -981,8 +994,10 @@ public class AiService {
                 // 客户端断开导致的「流错误」：emitter 已完成，上游流的后续推送被框架误认为错误回调。
                 // 属正常事件（关页面/刷新/网络抖动），静默结束——不打错误日志、不污染失败轨迹。
                 if (isEmitterDead(err)) {
-                    // 本轮到此为止：注销取消句柄，「停止」按钮不该再指向一轮已经结束的对话
+                    // 本轮到此为止：注销取消句柄，「停止」按钮不该再指向一轮已经结束的对话。
+                    // 这一轮不落轨迹，授权审计监听器照常解除
                     AiTurnRegistry.unregister(conversationId, turn);
+                    clearConfirmAudit(conversationId);
                     log.info("[AI] 客户端已断开，对话流静默结束 conversationId={}，渠道={}", conversationId,
                             candidates.get(candidateIdx.get()) == null ? "-" : aiModelFactory.channelLabel(candidates.get(candidateIdx.get())));
                     return;
@@ -997,7 +1012,7 @@ public class AiService {
                     handleToolRoundDegrade(emitter, conversationId, toolRounds.get());
                     // M6a：降级轨迹
                     trace.markDegraded();
-                    traceService.save(trace);
+                    persistTrace(trace, conversationId);
                     return;
                 }
                 // 零输出且属可切换错误（限流/过载/超时/连接失败）：冷却当前渠道，降级到下一个候选重跑
@@ -1040,7 +1055,7 @@ public class AiService {
                 sendQuietly(emitter, SseEmitter.event().name("error").data(aiModelFactory.friendlyModelError(msg)));
                 // M6a：异常轨迹（记原文，管理员在轨迹页可见完整错误）
                 trace.markError(msg);
-                traceService.save(trace);
+                persistTrace(trace, conversationId);
                 // 本轮以失败收场：注销取消句柄，之后的「停止生成」按没有进行中的轮次处理
                 AiTurnRegistry.unregister(conversationId, turn);
                 // error 之后补发 done：前端以 done 判定本轮结束。只发 error 就关流，
@@ -1051,20 +1066,8 @@ public class AiService {
             }
         }
 
-        // 超时收尾先补发 done 再 complete：前端 SSE 解析以事件驱动，只 complete 不发终止事件时，
-        // 部分场景（如容器异步超时但连接仍在）前端会一直停在生成态；done 与正常结束同形，UI 才能闭环。
-        emitter.onTimeout(() -> {
-            try {
-                sendQuietly(emitter, SseEmitter.event().name("done").data("[DONE]"));
-            } catch (Exception ignored) {
-                // 连接已断，直接收尾
-            }
-            emitter.complete();
-        });
-        // 客户端断开时响应已废，绝不能在 onError 里调 complete()——会抛 AsyncRequestNotUsableException
-        // 并被全局异常处理器按 JSON Result 收尾，因 Content-Type 已是 text/event-stream 而级联报错。
-        // Spring 会自行终结已出错的异步请求；回答照常落库（onCompleteResponse 不依赖连接存活）。
-        emitter.onError(t -> log.info("[AI] SSE 客户端连接中断 conversationId={}，回答将继续生成并落库", conversationId));
+        // 注意 onCompletion / onTimeout / onError 都已在上方登记（超时收尾补发 done 也在那里），
+        // 不要在这里再登记：同一个回调后登记的会覆盖先登记的，原因见上方的说明
 
         // 取消收尾登记：此后到达的「停止生成」由 TurnFinalizer 同步收尾。
         // 取消请求可能先于这里到达（用户在请求刚发出时就点了停止）：没必要再调模型，直接按停止收尾
@@ -1099,6 +1102,24 @@ public class AiService {
     }
 
     // 内部方法
+
+    /**
+     * 本轮结束：落库轨迹，随后解除本会话的授权审计监听。
+     * 监听器把流内的授权裁决记进内存收集器，轨迹落库后收集器不再被读取；之后到达的裁决
+     * 由确认服务按令牌的轮次标识直接补录到轨迹行（见 AiConfirmService#fireDecided）。
+     * 解除必须在落库之后：提前解除的话，恰好落在解除与落库之间的裁决两头都记不上。
+     * 不挂在连接回调上：客户端断开时模型流通常还在跑，连接结束不等于本轮结束。
+     */
+    private void persistTrace(AiAgentTraceService.Collector trace, Long conversationId) {
+        traceService.save(trace);
+        clearConfirmAudit(conversationId);
+    }
+
+    /** 解除本会话的授权审计监听（本轮结束时调用，见 persistTrace） */
+    private void clearConfirmAudit(Long conversationId) {
+        aiConfirmService.clearAuditListener(conversationId);
+        aiBatchConfirmService.clearAuditListener(conversationId);
+    }
 
     /**
      * M6a：从最终响应中提取 token 用量记入轨迹。
@@ -1221,10 +1242,7 @@ public class AiService {
     }
 
     /**
-     * 执行用户已确认的写操作（授权卡「确认办理」按钮的回调入口）。
-     * <p>
-     * 流程：消费令牌（一次性、校验过期/用户/摘要）→ 按令牌中保存的原始参数执行工具
-     * → 把工具真实结果回填给模型，由模型基于真实返回生成最终回答。
+     * 执行用户已确认的写操作（授权卡「确认办理」的回调入口，支持「本轮其余同类授权一并确认」）。
      * <p>
      * 关键安全点：<b>客户端只回传令牌，不回传参数</b>。参数始终取自服务端保存的副本，
      * 因此不存在「用户改一下参数就借了别的书」的可能。
@@ -1233,18 +1251,10 @@ public class AiService {
      * @param userId   当前登录用户
      * @param toolName 待执行的工具名
      * @param conversationId 当前会话 ID（令牌签发时绑定；null 跳过会话校验，兼容旧客户端）
-     * @return 工具执行结果；令牌无效时抛出业务异常（前端提示原因）
-     */
-    /** @see AiConfirmationExecutor#confirmWrite */
-    public Map<String, Object> confirmWrite(String token, Long userId, String toolName, Long conversationId) {
-        return aiConfirmationExecutor.confirmWrite(token, userId, toolName, conversationId);
-    }
-
-    /**
-     * 执行用户已确认的写操作（支持「本轮其余同类授权一并确认」）。
-     *
      * @param applyToTurn true 时主操作执行后，把同一轮、同一工具、仍待确认的其余授权一并执行，
      *                    逐项结果放进返回值的 alsoConfirmed。范围只限本轮已弹出的卡，不跨轮放行
+     * @return 工具执行结果；令牌无效时抛出业务异常（前端提示原因）
+     * @see AiConfirmationExecutor#confirmWrite
      */
     public Map<String, Object> confirmWrite(String token, Long userId, String toolName,
                                             Long conversationId, boolean applyToTurn) {
@@ -1262,37 +1272,44 @@ public class AiService {
      * 令牌签发后本轮恰被用户停止时立即作废：取消收尾按轮次作废授权与这里签发之间只隔一瞬间，
      * 不补这一手，令牌会活过取消、在有效期内被恢复成待确认卡。
      */
-    private void emitSingleConfirm(SseEmitter emitter, Long conversationId, Long userId, String turnId,
-                                   String toolName, String title,
-                                   List<Map<String, String>> rows, Map<String, Object> args,
-                                   int seq, String cardId, AiTurnControl turn) {
+    private boolean emitSingleConfirm(SseEmitter emitter, Long conversationId, Long userId, String turnId,
+                                      String toolName, String title,
+                                      List<Map<String, String>> rows, Map<String, Object> args,
+                                      int seq, String cardId, AiTurnControl turn) {
         String token = null;
         try {
             token = aiConfirmService.issue(userId, conversationId, turnId, toolName, args, title, rows);
             if (turn.isCancelled()) {
                 aiConfirmService.revoke(token);
-                return;
+                return false;
             }
             Map<String, Object> payload = new java.util.LinkedHashMap<>();
             payload.put("token", token);
             payload.put("tool", toolName);
             payload.put("title", title);
             payload.put("rows", rows == null ? List.of() : rows);
-            payload.put("ttlSeconds", 60);
+            payload.put("ttlSeconds", (int) aiConfirmService.TOKEN_TTL_SECONDS);
             payload.put("seq", seq);
             payload.put("cardId", cardId);
-            sendQuietly(emitter, SseEmitter.event().name("confirm")
+            // 发卡事件必须真实送达：不能用吞异常的 sendQuietly，否则发送失败时令牌仍有效、
+            // 模型以为卡已弹出、前端却没有任何卡片（偶发丢卡且无日志）
+            emitter.send(SseEmitter.event().name("confirm")
                     .data(objectMapper.writeValueAsString(payload)));
-        } catch (IOException e) {
+            return true;
+        } catch (IOException | IllegalStateException e) {
             if (token != null) {
                 aiConfirmService.revoke(token);
-                log.warn("[AI] 授权卡推送失败，令牌已作废 tool={}", toolName);
             }
+            log.warn("[AI] 授权卡推送失败，令牌已作废 conversationId={} tool={}: {}",
+                    conversationId, toolName, e.getMessage());
+            return false;
         } catch (Exception e) {
             if (token != null) {
                 aiConfirmService.revoke(token);
             }
-            log.warn("[AI] 授权卡序列化失败 tool={}: {}", toolName, e.getMessage());
+            log.warn("[AI] 授权卡序列化失败 conversationId={} tool={}: {}",
+                    conversationId, toolName, e.getMessage());
+            return false;
         }
     }
 
@@ -1309,24 +1326,24 @@ public class AiService {
                                     List<AiBatchConfirmService.BatchItem> items) {
         String token = null;
         try {
-            token = aiBatchConfirmService.issue(userId, conversationId, items);
+            token = aiBatchConfirmService.issue(userId, conversationId, turnId, items);
             Map<String, Object> payload = new java.util.LinkedHashMap<>();
             payload.put("token", token);
             payload.put("batch", true);
             payload.put("count", items.size());
             payload.put("title", "批量授权（" + items.size() + " 项操作）");
             payload.put("rows", AiBatchConfirmService.mergeRows(items));
-            payload.put("ttlSeconds", 120);
+            payload.put("ttlSeconds", (int) AiBatchConfirmService.BATCH_TTL_SECONDS);
             // 签发这张卡的轮次：整批处理完后前端凭它发起续跑
             payload.put("turnId", turnId);
-            sendQuietly(emitter, SseEmitter.event().name("batch_confirm")
+            emitter.send(SseEmitter.event().name("batch_confirm")
                     .data(objectMapper.writeValueAsString(payload)));
-        } catch (IOException e) {
+        } catch (IOException | IllegalStateException e) {
             if (token != null) {
                 aiBatchConfirmService.revoke(token);
                 token = null;
-                log.warn("[AI] 批量授权卡推送失败，批次已作废");
             }
+            log.warn("[AI] 批量授权卡推送失败，批次已作废 conversationId={}: {}", conversationId, e.getMessage());
         } catch (Exception e) {
             if (token != null) {
                 aiBatchConfirmService.revoke(token);
@@ -1466,26 +1483,12 @@ public class AiService {
         }
 
         sendQuietly(emitter, SseEmitter.event().name("done").data("[DONE]"));
-        // 建议追问（方案 A）：降级轮同样生成（与正常完成同一异步推送逻辑，完成后收尾连接）
-        final SseEmitter degradeEmitter = emitter;
-        final Long degradeConversationId = conversationId;
-        CompletableFuture.runAsync(() -> {
-            try {
-                List<String> followUps = generateFollowUpsInternal(degradeConversationId);
-                if (!followUps.isEmpty()) {
-                    sendQuietly(degradeEmitter, SseEmitter.event().name("followups")
-                            .data(objectMapper.writeValueAsString(followUps)));
-                }
-            } catch (Exception e) {
-                log.info("[AI] 建议追问后台生成/推送失败：{}", aiModelFactory.truncateAttempt(e));
-            } finally {
-                try {
-                    degradeEmitter.complete();
-                } catch (Exception ignored) {
-                    // emitter 已完成/已超时
-                }
-            }
-        });
+        // 降级轮同样在 done 后立刻关闭连接；建议追问由前端按需拉取
+        try {
+            emitter.complete();
+        } catch (Exception ignored) {
+            // 连接已断开/已超时，容器自行收尾
+        }
     }
 
     /**
@@ -1566,11 +1569,11 @@ public class AiService {
      *   <li>渠道逐个尝试，全部失败静默返回空数组，永不影响主对话。</li>
      * </ul>
      * <p>
-     * 无鉴权：仅供主对话 done 后的后台线程调用（会话归属已在 chat() 入口校验）。
+     * 由前端在 done 后按需调用（控制器已校验会话归属），不再占用对话 SSE 连接。
      *
      * @return 最多 3 条追问文本；无可生成条件（会话为空/最后一条不是 AI 回答/全部渠道失败）时返回空数组
      */
-    private List<String> generateFollowUpsInternal(Long conversationId) {
+    public List<String> generateFollowUps(Long conversationId) {
         return aiFollowUpService.generateFollowUps(conversationId);
     }
 

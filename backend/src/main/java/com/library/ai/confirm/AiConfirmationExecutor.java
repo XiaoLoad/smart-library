@@ -272,7 +272,8 @@ public class AiConfirmationExecutor {
             m.setRole("assistant");
             m.setContent(AiTurnStateService.RECEIPT_PREFIX + "用户已取消，未执行。工具：" + toolName
                     + (title == null || title.isBlank() ? "" : "；标题：" + title)
-                    + "。这一项操作没有执行：用户已明确拒绝，不要再为它发起授权。");
+                    + "。本次授权请求未执行：本轮剩余步骤不要再为它重发授权；"
+                    + "若用户在后续消息中再次明确要求办理，按新的请求重新调用写工具发起授权即可。");
             m.setVisibility("hidden");
             m.setCreateTime(LocalDateTime.now());
             messageMapper.insert(m);

@@ -9,13 +9,18 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /**
- * 轨迹落库的状态判定单测：被用户停止的一轮记 cancelled，与异常、降级区分；
- * 三者同时成立时异常优先，出过错的轮次不能被记成「用户停止」。
+ * 轨迹落库的单测：状态判定（被用户停止的一轮记 cancelled，与异常、降级区分；三者同时成立时
+ * 异常优先，出过错的轮次不能被记成「用户停止」），以及流结束后授权裁决的补录。
  */
 class AiAgentTraceServiceTest {
 
@@ -69,5 +74,36 @@ class AiAgentTraceServiceTest {
         assertThat(save(degraded).getStatus()).isEqualTo("degraded");
 
         assertThat(save(service.newCollector(10L, 1L, 1, "你好")).getStatus()).isEqualTo("success");
+    }
+
+    @Test
+    @DisplayName("流结束后的授权裁决按轮次补录到轨迹行，条目与收集器记进轨迹的格式一致")
+    void decidedIsAppendedToStoredTrace() {
+        service.appendApprovalDecided("turn-1", "applyBorrow", "allowed-once");
+
+        ArgumentCaptor<String> entry = ArgumentCaptor.forClass(String.class);
+        verify(mapper).appendApprovalAudit(eq("turn-1"), entry.capture());
+        assertThat(entry.getValue()).isEqualTo("decided:applyBorrow:allowed-once");
+
+        AiAgentTraceService.Collector c = service.newCollector(10L, 1L, 1, "帮我借书");
+        c.recordApprovalAsked("applyBorrow");
+        c.recordApprovalDecided("applyBorrow", "allowed-once");
+        assertThat(save(c).getApprovalAudit())
+                .isEqualTo("[\"asked:applyBorrow\",\"decided:applyBorrow:allowed-once\"]");
+    }
+
+    @Test
+    @DisplayName("轮次、工具名或结果缺一的裁决不补录；补录出错不影响确认主流程")
+    void appendDecidedSkipsIncompleteAndSwallowsFailure() {
+        service.appendApprovalDecided(null, "applyBorrow", "allowed-once");
+        service.appendApprovalDecided(" ", "applyBorrow", "allowed-once");
+        service.appendApprovalDecided("turn-1", " ", "allowed-once");
+        service.appendApprovalDecided("turn-1", "applyBorrow", null);
+        verify(mapper, never()).appendApprovalAudit(any(), any());
+
+        doThrow(new RuntimeException("db down")).when(mapper)
+                .appendApprovalAudit("turn-2", "decided:batch:cancelled");
+        assertThatCode(() -> service.appendApprovalDecided("turn-2", "batch", "cancelled"))
+                .doesNotThrowAnyException();
     }
 }

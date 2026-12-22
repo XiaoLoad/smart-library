@@ -1,6 +1,7 @@
 package com.library.ai.confirm;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.library.ai.chat.AiAgentTraceService;
 import com.library.ai.chat.AiSessionService;
 import com.library.ai.chat.entity.AiMessage;
 import com.library.ai.chat.mapper.AiMessageMapper;
@@ -40,7 +41,7 @@ class AiConfirmationExecutorTest {
     @BeforeEach
     void setUp() {
         executor = new AiConfirmationExecutor();
-        confirmService = new AiConfirmService(new ObjectMapper());
+        confirmService = new AiConfirmService(new ObjectMapper(), mock(AiAgentTraceService.class));
         gateway = mock(AiToolGateway.class);
         messageMapper = mock(AiMessageMapper.class);
         ReflectionTestUtils.setField(executor, "aiConfirmService", confirmService);

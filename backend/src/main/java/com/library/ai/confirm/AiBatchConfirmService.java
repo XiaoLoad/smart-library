@@ -1,6 +1,8 @@
 package com.library.ai.confirm;
 
+import com.library.ai.chat.AiAgentTraceService;
 import com.library.common.exception.BusinessException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -24,9 +26,11 @@ import com.library.ai.chat.AiService;
 public class AiBatchConfirmService {
 
     /** 批次有效期（秒）：与单笔授权卡一致 */
-    private static final long BATCH_TTL_SECONDS = 120L;
+    /** 批次有效期（秒）：超过即失效，需用户重新发起 */
+    public static final long BATCH_TTL_SECONDS = 120L;
 
     private final SecureRandomHolder random = new SecureRandomHolder();
+    @Autowired private AiAgentTraceService traceService;
     /** 待确认批次：token → 批次 */
     private final Map<String, PendingBatch> pending = new ConcurrentHashMap<>();
 
@@ -37,20 +41,26 @@ public class AiBatchConfirmService {
 
     /**
      * 待确认批次：令牌 + 本轮收集到的全部写操作。
+     *
+     * @param turnId 签发时所在的那一轮对话（轨迹的 turnId）：批次的裁决按它补录到轨迹
      */
-    public record PendingBatch(String token, Long userId, Long conversationId,
+    public record PendingBatch(String token, Long userId, Long conversationId, String turnId,
                                List<BatchItem> items, long createdAt) {
     }
 
     /**
      * 批次审计回调（B2，对齐 harness 的 approval/asked + approval/decided 事件对）：
-     * 批量卡签发记 asked，批次裁决记 decided。由 AiService 注入。
+     * 批量卡签发记 asked，批次裁决记 decided。由 AiService 注入，只覆盖「流还在跑」的阶段；
+     * 流结束后的裁决走 {@link AiAgentTraceService#appendApprovalDecided}（见 {@link #fireDecided}）。
      */
     public interface BatchApprovalAuditListener {
         void onAsked(String token, int itemCount);
 
-        /** outcome：allowed-once / cancelled / expired */
-        void onDecided(String token, String outcome);
+        /**
+         * @param turnId  签发这个批次的轮次（轨迹的 turnId）；监听器据此只认本轮签发的批次
+         * @param outcome allowed-once / cancelled / expired
+         */
+        void onDecided(String turnId, String token, String outcome);
     }
 
     /**
@@ -66,7 +76,7 @@ public class AiBatchConfirmService {
         }
     }
 
-    /** 会话流结束时移除审计回调 */
+    /** 本轮轨迹落库后移除审计回调（AiService 调用） */
     public void clearAuditListener(Long conversationId) {
         if (conversationId != null) {
             auditListeners.remove(conversationId);
@@ -83,11 +93,13 @@ public class AiBatchConfirmService {
         }
     }
 
-    private void fireDecided(String token, Long conversationId, String outcome) {
-        BatchApprovalAuditListener l = conversationId == null ? null : auditListeners.get(conversationId);
+    /** 与 {@link AiConfirmService#fireDecided} 同理：落库补录按批次签发时的轮次走，不依赖随流解除的监听器 */
+    private void fireDecided(PendingBatch pb, String outcome) {
+        traceService.appendApprovalDecided(pb.turnId(), "batch", outcome);
+        BatchApprovalAuditListener l = pb.conversationId() == null ? null : auditListeners.get(pb.conversationId());
         if (l != null) {
             try {
-                l.onDecided(token, outcome);
+                l.onDecided(pb.turnId(), pb.token(), outcome);
             } catch (Exception ignored) {
             }
         }
@@ -98,16 +110,17 @@ public class AiBatchConfirmService {
      *
      * @param userId         发起用户
      * @param conversationId 会话 ID
+     * @param turnId         签发时所在的那一轮对话（轨迹的 turnId），批次的裁决按它补录到轨迹
      * @param items          本轮收集到的写操作列表（非空）
      * @return 不透明批次令牌
      */
-    public String issue(Long userId, Long conversationId, List<BatchItem> items) {
+    public String issue(Long userId, Long conversationId, String turnId, List<BatchItem> items) {
         purgeExpired();
         if (pending.size() >= 200) {
             throw new BusinessException(429, "授权请求过多，请稍后再试");
         }
         String token = "bat_" + random.token();
-        pending.put(token, new PendingBatch(token, userId, conversationId,
+        pending.put(token, new PendingBatch(token, userId, conversationId, turnId,
                 List.copyOf(items), System.currentTimeMillis()));
         // B2：asked 审计
         fireAsked(token, conversationId, items.size());
@@ -130,7 +143,7 @@ public class AiBatchConfirmService {
         }
         if (System.currentTimeMillis() - pb.createdAt() > BATCH_TTL_SECONDS * 1000L) {
             pending.remove(token);
-            fireDecided(token, pb.conversationId(), "expired");
+            fireDecided(pb, "expired");
             return null;
         }
         if (pb.userId() == null || !pb.userId().equals(userId)) {
@@ -140,7 +153,7 @@ public class AiBatchConfirmService {
             return null;
         }
         pending.remove(token);
-        fireDecided(token, pb.conversationId(), "allowed-once");
+        fireDecided(pb, "allowed-once");
         return pb;
     }
 
@@ -153,7 +166,7 @@ public class AiBatchConfirmService {
         if (token != null) {
             PendingBatch pb = pending.remove(token);
             if (pb != null) {
-                fireDecided(token, pb.conversationId(), "cancelled");
+                fireDecided(pb, "cancelled");
                 return true;
             }
         }
@@ -173,7 +186,7 @@ public class AiBatchConfirmService {
         pending.entrySet().removeIf(e -> {
             boolean expired = System.currentTimeMillis() - e.getValue().createdAt() > BATCH_TTL_SECONDS * 1000L;
             if (expired) {
-                fireDecided(e.getKey(), e.getValue().conversationId(), "expired");
+                fireDecided(e.getValue(), "expired");
             }
             return expired;
         });

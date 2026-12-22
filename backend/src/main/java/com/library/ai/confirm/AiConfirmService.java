@@ -1,6 +1,7 @@
 package com.library.ai.confirm;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.library.ai.chat.AiAgentTraceService;
 import com.library.common.exception.BusinessException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -35,19 +36,21 @@ import com.library.ai.chat.AiService;
 public class AiConfirmService {
 
     /** 令牌有效期（秒）：超过即失效，需用户重新发起 */
-    private static final long TOKEN_TTL_SECONDS = 60L;
+    public static final long TOKEN_TTL_SECONDS = 60L;
 
     /** 令牌摘要标识，便于日志排查 */
     private static final String TOKEN_PREFIX = "cfm_";
 
     private final SecureRandom random = new SecureRandom();
     private final ObjectMapper objectMapper;
+    private final AiAgentTraceService traceService;
 
     /** 待确认的授权请求：token → 请求体 */
     private final Map<String, PendingConfirm> pending = new ConcurrentHashMap<>();
 
-    public AiConfirmService(ObjectMapper objectMapper) {
+    public AiConfirmService(ObjectMapper objectMapper, AiAgentTraceService traceService) {
         this.objectMapper = objectMapper;
+        this.traceService = traceService;
     }
 
     /**
@@ -73,7 +76,8 @@ public class AiConfirmService {
     /**
      * 授权审计回调（B2 fail-closed 补强，对齐 harness 的 approval/asked + approval/decided
      * 审计事件对）：授权卡签发记 asked，用户/系统做出裁决记 decided。
-     * 由 AiService 注入到轨迹收集器，本服务不感知轨迹实现。
+     * 只覆盖「流还在跑」的阶段：由 AiService 注入，把事件记进当轮的内存收集器。
+     * 流结束后的裁决走 {@link AiAgentTraceService#appendApprovalDecided}（见 {@link #fireDecided}）。
      */
     public interface ApprovalAuditListener {
         /** 授权请求已发起（asked） */
@@ -82,10 +86,11 @@ public class AiConfirmService {
         /**
          * 授权已裁决（decided）。
          *
+         * @param turnId 签发这张卡的轮次（轨迹的 turnId）；监听器据此只认本轮签发的授权
          * @param outcome allowed-once=确认通过并消费 / rejected=用户或系统拒绝 /
          *                cancelled=主动作废 / expired=超时失效 / unavailable=裁决通道异常
          */
-        void onDecided(String token, String toolName, String outcome);
+        void onDecided(String turnId, String token, String toolName, String outcome);
     }
 
     /**
@@ -104,7 +109,7 @@ public class AiConfirmService {
         }
     }
 
-    /** 会话流结束时移除审计回调，避免监听器集合随长会话累积泄漏 */
+    /** 本轮轨迹落库后移除审计回调（AiService 调用），避免监听器集合随会话累积泄漏 */
     public void clearAuditListener(Long conversationId) {
         if (conversationId != null) {
             auditListeners.remove(conversationId);
@@ -122,11 +127,18 @@ public class AiConfirmService {
         }
     }
 
-    private void fireDecided(String token, Long conversationId, String toolName, String outcome) {
-        ApprovalAuditListener l = conversationId == null ? null : auditListeners.get(conversationId);
+    /**
+     * 裁决分两条通道记录。用户点授权卡多半发生在流结束、监听器已被解除之后，
+     * 所以落库补录不经过监听器，按令牌签发时的轮次直接追加到轨迹行；
+     * 监听器只负责流内的裁决（记进内存收集器，随轨迹一起落库）。
+     * 流内的补录更新不到尚未落库的轨迹行，两条通道不会重复记录。
+     */
+    private void fireDecided(PendingConfirm pc, String outcome) {
+        traceService.appendApprovalDecided(pc.turnId(), pc.toolName(), outcome);
+        ApprovalAuditListener l = pc.conversationId() == null ? null : auditListeners.get(pc.conversationId());
         if (l != null) {
             try {
-                l.onDecided(token, toolName, outcome);
+                l.onDecided(pc.turnId(), pc.token(), pc.toolName(), outcome);
             } catch (Exception e) {
                 log.debug("[confirm] decided 审计回调失败: {}", e.getMessage());
             }
@@ -199,7 +211,7 @@ public class AiConfirmService {
         if (isExpired(pc.createdAt())) {
             log.warn("[confirm] 令牌已过期: {}", token);
             pending.remove(token);
-            fireDecided(token, pc.conversationId(), pc.toolName(), "expired");
+            fireDecided(pc, "expired");
             return null;
         }
         // 用户身份不匹配：拒绝但不消费，让 rightful 用户仍能确认
@@ -229,7 +241,7 @@ public class AiConfirmService {
             log.warn("[confirm] 令牌已被并发消费: {}", token);
             return null;
         }
-        fireDecided(token, pc.conversationId(), pc.toolName(), "allowed-once");
+        fireDecided(pc, "allowed-once");
         return pc;
     }
 
@@ -279,7 +291,7 @@ public class AiConfirmService {
         if (token != null) {
             PendingConfirm pc = pending.remove(token);
             if (pc != null) {
-                fireDecided(token, pc.conversationId(), pc.toolName(), "cancelled");
+                fireDecided(pc, "cancelled");
                 return true;
             }
         }
@@ -348,6 +360,12 @@ public class AiConfirmService {
         return System.currentTimeMillis() - createdAt > TOKEN_TTL_SECONDS * 1000L;
     }
 
+    /** 剩余有效秒数（下限 0）：pendingInteractions 返回给前端做倒计时镜像 */
+    public long remainingSeconds(long createdAt) {
+        long remainMs = createdAt + TOKEN_TTL_SECONDS * 1000L - System.currentTimeMillis();
+        return Math.max(0, remainMs / 1000L);
+    }
+
     /**
      * 清理过期令牌，避免内存无限增长。
      * <p>
@@ -359,7 +377,7 @@ public class AiConfirmService {
             if (!isExpired(e.getValue().createdAt())) {
                 return false;
             }
-            fireDecided(e.getKey(), e.getValue().conversationId(), e.getValue().toolName(), "expired");
+            fireDecided(e.getValue(), "expired");
             return true;
         });
     }

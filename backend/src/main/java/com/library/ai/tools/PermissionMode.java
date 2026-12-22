@@ -9,9 +9,9 @@ package com.library.ai.tools;
  *   <li>{@link #CONFIRM} 逐笔确认（默认）：每个写工具执行前弹授权卡，用户逐笔点头；</li>
  *   <li>{@link #BATCH} 批量授权：本轮各写操作累积，本轮结束前合并成一张批量授权卡，
  *       用户一次确认整批执行——适合「把待取书的都办了」这类多步柜台任务；</li>
- *   <li>{@link #AUTO} 自动执行：写工具直接执行，回执卡片与轨迹照常记录；
- *       仅管理员可切换，读者端始终逐笔确认。
- *       影响面大的工具（{@link AiToolRegistry#ALWAYS_CONFIRM_TOOLS}）不随档位放行，仍逐张弹授权卡。</li>
+ *   <li>{@link #AUTO} 自动执行：所有写工具（含影响面大的批量工具）直接执行，不弹授权卡，
+ *       回执卡片与轨迹照常记录；仅管理员可切换，读者端始终逐笔确认。
+ *       影响面大操作的追责依赖轨迹审计（markGate 记录门禁触发），不做事前确认。</li>
  * </ul>
  * <p>
  * 档位挂在会话（ai_conversations.permission_mode）上而非用户全局：
