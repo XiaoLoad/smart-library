@@ -320,6 +320,7 @@ const TOOL_LABELS = {
   adminQueryFines: '全馆罚款',
   adminQueryUsers: '读者名录',
   adminQueryStats: '运营统计',
+  adminQueryAnalytics: '数据分析',
   adminCounterProcess: '柜台办理',
   adminCancelPickup: '取消待取书',
 }

@@ -249,6 +249,7 @@ const TOOL_LABELS = {
   adminQueryFines: '查询全馆罚款',
   adminQueryUsers: '查询读者信息',
   adminQueryStats: '馆藏统计概览',
+  adminQueryAnalytics: '馆内数据分析',
   adminCounterProcess: '柜台办理业务',
   adminCancelPickup: '取消待取书借阅',
 }

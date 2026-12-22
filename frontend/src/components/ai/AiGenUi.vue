@@ -222,6 +222,35 @@
       <div v-if="!kpis.length && !chartSpecs.length" class="gi-empty">暂无统计数据</div>
     </div>
 
+    <!-- 通用数据分析结果：任意列/行 + 自动图表（表格与图表共同展示） -->
+    <div v-else-if="type === 'analytics_result'" class="gi-analytics">
+      <div v-if="analyticsTitle || analyticsNote" class="gi-analytics-head">
+        <span class="gi-analytics-title">{{ analyticsTitle }}</span>
+        <span v-if="analyticsNote" class="gi-analytics-note">{{ analyticsNote }}</span>
+      </div>
+      <AiStatsCharts v-if="analyticsChartSpecs.length" :specs="analyticsChartSpecs" />
+      <div v-if="analyticsColumns.length && analyticsRows.length" class="gi-table-wrap">
+        <table class="gi-table">
+          <thead>
+            <tr>
+              <th v-for="col in analyticsColumns" :key="col.key">{{ col.label }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, ri) in analyticsRows" :key="ri">
+              <td v-for="col in analyticsColumns" :key="col.key" :class="{ mono: col.type === 'number' }">
+                {{ fmtAnalyticsCell(row[col.key], col) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="!analyticsRows.length" class="gi-empty">{{ analyticsMessage || '暂无数据' }}</div>
+      <div v-if="snapshot?.truncated && analyticsRows.length" class="gi-analytics-trunc">
+        仅展示前 {{ analyticsRows.length }} 行
+      </div>
+    </div>
+
     <!-- AI 书单预览卡：导读 + 阅读线 + 保存为书单 -->
     <BookListDraftCard
       v-else-if="type === 'booklist_preview'"
@@ -371,6 +400,62 @@ const headers = computed(() => TABLE_HEADERS[type.value] || [])
 
 /** 表格行数据（borrow_table / fine_table / user_table 共用 items 数组） */
 const rows = computed(() => (Array.isArray(props.snapshot?.items) ? props.snapshot.items : []))
+
+/* —— 通用数据分析结果（analytics_result）：columns + rows + 自动图表 —— */
+const ANALYTICS_MAX_BAR_ROWS = 12
+const ANALYTICS_MAX_LINE_ROWS = 24
+const ANALYTICS_MAX_LINE_SERIES = 2
+const analyticsColumns = computed(() =>
+  (Array.isArray(props.snapshot?.columns) ? props.snapshot.columns : []).filter((c) => c && c.key)
+)
+const analyticsRows = computed(() => (Array.isArray(props.snapshot?.rows) ? props.snapshot.rows : []))
+const analyticsTitle = computed(() => props.snapshot?.title || '')
+const analyticsNote = computed(() => props.snapshot?.note || '')
+const analyticsMessage = computed(() => props.snapshot?.message || '')
+const fmtAnalyticsNumber = (v) => {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return String(v ?? '')
+  return n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+}
+const fmtAnalyticsCell = (v, col) => {
+  if (v === undefined || v === null || v === '') return '—'
+  if (col?.type === 'number' && Number.isFinite(Number(v))) return fmtAnalyticsNumber(v)
+  return String(v)
+}
+const analyticsChartSpecs = computed(() => {
+  const cols = analyticsColumns.value
+  const dataRows = analyticsRows.value
+  if (!cols.length || !dataRows.length) return []
+  const hint = String(props.snapshot?.chartHint || 'auto').toLowerCase()
+  if (hint === 'table') return []
+  const numericCols = cols.filter((c) => c.type === 'number')
+  if (!numericCols.length) return []
+  const labelCol = cols.find((c) => c.type !== 'number') || cols[0]
+  const title = analyticsTitle.value || '数据分布'
+  const labelOf = (row) => String(row?.[labelCol.key] ?? '—')
+  if (hint === 'line') {
+    const series = numericCols.slice(0, ANALYTICS_MAX_LINE_SERIES)
+    const list = dataRows.slice(0, ANALYTICS_MAX_LINE_ROWS)
+    return [{
+      kind: 'line',
+      title,
+      x: list.map(labelOf),
+      series: series.map((c) => ({ name: c.label, data: list.map((r) => Number(r?.[c.key]) || 0) })),
+    }]
+  }
+  // bar / auto：取第一数值列；行数过多只画前 12 行（完整数据看下方表格）
+  const col = numericCols[0]
+  const list = dataRows.slice(0, ANALYTICS_MAX_BAR_ROWS)
+  return [{
+    kind: 'bar',
+    title,
+    data: list.map((r) => ({
+      name: labelOf(r),
+      value: Number(r?.[col.key]) || 0,
+      tip: `${labelCol.label}: <b>${labelOf(r)}</b><br/>${col.label}: <b>${fmtAnalyticsNumber(r?.[col.key])}</b>`,
+    })),
+  }]
+})
 
 /** 罚款表列：管理员结果带读者字段（出现 userName 即判定），读者本人记录没有这些列 */
 const hasFineReader = computed(() => rows.value.some((r) => hasValue(r.userName)))
@@ -913,6 +998,12 @@ const pretty = computed(() => {
 
 /* —— 统计看板 —— */
 .gi-stats { display: flex; flex-direction: column; gap: 10px; }
+/* —— 通用数据分析结果 —— */
+.gi-analytics { display: flex; flex-direction: column; gap: 8px; }
+.gi-analytics-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; }
+.gi-analytics-title { font-size: 12px; font-weight: 600; color: var(--color-text, #2c2825); }
+.gi-analytics-note { font-size: 11px; line-height: 1.5; color: var(--color-text-tertiary, #9c958d); }
+.gi-analytics-trunc { font-size: 11px; color: var(--color-text-tertiary, #9c958d); text-align: right; }
 .gi-stats-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; }
 .gi-kpi {
   padding: 8px 10px;
