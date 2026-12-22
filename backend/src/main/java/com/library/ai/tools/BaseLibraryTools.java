@@ -312,6 +312,13 @@ public abstract class BaseLibraryTools {
     public static final String CATEGORY_TOOL = "queryCategories";
     /** 分类查询之后紧跟着的图书检索：说明前一步只是为它取 categoryId */
     public static final String BOOK_SEARCH_TOOL = "queryBooks";
+    /** 语义/主题找书工具：与关键词检索共用图书卡与 AI 检索联动快照 */
+    public static final String SEMANTIC_SEARCH_TOOL = "semanticSearchBooks";
+
+    /** 是否图书检索类工具（关键词 / 语义）：分类前置卡去留与快照全量保留共用 */
+    public static boolean isBookSearchTool(String toolName) {
+        return BOOK_SEARCH_TOOL.equals(toolName) || SEMANTIC_SEARCH_TOOL.equals(toolName);
+    }
 
     /**
      * 给模型的工具返回附上卡片编号与呈现说明（只对会生成可视化卡片的查询工具）。
@@ -377,6 +384,7 @@ public abstract class BaseLibraryTools {
      */
     private static final Map<String, String> SNAPSHOT_TYPES = Map.ofEntries(
             Map.entry("queryBooks", "book_grid"),
+            Map.entry("semanticSearchBooks", "book_grid"),
             Map.entry("queryHotBooks", "rank_list"),
             Map.entry("recommendBooks", "book_grid"),
             Map.entry("generateBookList", "booklist_preview"),
@@ -421,7 +429,7 @@ public abstract class BaseLibraryTools {
                 maxLen = "stats_dashboard".equals(genType) ? DASHBOARD_SNAPSHOT_MAX_LEN : GEN_UI_SNAPSHOT_MAX_LEN;
             }
             if (r instanceof Map<?, ?> m && m.get("items") instanceof List<?> list) {
-                boolean fullList = "queryBooks".equals(toolName) || "queryHotBooks".equals(toolName);
+                boolean fullList = isBookSearchTool(toolName) || "queryHotBooks".equals(toolName);
                 if (fullList) {
                     maxLen = BOOK_SEARCH_SNAPSHOT_MAX_LEN;
                 }

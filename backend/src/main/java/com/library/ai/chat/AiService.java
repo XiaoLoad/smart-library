@@ -456,7 +456,7 @@ public class AiService {
                 if ("start".equals(phase)) {
                     emitPendingThought(emitter, thoughtBuffer, trace);
                     // 分类查询之后紧接着图书检索（或继续往下查分类）：前者只是前置步骤，不出卡片
-                    if (BaseLibraryTools.BOOK_SEARCH_TOOL.equals(toolName)
+                    if (BaseLibraryTools.isBookSearchTool(toolName)
                             || BaseLibraryTools.CATEGORY_TOOL.equals(toolName)) {
                         resolveCategory.accept(false);
                     }

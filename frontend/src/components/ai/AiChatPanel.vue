@@ -231,6 +231,7 @@ const aiSearchStore = useAiSearchStore()
 const TOOL_LABELS = {
   queryCategories: '查询图书分类',
   queryBooks: '检索馆藏图书',
+  semanticSearchBooks: '按主题检索馆藏',
   queryHotBooks: '热门图书排行',
   queryAnnouncements: '查询公告',
   searchLibraryRules: '检索馆方知识库',

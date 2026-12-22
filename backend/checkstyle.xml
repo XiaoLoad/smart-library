@@ -37,7 +37,8 @@
       <property name="ignoreHashCodeMethod" value="true"/>
       <property name="ignoreAnnotation" value="true"/>
       <property name="ignoreFieldDeclaration" value="true"/>
-      <property name="constantWaiverParentToken" value="TYPECAST, ARRAY_INIT, ASSIGN, UNARY_PLUS, UNARY_MINUS"/>
+      <!-- EXPR 是 Checkstyle 9.x 字段初始化表达式的 AST 节点，缺了它 static final 常量定义也会被误报为魔数 -->
+      <property name="constantWaiverParentToken" value="TYPECAST, ARRAY_INIT, ASSIGN, EXPR, UNARY_PLUS, UNARY_MINUS"/>
     </module>
   </module>
 </module>
