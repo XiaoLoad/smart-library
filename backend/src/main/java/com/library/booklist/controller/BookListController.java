@@ -4,9 +4,11 @@ import com.library.booklist.dto.BookListAddItemsRequest;
 import com.library.booklist.dto.BookListAddResultVo;
 import com.library.booklist.dto.BookListCreateRequest;
 import com.library.booklist.dto.BookListDetailVo;
+import com.library.booklist.dto.BookListDraftSaveRequest;
 import com.library.booklist.dto.BookListOrderRequest;
 import com.library.booklist.dto.BookListSummaryVo;
 import com.library.booklist.dto.BookListUpdateRequest;
+import com.library.booklist.service.BookListDraftService;
 import com.library.booklist.service.BookListService;
 import com.library.common.Result;
 import com.library.common.UserType;
@@ -41,6 +43,8 @@ public class BookListController {
 
     @Autowired
     private BookListService bookListService;
+    @Autowired
+    private BookListDraftService bookListDraftService;
 
     @Operation(summary = "我的书单列表", description = "返回当前读者的全部书单摘要与阅读进度；传 bookId 时附带 containsBook 标记")
     @GetMapping("/list")
@@ -65,6 +69,19 @@ public class BookListController {
         String msg = vo.getCompletedCount() != null && vo.getCompletedCount() > 0
                 ? "书单已创建，其中 " + vo.getCompletedCount() + " 本你已读过，将直接计入完成"
                 : "书单已创建";
+        return Result.success(msg, vo);
+    }
+
+    @Operation(summary = "保存 AI 书单草稿", description = "把服务端保存的 AI 书单草稿保存为正式书单；重复保存幂等返回已保存书单，仅本人且仅读者可用")
+    @PostMapping("/drafts/{id}/save")
+    public Result<BookListDetailVo> saveDraft(@Parameter(description = "书单草稿 ID") @PathVariable Long id,
+                                              @Valid @RequestBody(required = false) BookListDraftSaveRequest req) {
+        Long userId = requireReader().getUserId();
+        BookListDetailVo vo = bookListDraftService.saveDraft(userId, id,
+                req == null ? null : req.getTitle(), req == null ? null : req.getDescription());
+        String msg = vo.getCompletedCount() != null && vo.getCompletedCount() > 0
+                ? "书单已保存，其中 " + vo.getCompletedCount() + " 本你已读过，将直接计入完成"
+                : "书单已保存";
         return Result.success(msg, vo);
     }
 

@@ -68,6 +68,14 @@ public final class BookListLimits {
     public static final int FALLBACK_TWO_STAGE_MAX = 5;
     /** 兜底书单最多阶段数 */
     public static final int FALLBACK_MAX_STAGES = 3;
+    /** 对话调整书单的要求最大长度 */
+    public static final int AI_INSTRUCTION_MAX_LEN = 200;
+    /** 调整要求写入生成元信息时的摘要长度（控制 meta 体积不超过上限） */
+    public static final int AI_INSTRUCTION_META_MAX_LEN = 100;
+    /** 书单草稿内容 JSON 最大长度 */
+    public static final int DRAFT_PAYLOAD_MAX_LEN = 65_536;
+    /** 未保存/已作废草稿的保留天数，超期由定时任务清理 */
+    public static final int DRAFT_RETENTION_DAYS = 7;
 
     private BookListLimits() {
     }
