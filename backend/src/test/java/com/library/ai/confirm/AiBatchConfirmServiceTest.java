@@ -40,6 +40,21 @@ class AiBatchConfirmServiceTest {
     }
 
     @Test
+    @DisplayName("批量卡明细：操作项用中文标题与具体参数，不出现工具函数名")
+    void mergeRowsShowsTitleInsteadOfToolName() {
+        List<AiBatchConfirmService.BatchItem> items = List.of(new AiBatchConfirmService.BatchItem(
+                "cancelMyBorrow", "取消取书《三体·地球往事》",
+                List.of(Map.of("key", "借阅码", "value", "BR202612220001")),
+                Map.of("borrowNo", "BR202612220001")));
+
+        List<Map<String, String>> rows = AiBatchConfirmService.mergeRows(items);
+
+        assertThat(rows).extracting(r -> r.get("key") + "=" + r.get("value"))
+                .containsExactly("操作 1=取消取书《三体·地球往事》", "借阅码=BR202612220001");
+        assertThat(rows.toString()).doesNotContain("cancelMyBorrow");
+    }
+
+    @Test
     @DisplayName("确认与取消：裁决按批次签发时的轮次补录到轨迹，记为 batch")
     void decidedIsAppendedWithIssuingTurn() {
         String confirmed = service.issue(1L, 10L, TURN_ID, items());

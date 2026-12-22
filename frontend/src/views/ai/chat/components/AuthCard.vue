@@ -15,7 +15,23 @@
 
     <h3 class="ac-auth-title">{{ card.title }}</h3>
 
-    <dl v-if="card.rows && card.rows.length" class="ac-auth-rows">
+    <!-- 批量卡：按「操作 N」分组展示，每组之间留出间距，逐项核对不混在一起 -->
+    <div v-if="isBatch && groups.length" class="ac-auth-groups">
+      <section v-for="(g, gi) in groups" :key="gi" class="ac-auth-group">
+        <header class="ac-auth-group-head">
+          <span class="ac-auth-group-no" aria-hidden="true">{{ g.no }}</span>
+          <span class="ac-auth-group-title">{{ g.title || '写操作' }}</span>
+        </header>
+        <dl v-if="g.rows.length" class="ac-auth-rows is-group">
+          <div v-for="(r, ri) in g.rows" :key="ri" class="ac-auth-row">
+            <dt>{{ r.key }}</dt>
+            <dd>{{ r.value }}</dd>
+          </div>
+        </dl>
+      </section>
+    </div>
+
+    <dl v-else-if="card.rows && card.rows.length" class="ac-auth-rows">
       <div v-for="(r, ri) in card.rows" :key="ri" class="ac-auth-row">
         <dt>{{ r.key }}</dt>
         <dd>{{ r.value }}</dd>
@@ -23,10 +39,10 @@
     </dl>
 
     <div v-if="state === 'pending'" class="ac-auth-actions">
-      <!-- 一并确认只在本轮还有同类待确认卡时才有意义；范围由服务端按轮次判定，不跨轮 -->
+      <!-- 一并处理只在本轮还有同类待确认卡时才有意义；范围由服务端按轮次判定，不跨轮 -->
       <label v-if="!batch && siblings > 0" class="ac-auth-allow">
         <input v-model="card.applyToTurn" type="checkbox" />
-        <span>本轮其余同类授权一并确认（还有 {{ siblings }} 项）</span>
+        <span>本轮其余同类授权一并处理（还有 {{ siblings }} 项）</span>
       </label>
       <div class="ac-auth-btns">
         <button type="button" class="ac-btn" @click="cancel">取消</button>
@@ -94,6 +110,28 @@ const props = defineProps({
 const chat = inject(AiChatKey)
 
 const state = computed(() => props.card.state || 'pending')
+// 历史批量卡落库时带的是 batch 字段，实时批量卡由父组件传 batch prop
+const isBatch = computed(() => props.batch || props.card.batch === true)
+// 批量卡明细按「操作 N」行分组（键名由后端 AiBatchConfirmService#mergeRows 生成，改动需两端同步）
+const groups = computed(() => {
+  if (!isBatch.value) return []
+  const list = []
+  let current = null
+  for (const r of props.card.rows || []) {
+    const m = /^操作\s*(\d+)\s*$/.exec(String(r?.key ?? '').trim())
+    if (m) {
+      current = { no: m[1], title: r.value || '', rows: [] }
+      list.push(current)
+    } else if (current) {
+      current.rows.push(r)
+    } else {
+      // 旧数据或缺少「操作 N」行时兜底成一组，避免参数明细丢失
+      current = { no: String(list.length + 1), title: '', rows: [r] }
+      list.push(current)
+    }
+  }
+  return list
+})
 const eyebrow = computed(() => authEyebrow(props.card, props.batch, props.history))
 const stampText = computed(() => authStamp(props.card, props.history))
 const remain = computed(() => props.card.remain ?? props.card.ttlSeconds ?? 60)
@@ -203,6 +241,56 @@ const cancel = () => (props.batch ? chat.onCancelBatch(props.card) : chat.onCanc
   color: var(--ai-ink);
   text-align: right;
   word-break: break-all;
+}
+
+/* 批量卡：逐项分组，操作之间留出间距，避免多组键值对连成一片 */
+.ac-auth-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ai-line-soft);
+}
+.ac-auth-group {
+  padding: 10px 12px;
+  border: 1px solid var(--ai-line-soft);
+  border-radius: var(--ai-r-s);
+  background: var(--ai-paper-2);
+}
+.ac-auth-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ac-auth-group-no {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--ai-tint);
+  color: var(--ai-indigo);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ac-auth-group-title {
+  font-weight: 500;
+  color: var(--ai-ink);
+  word-break: break-word;
+}
+.ac-auth-rows.is-group {
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ai-line);
+}
+.ac-auth-rows.is-group .ac-auth-row {
+  padding: 2px 0;
 }
 
 .ac-auth-actions {
@@ -332,6 +420,9 @@ const cancel = () => (props.batch ? chat.onCancelBatch(props.card) : chat.onCanc
 .ac-auth.is-history .ac-auth-title {
   font-weight: 500;
   color: var(--ai-ink-2);
+}
+.ac-auth.is-history .ac-auth-group {
+  background: none;
 }
 
 /* 印章：宋体、描边、微倾。全页唯一的强调元素 */

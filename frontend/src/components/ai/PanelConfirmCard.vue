@@ -10,7 +10,22 @@
       <span v-if="history" class="confirm-ttl">{{ (card.createTime || '').slice(5, 10) }}</span>
     </div>
     <div class="confirm-title">{{ card.title }}</div>
-    <div v-if="card.rows && card.rows.length" class="confirm-rows">
+    <!-- 批量卡：按「操作 N」分组展示，组间留出间距，逐项核对不混在一起 -->
+    <div v-if="batch && groups.length" class="confirm-groups">
+      <div v-for="(g, gi) in groups" :key="gi" class="confirm-group">
+        <div class="confirm-group-head">
+          <span class="confirm-group-no" aria-hidden="true">{{ g.no }}</span>
+          <span class="confirm-group-title">{{ g.title || '写操作' }}</span>
+        </div>
+        <div v-if="g.rows.length" class="confirm-rows is-group">
+          <div v-for="(r, ri) in g.rows" :key="ri" class="confirm-row">
+            <span class="confirm-k">{{ r.key }}</span>
+            <span class="confirm-v">{{ r.value }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div v-else-if="card.rows && card.rows.length" class="confirm-rows">
       <div v-for="(r, ri) in card.rows" :key="ri" class="confirm-row">
         <span class="confirm-k">{{ r.key }}</span>
         <span class="confirm-v">{{ r.value }}</span>
@@ -19,10 +34,10 @@
 
     <template v-if="!history">
       <div v-if="state === 'pending'" class="confirm-actions">
-        <!-- 一并确认只在本轮还有同类待确认卡时才有意义；范围由服务端按轮次判定，不跨轮 -->
-        <label v-if="!batch && siblings" class="confirm-allow" title="勾选后本轮里同类、仍待确认的授权一并执行，只限本轮">
+        <!-- 一并处理只在本轮还有同类待确认卡时才有意义；范围由服务端按轮次判定，不跨轮 -->
+        <label v-if="!batch && siblings" class="confirm-allow" title="勾选后本轮里同类、仍待确认的授权一并确认或取消，只限本轮">
           <input v-model="card.applyToTurn" type="checkbox" class="confirm-allow-box" />
-          <span>本轮其余同类授权一并确认</span>
+          <span>本轮其余同类授权一并处理</span>
         </label>
         <button class="confirm-btn primary" @click="emit('confirm')">
           {{ batch ? `全部确认（${card.count} 项）` : '确认办理' }}
@@ -78,6 +93,26 @@ const props = defineProps({
 const emit = defineEmits(['confirm', 'cancel'])
 
 const state = computed(() => props.card.state || 'pending')
+// 批量卡明细按「操作 N」行分组（键名由后端 AiBatchConfirmService#mergeRows 生成，改动需两端同步）
+const groups = computed(() => {
+  if (!props.batch) return []
+  const list = []
+  let current = null
+  for (const r of props.card.rows || []) {
+    const m = /^操作\s*(\d+)\s*$/.exec(String(r?.key ?? '').trim())
+    if (m) {
+      current = { no: m[1], title: r.value || '', rows: [] }
+      list.push(current)
+    } else if (current) {
+      current.rows.push(r)
+    } else {
+      // 旧数据或缺少「操作 N」行时兜底成一组，避免参数明细丢失
+      current = { no: String(list.length + 1), title: '', rows: [r] }
+      list.push(current)
+    }
+  }
+  return list
+})
 
 // 眉标文案（与助手页 AuthCard 是同一组状态，面板里另有一套措辞）
 const EYEBROWS = {
@@ -173,6 +208,55 @@ const eyebrow = computed(() => {
   margin-top: 10px;
   border-top: 1px solid var(--color-divider, #eae6df);
 }
+/* 批量卡：逐项分组，操作之间留出间距 */
+.confirm-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-divider, #eae6df);
+}
+.confirm-group {
+  padding: 8px 10px;
+  border: 1px solid var(--color-divider, #eae6df);
+  border-radius: 4px;
+  background: var(--color-bg-subtle, #f7f4ef);
+}
+.confirm-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-caption, 12px);
+  line-height: 1.5;
+  color: var(--color-text, #2c2825);
+}
+.confirm-group-no {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-primary, #3a5a6b) 10%, transparent);
+  color: var(--color-primary, #3a5a6b);
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.confirm-group-title {
+  font-weight: 500;
+  word-break: break-word;
+}
+.confirm-rows.is-group {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--color-divider, #eae6df);
+}
+.confirm-rows.is-group .confirm-row {
+  padding: 4px 0;
+}
 .confirm-row {
   display: flex;
   align-items: baseline;
@@ -217,6 +301,9 @@ const eyebrow = computed(() => {
 .confirm-card.history {
   opacity: 0.75;
   pointer-events: none;
+}
+.confirm-card.history .confirm-group {
+  background: none;
 }
 .confirm-card.history .confirm-eyebrow {
   display: flex;

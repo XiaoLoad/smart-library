@@ -203,12 +203,13 @@ public class AiBatchConfirmService {
         }
     }
 
-    /** 供 AiService 组装批量卡 rows 用 */
+    /** 供 AiService 组装批量卡 rows 用：展示每项的中文标题与参数明细，不把工具函数名直接呈现给用户 */
     public static List<Map<String, String>> mergeRows(List<BatchItem> items) {
         List<Map<String, String>> rows = new ArrayList<>();
         int idx = 1;
         for (BatchItem item : items) {
-            rows.add(singleRow("操作 " + idx++, item.toolName()));
+            String title = item.title() == null || item.title().isBlank() ? "写操作" : item.title().trim();
+            rows.add(singleRow("操作 " + idx++, title));
             if (item.rows() != null) {
                 rows.addAll(item.rows());
             }

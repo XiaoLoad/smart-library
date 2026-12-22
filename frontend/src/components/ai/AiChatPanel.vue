@@ -317,17 +317,23 @@ const onConfirmWrite = async (card) => {
   }
 }
 
-// 用户取消：卡片原地转为静默状态
+// 用户取消：卡片原地转为静默状态；勾了「一并处理」时同一条回复里同类待确认的兄弟卡一起取消
 const onCancelWrite = async (card) => {
   if (!card || card.state !== 'pending') return
   stopConfirmCountdown(card)
   card.state = 'cancelled'
   const ownerMsg = messages.value.find((m) => (m.confirmCards || []).includes(card))
+  const siblings = card.applyToTurn === true ? pendingSiblings(ownerMsg, card) : []
+  siblings.forEach((c) => {
+    stopConfirmCountdown(c)
+    c.state = 'cancelled'
+  })
   // 等 /card-decision 在服务端完成「作废令牌 + 落取消回执」后再续跑：
-  // 否则 /chat/resume 先查历史看不到取消回执，模型会回复没收到回执并重发授权卡
-  const recorded = await reportCardDecision(card, 'cancelled')
+  // 否则 /chat/resume 先查历史看不到取消回执，模型会回复没收到回执并重发授权卡。
+  // 兄弟卡也要逐张上报：每张令牌各自作废，模型也要看到每一项的取消回执
+  const results = await Promise.all([card, ...siblings].map((c) => reportCardDecision(c, 'cancelled')))
   // M11：取消也是「已处理」，全部卡处理完触发聚合续跑
-  maybeContinueAfterAllResolved(ownerMsg, card.tool || '', { forceFallback: !recorded })
+  maybeContinueAfterAllResolved(ownerMsg, card.tool || '', { forceFallback: !results.every(Boolean) })
 }
 
 /* —— M7 批量授权卡 —— */

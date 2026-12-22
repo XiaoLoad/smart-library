@@ -235,8 +235,8 @@ public class ReaderTools extends BaseLibraryTools {
                     + "用户真实意图若是归还，改用归还类工具");
             return m;
         }
-        return withWriteEvent("applyBorrow", "借阅《" + bookTitle + "》",
-                borrowRows(bookTitle, isbn),
+        return withWriteEvent("applyBorrow", "借阅《" + match.book().getTitle() + "》",
+                borrowRows(match.book()),
                 Map.of("bookTitle", bookTitle == null ? "" : bookTitle,
                         "isbn", isbn == null ? "" : isbn),
                 v -> doApplyBorrow(bookTitle, isbn));
@@ -281,13 +281,12 @@ public class ReaderTools extends BaseLibraryTools {
     }
 
     /**
-     * 借阅授权卡的参数明细：列出 ISBN（唯一标识）与书名，便于用户核对具体版本。
+     * 借阅授权卡的参数明细：标题已带书名，这里补 ISBN（唯一标识）便于核对具体版本。
      */
-    private List<Map<String, String>> borrowRows(String bookTitle, String isbn) {
+    private List<Map<String, String>> borrowRows(Book book) {
         List<Map<String, String>> rows = new ArrayList<>();
-        rows.add(row("书名", bookTitle));
-        if (isbn != null && !isbn.isBlank()) {
-            rows.add(row("ISBN", isbn));
+        if (book.getIsbn() != null && !book.getIsbn().isBlank()) {
+            rows.add(row("ISBN", book.getIsbn()));
         }
         return rows;
     }
@@ -383,8 +382,20 @@ public class ReaderTools extends BaseLibraryTools {
             + "系统会在执行前弹出授权卡，由用户在卡片上确认后才真正生效——你无需先向用户索要确认，直接调用即可。"
             + "仅状态为「借阅中」且续借次数未用完的记录可续借；成功后返回新的应还时间")
     public Map<String, Object> renewMyBorrow(@P("借阅码（如 BR202609090001），来自 queryMyBorrows 返回，禁止猜测") String borrowNo) {
-        return withWriteEvent("renewMyBorrow", "续借 " + borrowNo,
-                List.of(row("借阅码", borrowNo)),
+        Borrow b = findBorrow(borrowNo);
+        String title = b != null && b.getBookTitle() != null ? "续借《" + b.getBookTitle() + "》" : "续借 " + borrowNo;
+        List<Map<String, String>> rows = new ArrayList<>();
+        rows.add(row("借阅码", borrowNo));
+        if (b != null) {
+            rows.add(row("当前状态", statusLabel(b.getStatus())));
+            if (b.getDueTime() != null) {
+                rows.add(row("当前应还", b.getDueTime().toLocalDate().toString()));
+            }
+            if (b.getRenewCount() != null && b.getRenewMaxCount() != null) {
+                rows.add(row("续借次数", b.getRenewCount() + "/" + b.getRenewMaxCount()));
+            }
+        }
+        return withWriteEvent("renewMyBorrow", title, rows,
                 Map.of("borrowNo", borrowNo == null ? "" : borrowNo),
                 v -> doRenew(borrowNo));
     }
@@ -416,8 +427,14 @@ public class ReaderTools extends BaseLibraryTools {
             + "状态为「借阅中」或「已逾期」的图书提交后进入「待确认归还」，"
             + "需将图书送至服务台由管理员确认后完成归还")
     public Map<String, Object> requestReturn(@P("借阅码（如 BR202609090001），来自 queryMyBorrows 返回，禁止猜测") String borrowNo) {
-        return withWriteEvent("requestReturn", "归还 " + borrowNo,
-                List.of(row("借阅码", borrowNo)),
+        Borrow b = findBorrow(borrowNo);
+        String title = b != null && b.getBookTitle() != null ? "归还《" + b.getBookTitle() + "》" : "归还 " + borrowNo;
+        List<Map<String, String>> rows = new ArrayList<>();
+        rows.add(row("借阅码", borrowNo));
+        if (b != null) {
+            rows.add(row("当前状态", statusLabel(b.getStatus())));
+        }
+        return withWriteEvent("requestReturn", title, rows,
                 Map.of("borrowNo", borrowNo == null ? "" : borrowNo),
                 v -> doReturn(borrowNo));
     }
@@ -447,8 +464,17 @@ public class ReaderTools extends BaseLibraryTools {
             + "仅状态为「待取书」的记录可取消，取消后占用的库存与借阅额度立即恢复；"
             + "已取书的记录（借阅中/已逾期/待确认归还）不能取消，只能走归还流程")
     public Map<String, Object> cancelMyBorrow(@P("借阅码（如 BR202609090001），来自 queryMyBorrows 返回，禁止猜测") String borrowNo) {
-        return withWriteEvent("cancelMyBorrow", "取消取书 " + borrowNo,
-                List.of(row("借阅码", borrowNo)),
+        Borrow b = findBorrow(borrowNo);
+        String title = b != null && b.getBookTitle() != null ? "取消取书《" + b.getBookTitle() + "》" : "取消取书 " + borrowNo;
+        List<Map<String, String>> rows = new ArrayList<>();
+        rows.add(row("借阅码", borrowNo));
+        if (b != null) {
+            rows.add(row("当前状态", statusLabel(b.getStatus())));
+            if (b.getPickupDeadline() != null) {
+                rows.add(row("取书截止", b.getPickupDeadline().toLocalDate().toString()));
+            }
+        }
+        return withWriteEvent("cancelMyBorrow", title, rows,
                 Map.of("borrowNo", borrowNo == null ? "" : borrowNo),
                 v -> doCancel(borrowNo));
     }
