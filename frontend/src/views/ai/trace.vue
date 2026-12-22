@@ -304,6 +304,7 @@ const attemptKind = (a) => {
 /** 工具名 → 中文标签 */
 const TOOL_LABELS = {
   queryBooks: '检索图书',
+  semanticSearchBooks: '语义找书',
   queryHotBooks: '热门排行',
   queryCategories: '图书分类',
   queryAnnouncements: '公告查询',

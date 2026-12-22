@@ -5,6 +5,7 @@ export const TOOL_LABELS = {
   // 通用工具（读者 + 管理员）
   queryCategories: '查询图书分类',
   queryBooks: '检索馆藏图书',
+  semanticSearchBooks: '按主题检索图书',
   queryHotBooks: '查询热门排行',
   queryAnnouncements: '查询公告',
   searchLibraryRules: '检索馆方知识库',
@@ -35,6 +36,7 @@ export const toolLabel = (name) => TOOL_LABELS[name] || name
 const TOOL_KINDS = {
   queryCategories: '查询分类',
   queryBooks: '检索馆藏',
+  semanticSearchBooks: '检索馆藏',
   queryHotBooks: '查询排行',
   queryAnnouncements: '查询公告',
   queryMyBorrows: '查询借阅',
