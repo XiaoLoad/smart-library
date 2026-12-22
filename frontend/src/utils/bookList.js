@@ -66,7 +66,8 @@ export const buildDraftSavePayload = (draft, overrides = {}) => {
   }
 }
 
-/** AI 助手卡片「重新生成」入参：按原快照里的生成条件重试，旧快照缺字段时给安全默认值 */
+/** AI 助手卡片「重新生成」入参：按原快照里的生成条件重试，旧快照缺字段时给安全默认值；
+ *  带 draftId 时通知服务端作废旧草稿，避免旧版本卡片仍可保存 */
 export const buildRegenerateParams = (snapshot) => {
   const meta = snapshot?.meta || {}
   const stages = Array.isArray(snapshot?.stages) ? snapshot.stages : []
@@ -74,7 +75,12 @@ export const buildRegenerateParams = (snapshot) => {
   const rawCount = Number(meta.requestedCount) || total || AI_COUNT_DEFAULT
   const count = Math.max(AI_COUNT_MIN, Math.min(AI_COUNT_MAX, rawCount))
   const theme = typeof meta.theme === 'string' && meta.theme.trim() ? meta.theme.trim() : undefined
-  return { theme, count, includeRead: !!meta.includeRead }
+  return {
+    theme,
+    count,
+    includeRead: !!meta.includeRead,
+    replaceDraftId: snapshot?.draftId ?? undefined,
+  }
 }
 
 /**
@@ -90,7 +96,7 @@ export const buildBookListSavedReceipt = (detail, snapshot) => {
   return `读者已在 AI 书单预览卡片上点击「保存为书单」，书单已真实保存到读者的「我的书单」。`
     + `书单：《${title}》（ID: ${detail?.id}，共 ${total} 本${readPart}${strategy}）。`
     + '请向读者确认书单已保存成功，并简要说明下一步可以做什么（例如从阅读线第一本开始借阅、进入「我的书单」查看阅读进度）；'
-    + '不要再次调用 generateBookList，也不要把这条系统回执当成新的生成请求。'
+    + '不要再次调用 generateBookList、adjustBookListDraft 或 saveBookListDraft，也不要把这条系统回执当成新的生成请求。'
 }
 
 /** 进度百分比（后端已计算，这里只做防御性夹取） */

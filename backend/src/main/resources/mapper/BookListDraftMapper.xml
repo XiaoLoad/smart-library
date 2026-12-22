@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.library.booklist.mapper.BookListDraftMapper">
+
+    <resultMap id="draftMap" type="com.library.booklist.entity.BookListDraft">
+        <id property="id" column="id"/>
+        <result property="userId" column="user_id"/>
+        <result property="status" column="status"/>
+        <result property="revision" column="revision"/>
+        <result property="payload" column="payload"/>
+        <result property="savedListId" column="saved_list_id"/>
+        <result property="createTime" column="create_time"/>
+        <result property="updateTime" column="update_time"/>
+    </resultMap>
+
+    <select id="selectById" resultMap="draftMap">
+        SELECT * FROM booklist_drafts WHERE id = #{id}
+    </select>
+
+    <select id="selectByIdAndUser" resultMap="draftMap">
+        SELECT * FROM booklist_drafts WHERE id = #{id} AND user_id = #{userId}
+    </select>
+
+    <select id="selectLatestByUserAndStatus" resultMap="draftMap">
+        SELECT * FROM booklist_drafts
+        WHERE user_id = #{userId} AND status = #{status}
+        ORDER BY update_time DESC, id DESC
+        LIMIT 1
+    </select>
+
+    <insert id="insert" parameterType="com.library.booklist.entity.BookListDraft"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO booklist_drafts (user_id, status, revision, payload, create_time, update_time)
+        VALUES (#{userId}, #{status}, #{revision}, #{payload}, NOW(), NOW())
+    </insert>
+
+    <!-- 条件更新：草稿状态 + 版本一致才生效，防止调整与保存并发覆盖 -->
+    <update id="updatePayload">
+        UPDATE booklist_drafts
+        SET payload = #{payload}, revision = revision + 1, update_time = NOW()
+        WHERE id = #{id} AND user_id = #{userId} AND status = 0 AND revision = #{expectedRevision}
+    </update>
+
+    <update id="markSaved">
+        UPDATE booklist_drafts
+        SET status = 1, saved_list_id = #{listId}, update_time = NOW()
+        WHERE id = #{id} AND user_id = #{userId} AND status = 0
+    </update>
+
+    <update id="markSuperseded">
+        UPDATE booklist_drafts
+        SET status = 2, update_time = NOW()
+        WHERE id = #{id} AND user_id = #{userId} AND status = 0
+    </update>
+
+    <delete id="deleteStale">
+        DELETE FROM booklist_drafts WHERE status != 1 AND update_time &lt; #{cutoff}
+    </delete>
+
+</mapper>

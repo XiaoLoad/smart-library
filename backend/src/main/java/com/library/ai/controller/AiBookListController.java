@@ -17,7 +17,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * AI 书单生成控制器：生成书单预览（不落库），保存由读者确认后调用 POST /booklist。
+ * AI 书单生成控制器：生成书单预览（服务端保存为对话草稿，返回 draftId），
+ * 保存由读者确认后调用 POST /booklist/drafts/{id}/save 或 POST /booklist。
  * <p>
  * 仅读者可用；AI 生成属于 ai 模块，书单业务模块不感知 AI 存在。
  */
@@ -30,8 +31,9 @@ public class AiBookListController {
     private BookListAiService bookListAiService;
 
     @Operation(summary = "生成 AI 书单预览",
-            description = "根据当前读者的借阅历史、协同过滤候选与主题语义生成导读和阅读线；只返回预览不落库，"
-                    + "保存请调用 POST /booklist。仅读者可用，按用户限流。")
+            description = "根据当前读者的借阅历史、协同过滤候选与主题语义生成导读和阅读线；"
+                    + "预览以草稿形式落库并返回 draftId/revision，支持对话内调整与保存；"
+                    + "保存请调用 POST /booklist/drafts/{id}/save。仅读者可用，按用户限流。")
     @PostMapping("/generate")
     public Result<BookListDraftVo> generate(@Valid @RequestBody BookListGenerateRequest req) {
         CurrentUser cu = CurrentUser.get();

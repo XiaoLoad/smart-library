@@ -59,6 +59,20 @@ class AiPromptsTest {
     }
 
     @Test
+    @DisplayName("当前对话存在书单草稿：读者会话注入 draftId 上下文；管理员会话不注入")
+    void injectsCurrentBookListDraftForReaderOnly() {
+        String readerPrompt = prompts.buildSystemPrompt("张三", UserType.STUDENT, PermissionMode.CONFIRM, 88L);
+        assertThat(readerPrompt)
+                .contains("【当前对话书单草稿】")
+                .contains("draftId=88")
+                .contains("草稿定位铁律");
+
+        String adminPrompt = prompts.buildSystemPrompt("李四", UserType.ADMIN, PermissionMode.CONFIRM, 88L);
+        assertThat(adminPrompt).doesNotContain("draftId=88")
+                .doesNotContain("本对话最近一份 AI 书单草稿的 draftId");
+    }
+
+    @Test
     @DisplayName("馆规制度类问题要求先调用知识库检索工具：检索不再每轮无条件注入，靠这条规则驱动")
     void rulesRequireCallingKnowledgeBaseTool() {
         String prompt = prompts.buildSystemPrompt("赵六", UserType.STUDENT, PermissionMode.CONFIRM);

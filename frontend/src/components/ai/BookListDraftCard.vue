@@ -1,7 +1,33 @@
 <template>
-  <section class="bld-card" :class="{ 'is-cancelled': status === 'cancelled', 'is-saved': status === 'saved' }">
+  <section
+    class="bld-card"
+    :class="{
+      'is-cancelled': status === 'cancelled' && !isStale,
+      'is-saved': status === 'saved',
+      'is-stale': isStale,
+      'is-adjusted': adjustCount > 0,
+    }"
+  >
+    <!-- 旧版本：同草稿已有更新版本或被重新生成替代，默认折叠为一行，避免误保存过期内容 -->
+    <div v-if="isStale" class="bld-stale">
+      <div class="bld-stale-copy">
+        <span class="bld-eyebrow">AI 推荐书单 · 第 {{ draftRevision }} 版</span>
+        <p class="bld-stale-text">
+          <template v-if="status === 'saved'">
+            该书单已保存{{ savedTitle ? `为《${savedTitle}》` : '' }}，此版本已被后续更新替代。
+          </template>
+          <template v-else-if="draftState?.superseded">该书单草稿已重新生成，此版本不再生效。</template>
+          <template v-else>该书单已在对话中更新为第 {{ latestRevision }} 版，请查看下方最新预览继续操作。</template>
+        </p>
+      </div>
+      <div class="bld-stale-actions">
+        <button v-if="status === 'saved' && savedId != null" type="button" class="bld-btn pri" @click="goSaved">查看书单</button>
+        <span v-else-if="!draftState?.superseded" class="bld-stale-hint">已折叠</span>
+      </div>
+    </div>
+
     <!-- 已取消：折叠成一行，保留重新生成入口 -->
-    <div v-if="status === 'cancelled'" class="bld-cancelled">
+    <div v-else-if="status === 'cancelled'" class="bld-cancelled">
       <div class="bld-cancelled-copy">
         <span class="bld-eyebrow">AI 推荐书单</span>
         <p class="bld-cancelled-text">已取消本次书单草稿，不会保存到我的书单。</p>
@@ -14,17 +40,26 @@
     <template v-else>
       <header class="bld-head">
         <div class="bld-head-main">
-          <span class="bld-eyebrow">AI 推荐书单</span>
+          <div class="bld-eyebrow-row">
+            <span class="bld-eyebrow">AI 推荐书单</span>
+            <span v-if="status === 'saved'" class="bld-state-pill is-saved">已保存</span>
+            <span v-else-if="adjustCount > 0" class="bld-state-pill">第 {{ draftRevision }} 版</span>
+          </div>
           <h4 class="bld-title" :title="current.title">{{ current.title || '为你定制的阅读书单' }}</h4>
           <p v-if="current.description" class="bld-desc">{{ current.description }}</p>
         </div>
         <div class="bld-meta">
           <span v-if="meta.strategyLabel" class="bld-chip">{{ meta.strategyLabel }}</span>
+          <span v-if="adjustCount > 0" class="bld-chip is-adjust">已在对话中调整 {{ adjustCount }} 次</span>
           <span v-if="meta.historyCount != null" class="bld-chip">基于 {{ meta.historyCount }} 本历史借阅</span>
           <span v-if="meta.filteredCount > 0" class="bld-chip is-warn">已过滤 {{ meta.filteredCount }} 本未收录</span>
           <span v-if="meta.fallbackUsed" class="bld-chip is-warn">AI 暂不可用 · 基础书单</span>
           <span v-if="meta.insufficient" class="bld-chip is-warn">馆藏可推荐数量不足</span>
         </div>
+        <p v-if="lastInstruction" class="bld-adjust-note">
+          <span class="bld-adjust-label">最近调整</span>
+          <span class="bld-adjust-text" :title="lastInstruction">{{ lastInstruction }}</span>
+        </p>
       </header>
 
       <div v-if="current.guide" class="bld-guide-wrap">
@@ -46,6 +81,7 @@
             <span class="bld-stage-no">{{ String(si + 1).padStart(2, '0') }}</span>
             <span class="bld-stage-name">{{ stage.name || `第 ${si + 1} 阶段` }}</span>
             <span v-if="stage.goal" class="bld-stage-goal">{{ stage.goal }}</span>
+            <span class="bld-stage-count">{{ (stage.items || []).length }} 本</span>
           </div>
           <ul class="bld-items">
             <li
@@ -80,6 +116,12 @@
         </div>
       </div>
       <div v-else class="bld-empty">暂无可展示的书目</div>
+
+      <!-- 对话调整/保存引导：仅服务端草稿支持，历史旧快照没有 draftId 不显示 -->
+      <div v-if="status === 'draft' && draftIdValue != null" class="bld-chat-tip">
+        <span class="bld-chat-tip-label">对话调整</span>
+        <span class="bld-chat-tip-text">直接说「减少到 5 本」「第二阶段换成入门书」即可修改，也可以说「保存这份书单」让我帮你保存。</span>
+      </div>
 
       <footer class="bld-foot">
         <span class="bld-foot-note">AI 生成内容仅供参考，书目均来自馆藏并已校验</span>
@@ -120,6 +162,12 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { bookListApi } from '@/api'
 import {
+  draftStateOf,
+  markDraftSaved,
+  markDraftSuperseded,
+  registerDraftRevision,
+} from '@/utils/bookListDraftState'
+import {
   buildBookListSavedReceipt,
   buildDraftSavePayload,
   buildRegenerateParams,
@@ -142,6 +190,20 @@ const savedTitle = ref('')
 const status = ref('draft')
 const current = ref(props.snapshot)
 
+const draftIdValue = computed(() => current.value?.draftId ?? null)
+const draftRevision = computed(() => {
+  const n = Number(current.value?.revision)
+  return Number.isFinite(n) && n > 0 ? n : 1
+})
+const draftState = computed(() => draftStateOf(draftIdValue.value))
+const latestRevision = computed(() => Math.max(draftRevision.value, Number(draftState.value?.latestRevision) || 0))
+// 同草稿已有更高版本或被重新生成替代：旧卡折叠，不允许在过期内容上保存
+const isStale = computed(() => {
+  if (draftIdValue.value == null) return false
+  return latestRevision.value > draftRevision.value || !!draftState.value?.superseded
+})
+const registrySaved = computed(() => draftState.value?.saved || null)
+
 watch(() => props.snapshot, (val) => {
   // 父级刷新快照时只在草稿态同步，避免把已保存/已取消的卡片打回原形
   if (val && status.value === 'draft' && !saving.value && !regenerating.value) {
@@ -149,7 +211,27 @@ watch(() => props.snapshot, (val) => {
   }
 })
 
+watch(
+  () => [current.value?.draftId, current.value?.revision],
+  ([id, rev]) => {
+    if (id != null) registerDraftRevision(id, rev)
+  },
+  { immediate: true }
+)
+
+// 对话内通过工具保存（授权卡确认/自动执行）或同草稿其他卡片保存后，统一切换为已保存态
+watch(registrySaved, (saved) => {
+  if (!saved || status.value === 'cancelled') return
+  savedId.value = saved.id ?? savedId.value
+  savedTitle.value = saved.title || savedTitle.value || current.value?.title || ''
+  if (status.value !== 'saved') status.value = 'saved'
+}, { immediate: true })
+
 const meta = computed(() => current.value?.meta || {})
+const adjustCount = computed(() => Number(meta.value.adjustCount) || 0)
+const lastInstruction = computed(() =>
+  typeof meta.value.lastInstruction === 'string' ? meta.value.lastInstruction.trim() : ''
+)
 const stages = computed(() => (Array.isArray(current.value?.stages) ? current.value.stages : []))
 const guideLines = computed(() => parseGuideLines(current.value?.guide || ''))
 const totalBooks = computed(() =>
@@ -171,8 +253,13 @@ const cancel = () => {
 const regenerate = async () => {
   if (regenerating.value || saving.value) return
   regenerating.value = true
+  const oldDraftId = draftIdValue.value
   try {
     const data = await bookListApi.generateAi(buildRegenerateParams(current.value))
+    if (oldDraftId != null && oldDraftId !== data?.draftId) {
+      // 旧草稿已由服务端作废；同页其他旧版卡片一并折叠
+      markDraftSuperseded(oldDraftId)
+    }
     current.value = data
     status.value = 'draft'
     savedId.value = null
@@ -188,13 +275,28 @@ const regenerate = async () => {
 }
 
 const save = async () => {
-  if (saving.value || regenerating.value || status.value === 'saved') return
+  if (saving.value || regenerating.value || status.value === 'saved' || isStale.value) return
   saving.value = true
   try {
-    const detail = await bookListApi.create(buildDraftSavePayload(current.value))
+    const draftId = draftIdValue.value
+    let detail
+    if (draftId != null) {
+      // 草稿已落库：保存服务端最新版本（幂等），不把整份 JSON 交给客户端提交
+      detail = await bookListApi.saveDraft(draftId, {})
+    } else {
+      // 历史快照没有 draftId：沿用直接创建接口兼容旧消息
+      detail = await bookListApi.create(buildDraftSavePayload(current.value))
+    }
     savedId.value = detail?.id ?? null
     savedTitle.value = detail?.title || current.value?.title || ''
     status.value = 'saved'
+    if (draftId != null) {
+      markDraftSaved(draftId, {
+        id: savedId.value,
+        title: savedTitle.value,
+        completedCount: detail?.completedCount,
+      })
+    }
     ElMessage.success('已保存到我的书单')
     if (detail?.completedCount > 0) {
       ElMessage.info(`其中 ${detail.completedCount} 本你已读过，已直接计入完成`)
@@ -219,6 +321,40 @@ const goSaved = () => {
   border-radius: var(--radius-md);
   background: var(--color-bg-elevated);
   overflow: hidden;
+  transition: border-color var(--duration-fast) var(--ease-soft);
+}
+.bld-card.is-saved {
+  border-color: color-mix(in srgb, var(--color-secondary) 42%, var(--color-border));
+}
+.bld-card.is-stale {
+  border-style: dashed;
+  background: var(--color-bg-subtle);
+}
+.bld-stale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+.bld-stale-copy { min-width: 0; }
+.bld-stale-text {
+  margin: 2px 0 0;
+  font-size: var(--fs-small);
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.bld-stale-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.bld-stale-hint {
+  font-size: var(--fs-caption);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
 }
 .bld-cancelled {
   display: flex;
@@ -235,12 +371,36 @@ const goSaved = () => {
   border-bottom: 1px solid var(--color-divider);
   background: var(--color-bg-subtle);
 }
+.bld-card.is-saved .bld-head {
+  background: color-mix(in srgb, var(--color-secondary-light) 46%, var(--color-bg-subtle));
+}
+.bld-eyebrow-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
 .bld-eyebrow {
   display: block;
   margin-bottom: var(--space-1);
   font-size: var(--fs-caption);
   letter-spacing: var(--ls-wide);
   color: var(--color-primary);
+}
+.bld-eyebrow-row .bld-eyebrow { margin-bottom: 0; }
+.bld-state-pill {
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+  font-size: var(--fs-caption);
+  line-height: 1.7;
+  white-space: nowrap;
+}
+.bld-state-pill.is-saved {
+  background: var(--color-secondary-light);
+  color: var(--color-secondary);
 }
 .bld-title {
   margin: 0;
@@ -280,6 +440,37 @@ const goSaved = () => {
 .bld-chip.is-warn {
   background: color-mix(in srgb, var(--color-warning) 14%, transparent);
   color: var(--color-warning);
+}
+.bld-chip.is-adjust {
+  background: color-mix(in srgb, var(--color-secondary) 14%, transparent);
+  color: var(--color-secondary);
+}
+.bld-adjust-note {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid color-mix(in srgb, var(--color-secondary) 55%, transparent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: color-mix(in srgb, var(--color-bg-elevated) 72%, transparent);
+  font-size: var(--fs-caption);
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+}
+.bld-adjust-label {
+  flex-shrink: 0;
+  color: var(--color-secondary);
+  font-weight: 500;
+}
+.bld-adjust-text {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 .bld-guide-wrap {
   padding: var(--space-3) var(--space-4) 0;
@@ -342,6 +533,13 @@ const goSaved = () => {
   color: var(--color-text);
 }
 .bld-stage-goal {
+  font-size: var(--fs-caption);
+  color: var(--color-text-tertiary);
+}
+.bld-stage-count {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
   font-size: var(--fs-caption);
   color: var(--color-text-tertiary);
 }
@@ -429,6 +627,28 @@ const goSaved = () => {
 .bld-tag.is-ok { background: color-mix(in srgb, var(--color-success) 12%, transparent); color: var(--color-success); }
 .bld-tag.is-off { background: var(--color-bg-muted); color: var(--color-text-tertiary); }
 .bld-empty { padding: var(--space-5); text-align: center; font-size: var(--fs-small); color: var(--color-text-tertiary); }
+.bld-chat-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--space-4) 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-primary-light) 56%, transparent);
+  font-size: var(--fs-caption);
+  line-height: 1.65;
+  color: var(--color-text-secondary);
+}
+.bld-chat-tip-label {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+  font-size: var(--fs-caption);
+  line-height: 1.75;
+}
+.bld-chat-tip-text { min-width: 0; overflow-wrap: anywhere; }
 .bld-foot {
   display: flex;
   align-items: center;
@@ -439,6 +659,9 @@ const goSaved = () => {
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--color-divider);
   background: var(--color-bg-subtle);
+}
+.bld-card.is-saved .bld-foot {
+  background: color-mix(in srgb, var(--color-secondary-light) 32%, var(--color-bg-subtle));
 }
 .bld-foot-note {
   font-size: var(--fs-caption);
@@ -478,4 +701,12 @@ const goSaved = () => {
 .bld-btn.pri { border-color: var(--color-primary); background: var(--color-primary); color: var(--color-text-inverse); }
 .bld-btn.pri:hover:not(:disabled) { background: var(--color-primary-hover); color: var(--color-text-inverse); }
 .bld-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+@media (max-width: 480px) {
+  .bld-head, .bld-stages { padding-left: var(--space-3); padding-right: var(--space-3); }
+  .bld-guide-wrap { padding-left: var(--space-3); padding-right: var(--space-3); }
+  .bld-chat-tip { margin-left: var(--space-3); margin-right: var(--space-3); }
+  .bld-foot { padding: var(--space-3); align-items: flex-start; }
+  .bld-item { gap: var(--space-2); }
+  .bld-cover { width: 36px; height: 48px; }
+}
 </style>

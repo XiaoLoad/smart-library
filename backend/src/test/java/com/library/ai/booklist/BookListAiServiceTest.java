@@ -1,11 +1,15 @@
 package com.library.ai.booklist;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.library.ai.dto.BookListDraftVo;
 import com.library.ai.dto.BookListGenerateRequest;
 import com.library.ai.model.AiConfig;
 import com.library.ai.model.AiModelFactory;
+import com.library.booklist.entity.BookListDraft;
+import com.library.booklist.service.BookListDraftService;
 import com.library.borrow.entity.Borrow;
 import com.library.borrow.service.BorrowService;
+import com.library.common.BookListDraftStatus;
 import com.library.common.BorrowStatus;
 import com.library.common.exception.BusinessException;
 import dev.langchain4j.model.openai.OpenAiChatModel;
@@ -43,6 +47,7 @@ class BookListAiServiceTest {
     private BookListCandidateService candidateService;
     private BorrowService borrowService;
     private AiModelFactory aiModelFactory;
+    private BookListDraftService draftService;
 
     @BeforeEach
     void setUp() {
@@ -50,11 +55,23 @@ class BookListAiServiceTest {
         candidateService = mock(BookListCandidateService.class);
         borrowService = mock(BorrowService.class);
         aiModelFactory = mock(AiModelFactory.class);
+        draftService = mock(BookListDraftService.class);
         ReflectionTestUtils.setField(service, "candidateService", candidateService);
         ReflectionTestUtils.setField(service, "borrowService", borrowService);
         ReflectionTestUtils.setField(service, "aiModelFactory", aiModelFactory);
+        ReflectionTestUtils.setField(service, "bookListDraftService", draftService);
+        ReflectionTestUtils.setField(service, "objectMapper", new ObjectMapper());
         when(borrowService.listByUser(USER_ID)).thenReturn(List.of());
         when(candidateService.historySummary(anyList())).thenReturn(List.of());
+        when(draftService.createDraft(any(), anyString())).thenAnswer(inv -> {
+            BookListDraft draft = new BookListDraft();
+            draft.setId(100L);
+            draft.setUserId(USER_ID);
+            draft.setStatus(BookListDraftStatus.DRAFT);
+            draft.setRevision(1);
+            draft.setPayload(inv.getArgument(1));
+            return draft;
+        });
     }
 
     private BookListGenerateRequest request(String theme, Integer count, Boolean includeRead) {
@@ -136,6 +153,8 @@ class BookListAiServiceTest {
         assertThat(draft.getMeta()).containsEntry("aiGenerated", true)
                 .containsEntry("fallbackUsed", false)
                 .containsEntry("filteredCount", 1);
+        assertThat(draft.getDraftId()).isEqualTo(100L);
+        assertThat(draft.getRevision()).isEqualTo(1);
     }
 
     @Test

@@ -102,6 +102,13 @@ public class AiConfirmationExecutor {
                 Map<String, Object> r = (Map<String, Object>) result;
                 item.put("success", Boolean.TRUE.equals(r.get("success")));
                 item.put("message", r.get("message"));
+                if ("saveBookListDraft".equals(sibling.toolName())) {
+                    // 同轮多张保存卡一并确认时，前端靠这些字段同步每份草稿的已保存态
+                    item.put("draftId", r.get("draftId"));
+                    item.put("listId", r.get("listId"));
+                    item.put("bookListTitle", r.get("title"));
+                    item.put("completedCount", r.get("completedCount"));
+                }
                 if (conversationId != null) {
                     persistConfirmOutcome(conversationId, sibling.toolName(), r, sibling.token());
                 }
@@ -193,6 +200,22 @@ public class AiConfirmationExecutor {
             }
             if (result.get("failCount") instanceof Integer fc) {
                 payload.put("failCount", fc);
+            }
+            // 保存书单（saveBookListDraft）等结果的前端同步字段：前端据此把对应草稿预览卡切到已保存态
+            if (result.get("draftId") != null) {
+                payload.put("draftId", result.get("draftId"));
+            }
+            if (result.get("listId") != null) {
+                payload.put("listId", result.get("listId"));
+            }
+            if (result.get("title") != null) {
+                payload.put("title", result.get("title"));
+            }
+            if (result.get("totalCount") != null) {
+                payload.put("totalCount", result.get("totalCount"));
+            }
+            if (result.get("completedCount") != null) {
+                payload.put("completedCount", result.get("completedCount"));
             }
             sendQuietly(emitter, SseEmitter.event().name("tool_result")
                     .data(objectMapper.writeValueAsString(payload)));

@@ -5,7 +5,11 @@ import com.library.ai.dto.BookListDraftStageVo;
 import com.library.common.BookListLimits;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 确定性兜底书单构建（纯函数）：AI 渠道不可用、模型输出不可解析时使用。
@@ -62,6 +66,78 @@ public final class BookListFallbackBuilder {
             stages.add(stage);
         }
         return stages;
+    }
+
+    /**
+     * 调整书单的确定性兜底：模型不可用时保留当前草稿仍可用的书目并调整到目标数量，
+     * 不足部分从候选池补齐（不打乱已有顺序），保证「改数量」类调整不中断。
+     *
+     * @param currentStages     当前草稿阶段
+     * @param orderedCandidates 候选池（含当前书目与新召回候选，用于补齐及刷新馆藏字段）
+     * @param targetCount       目标数量
+     */
+    public static List<BookListDraftStageVo> adjustStages(List<BookListDraftStageVo> currentStages,
+                                                          List<BookListCandidate> orderedCandidates,
+                                                          int targetCount) {
+        Map<Long, BookListCandidate> candidateById = new HashMap<>();
+        if (orderedCandidates != null) {
+            for (BookListCandidate c : orderedCandidates) {
+                if (c != null && c.bookId() != null) {
+                    candidateById.put(c.bookId(), c);
+                }
+            }
+        }
+        List<BookListDraftStageVo> result = new ArrayList<>();
+        Set<Long> used = new HashSet<>();
+        int remaining = targetCount;
+        if (currentStages != null) {
+            for (BookListDraftStageVo stage : currentStages) {
+                if (remaining <= 0 || stage == null) {
+                    continue;
+                }
+                BookListDraftStageVo copy = new BookListDraftStageVo();
+                copy.setName(stage.getName());
+                copy.setGoal(stage.getGoal());
+                List<BookListDraftItemVo> items = stage.getItems() == null ? List.of() : stage.getItems();
+                for (BookListDraftItemVo item : items) {
+                    if (remaining <= 0) {
+                        break;
+                    }
+                    if (item == null || item.getBookId() == null || !used.add(item.getBookId())) {
+                        continue;
+                    }
+                    BookListCandidate candidate = candidateById.get(item.getBookId());
+                    if (candidate == null) {
+                        // 已下架或不在候选池内的旧书不保留，避免兜底结果仍包含无法保存的书
+                        continue;
+                    }
+                    copy.getItems().add(candidate.toItemVo(item.getReason()));
+                    remaining--;
+                }
+                if (!copy.getItems().isEmpty()) {
+                    result.add(copy);
+                }
+            }
+        }
+        if (result.isEmpty()) {
+            return orderedCandidates == null ? result : buildStages(orderedCandidates, targetCount);
+        }
+        if (remaining > 0 && orderedCandidates != null) {
+            BookListDraftStageVo last = result.get(result.size() - 1);
+            for (BookListCandidate c : orderedCandidates) {
+                if (remaining <= 0) {
+                    break;
+                }
+                if (c == null || c.bookId() == null || !used.add(c.bookId())) {
+                    continue;
+                }
+                String reason = c.reason() == null || c.reason().isBlank()
+                        ? "馆藏延伸推荐" : c.reason();
+                last.getItems().add(c.toItemVo(reason));
+                remaining--;
+            }
+        }
+        return result;
     }
 
     public static String guide(String theme, int count, int stageCount) {

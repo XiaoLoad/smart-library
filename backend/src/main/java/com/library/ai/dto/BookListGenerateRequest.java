@@ -21,4 +21,6 @@ public class BookListGenerateRequest {
     private Integer count;
     @Schema(description = "是否允许包含已读过的图书（默认否）")
     private Boolean includeRead;
+    @Schema(description = "可选：重新生成时传入被替代的旧草稿 ID，服务端将其标记为已作废")
+    private Long replaceDraftId;
 }

@@ -83,7 +83,6 @@ public abstract class BaseLibraryTools {
     private static final int GEN_UI_SNAPSHOT_MAX_LEN = 12000;
     /** 表格类快照条数上限（内联卡片一屏可见的合理行数） */
     private static final int TABLE_SNAPSHOT_LIMIT = 20;
-
     protected final Long userId;
     protected final Integer userType;
     protected final AiToolContext ctx;
@@ -387,7 +386,7 @@ public abstract class BaseLibraryTools {
             Map.entry("semanticSearchBooks", "book_grid"),
             Map.entry("queryHotBooks", "rank_list"),
             Map.entry("recommendBooks", "book_grid"),
-            Map.entry("generateBookList", "booklist_preview"),
+            Map.entry("generateBookList", "booklist_preview"), Map.entry("adjustBookListDraft", "booklist_preview"),
             Map.entry("queryBorrowQuota", "quota_bar"),
             Map.entry("queryMyBorrows", "borrow_table"),
             Map.entry("queryMyFines", "fine_table"),

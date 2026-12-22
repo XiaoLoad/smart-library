@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * AI 书单候选召回服务：只从馆藏在架图书中产生候选，供模型挑选与兜底编排。
@@ -28,6 +29,11 @@ import java.util.Set;
 public class BookListCandidateService {
 
     private static final String DEFAULT_REASON = "馆藏精选";
+    /** 调整需求召回的固定理由：不能把读者原话塞进推荐理由，否则模型会把它当书目介绍复述出去 */
+    private static final String ADJUST_MATCH_REASON = "馆藏中与本次调整需求相关的候选";
+    /** 明确要求更换主题/整体重选的表达（此时优先按调整要求召回，而不是原主题） */
+    private static final Pattern TOPIC_SHIFT = Pattern.compile(
+            "换成|改为|改成|换个主题|换主题|换一批|全部换|整体换|重新选|另一个主题|别的主题");
 
     @Autowired
     private RecommendService recommendService;
@@ -62,6 +68,114 @@ public class BookListCandidateService {
             }
         } else {
             addRecommendCandidates(userId, pool, readBookIds, includeRead, "");
+        }
+        if (includeRead && pool.size() < BookListLimits.AI_CANDIDATE_POOL) {
+            addHistoryCandidates(historyBookIds, pool, readBookIds, "你曾借阅过，适合重温或深入阅读");
+        }
+        return pool.values().stream().limit(BookListLimits.AI_CANDIDATE_POOL).toList();
+    }
+
+    /**
+     * 对话调整草稿的候选池：当前草稿已有图书（按最新馆藏状态刷新，仍在架）优先保留，
+     * 再按调整要求召回新候选，最后用原主题补充同主题替换项；总量不超过候选池上限。
+     *
+     * @param existingBookIds 当前草稿书目 ID（按阅读顺序）
+     * @param existingReasons 当前草稿条目的推荐理由（保留原理由）
+     * @param instruction     读者调整要求
+     * @param originalTheme   原生成主题，可为 null
+     */
+    public List<BookListCandidate> recallForAdjust(Long userId, List<Long> existingBookIds,
+                                                   Map<Long, String> existingReasons, String instruction,
+                                                   String originalTheme, boolean includeRead,
+                                                   Set<Long> readBookIds, List<Long> historyBookIds,
+                                                   int targetCount) {
+        Map<Long, BookListCandidate> pool = new LinkedHashMap<>();
+        Map<Long, Book> existingBooks = booksById(existingBookIds == null ? List.of() : existingBookIds);
+        if (existingBookIds != null) {
+            for (Long id : existingBookIds) {
+                if (id == null || pool.containsKey(id)) {
+                    continue;
+                }
+                String reason = existingReasons == null ? null : existingReasons.get(id);
+                // 已有书目允许是已读图书（草稿原本可能包含），是否读过的标记由馆藏借阅记录实时计算
+                addCandidate(existingBooks.get(id), pool, readBookIds, true, reason);
+            }
+        }
+        int desired = Math.max(targetCount, BookListLimits.AI_MIN_COUNT);
+        if (BookListInputValidator.isCountOnlyInstruction(instruction)) {
+            // 纯数量调整：沿用原主题召回（无主题时走推荐池），不能拿「增加至12本」做主题语义检索
+            addRecalledCandidates(userId, originalTheme, includeRead, readBookIds, historyBookIds, desired, pool);
+        } else if (originalTheme == null || originalTheme.isBlank()) {
+            addInstructionCandidates(userId, instruction, includeRead, readBookIds, historyBookIds, desired, pool);
+        } else if (isTopicShift(instruction)) {
+            // 明确要求换主题：以调整要求为主召回，原主题候选补位
+            addInstructionCandidates(userId, instruction, includeRead, readBookIds, historyBookIds, desired, pool);
+            addRecalledCandidates(userId, originalTheme, includeRead, readBookIds, historyBookIds,
+                    BookListLimits.AI_CANDIDATE_POOL, pool);
+        } else {
+            // 局部调整（换某本书、调整某阶段）：先用原主题召回同主题候选，避免拿读者整句抱怨做语义检索引入无关书
+            addRecalledCandidates(userId, originalTheme, includeRead, readBookIds, historyBookIds, desired, pool);
+            addInstructionCandidates(userId, instruction, includeRead, readBookIds, historyBookIds, desired, pool);
+        }
+        return pool.values().stream().limit(BookListLimits.AI_CANDIDATE_POOL).toList();
+    }
+
+    private boolean isTopicShift(String instruction) {
+        return instruction != null && TOPIC_SHIFT.matcher(instruction).find();
+    }
+
+    /** 按主题召回一批候选并并入候选池；池满或重复书目跳过 */
+    private void addRecalledCandidates(Long userId, String theme, boolean includeRead, Set<Long> readBookIds,
+                                       List<Long> historyBookIds, int desiredCount,
+                                       Map<Long, BookListCandidate> pool) {
+        if (pool.size() >= BookListLimits.AI_CANDIDATE_POOL) {
+            return;
+        }
+        mergeIntoPool(recall(userId, theme, includeRead, readBookIds, historyBookIds, desiredCount),
+                includeRead, pool);
+    }
+
+    /** 按调整要求召回候选：推荐理由用固定中性文案，绝不拼接读者原话 */
+    private void addInstructionCandidates(Long userId, String instruction, boolean includeRead,
+                                          Set<Long> readBookIds, List<Long> historyBookIds,
+                                          int desiredCount, Map<Long, BookListCandidate> pool) {
+        if (pool.size() >= BookListLimits.AI_CANDIDATE_POOL) {
+            return;
+        }
+        mergeIntoPool(recallForInstruction(userId, instruction, includeRead, readBookIds, historyBookIds,
+                desiredCount), includeRead, pool);
+    }
+
+    private void mergeIntoPool(List<BookListCandidate> recalled, boolean includeRead,
+                               Map<Long, BookListCandidate> pool) {
+        for (BookListCandidate c : recalled) {
+            if (pool.size() >= BookListLimits.AI_CANDIDATE_POOL) {
+                break;
+            }
+            if (c == null || c.bookId() == null || pool.containsKey(c.bookId())) {
+                continue;
+            }
+            if (!includeRead && c.alreadyRead()) {
+                continue;
+            }
+            pool.put(c.bookId(), c);
+        }
+    }
+
+    /** 按调整要求语义/关键词召回，理由统一中性文案；不把读者原话写入候选理由 */
+    private List<BookListCandidate> recallForInstruction(Long userId, String instruction, boolean includeRead,
+                                                         Set<Long> readBookIds, List<Long> historyBookIds,
+                                                         int desiredCount) {
+        Map<Long, BookListCandidate> pool = new LinkedHashMap<>();
+        addBooksByIds(semanticBookIds(instruction), pool, readBookIds, includeRead, ADJUST_MATCH_REASON);
+        if (instruction != null && !instruction.isBlank()) {
+            for (Book b : bookService.searchOnShelf(
+                    BookListInputValidator.escapeLike(instruction), BookListLimits.AI_CANDIDATE_POOL)) {
+                addCandidate(b, pool, readBookIds, includeRead, ADJUST_MATCH_REASON);
+            }
+        }
+        if (pool.size() < desiredCount) {
+            addRecommendCandidates(userId, pool, readBookIds, includeRead, "延伸推荐：");
         }
         if (includeRead && pool.size() < BookListLimits.AI_CANDIDATE_POOL) {
             addHistoryCandidates(historyBookIds, pool, readBookIds, "你曾借阅过，适合重温或深入阅读");

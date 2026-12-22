@@ -18,6 +18,7 @@ import { useBookEntryStore, ENTRY_SOURCES } from '@/stores/bookEntry'
 import { createStreamRenderer } from '@/utils/streamRender'
 import { renderMessageSegments } from '@/utils/markdown'
 import { applyLayout } from '@/utils/messageSegments'
+import { syncDraftFromSaveResult, syncDraftFromToolPayload } from '@/utils/bookListDraftState'
 import { classifyAiError, describeWithAction, withRetry, AiErrorKind } from '@/utils/aiErrors'
 import {
   markInlineGen, parseStoredSnapshots, parseStoredCardDecisions, parseStoredRagSources,
@@ -795,6 +796,15 @@ export function useAiChat() {
       target.state = item.success === false ? 'failed' : 'confirmed'
       target.result = { token: item.token, tool: target.tool, success: item.success !== false, message: item.message }
       if (item.success === false) target.error = item.message || '执行失败'
+      if (target.tool === 'saveBookListDraft' && item.success !== false) {
+        syncDraftFromSaveResult(target.tool, {
+          success: true,
+          draftId: item.draftId,
+          listId: item.listId,
+          bookListTitle: item.bookListTitle,
+          completedCount: item.completedCount,
+        })
+      }
       reportCardDecision(target, target.state, target.conversationId)
     }
     const done = new Set(items.map((i) => i.token))
@@ -815,6 +825,8 @@ export function useAiChat() {
       const res = await aiApi.confirmWrite(card.token, card.tool, card.conversationId, card.applyToTurn === true)
       card.state = 'confirmed'
       card.result = res
+      // 对话内保存书单成功：同步对应草稿预览卡为已保存态
+      syncDraftFromSaveResult(card.tool, res)
       reportCardDecision(card, 'confirmed', card.conversationId)
       applyAlsoConfirmed(siblings, res?.alsoConfirmed)
       // 结果直接内联在卡上；全部卡处理完才发起一次续跑
@@ -862,6 +874,9 @@ export function useAiChat() {
       const res = await aiApi.confirmBatchWrite(card.token, card.conversationId)
       card.state = 'confirmed'
       card.result = res
+      for (const item of res?.results || []) {
+        syncDraftFromSaveResult(item?.tool, item)
+      }
       reportCardDecision(card, 'confirmed', card.conversationId, true)
       // 批量办理完成后自动发起下一轮，模型汇总或继续剩余步骤
       continueAfterConfirm(`批量办理 ${res?.successCount ?? 0} 项成功`, {
@@ -928,6 +943,7 @@ export function useAiChat() {
     card.state = info.success === false ? 'failed' : 'confirmed'
     card.result = info
     if (info.success === false) card.error = info.message || '执行失败'
+    syncDraftFromSaveResult(info.tool, info)
   }
 
   /**
@@ -1350,6 +1366,10 @@ export function useAiChat() {
               events.push(fbCard)
               msg.timeline.push({ kind: 'tool', card: fbCard })
             }
+          }
+          // 书单草稿版本/保存结果同步（调整出新版本时旧预览卡即时折叠）
+          if (info.phase === 'end' && info.data) {
+            syncDraftFromToolPayload(info.name, info.data)
           }
         } catch {
           // 忽略解析失败的 tool 事件
