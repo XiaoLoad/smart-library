@@ -19,10 +19,10 @@
 
     <template v-if="!history">
       <div v-if="state === 'pending'" class="confirm-actions">
-        <!-- 一并确认只在本轮还有同类待确认卡时才有意义；范围由服务端按轮次判定，不跨轮 -->
-        <label v-if="!batch && siblings" class="confirm-allow" title="勾选后本轮里同类、仍待确认的授权一并执行，只限本轮">
+        <!-- 一并处理只在本轮还有同类待确认卡时才有意义；范围由服务端按轮次判定，不跨轮 -->
+        <label v-if="!batch && siblings" class="confirm-allow" title="勾选后本轮里同类、仍待确认的授权一并确认或取消，只限本轮">
           <input v-model="card.applyToTurn" type="checkbox" class="confirm-allow-box" />
-          <span>本轮其余同类授权一并确认</span>
+          <span>本轮其余同类授权一并处理</span>
         </label>
         <button class="confirm-btn primary" @click="emit('confirm')">
           {{ batch ? `全部确认（${card.count} 项）` : '确认办理' }}

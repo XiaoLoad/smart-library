@@ -23,10 +23,10 @@
     </dl>
 
     <div v-if="state === 'pending'" class="ac-auth-actions">
-      <!-- 一并确认只在本轮还有同类待确认卡时才有意义；范围由服务端按轮次判定，不跨轮 -->
+      <!-- 一并处理只在本轮还有同类待确认卡时才有意义；范围由服务端按轮次判定，不跨轮 -->
       <label v-if="!batch && siblings > 0" class="ac-auth-allow">
         <input v-model="card.applyToTurn" type="checkbox" />
-        <span>本轮其余同类授权一并确认（还有 {{ siblings }} 项）</span>
+        <span>本轮其余同类授权一并处理（还有 {{ siblings }} 项）</span>
       </label>
       <div class="ac-auth-btns">
         <button type="button" class="ac-btn" @click="cancel">取消</button>
