@@ -208,6 +208,7 @@ import PanelConfirmCard from '@/components/ai/PanelConfirmCard.vue'
 import { createStreamRenderer } from '@/utils/streamRender'
 import { renderMessageSegments, handleCodeCopyClick } from '@/utils/markdown'
 import { applyLayout } from '@/utils/messageSegments'
+import { syncDraftFromSaveResult, syncDraftFromToolPayload } from '@/utils/bookListDraftState'
 import { genCardArgLabel } from '@/utils/genUiCards'
 import { classifyAiError, describeWithAction, AiErrorKind } from '@/utils/aiErrors'
 import { MicRecorder } from '@/utils/recorder'
@@ -241,6 +242,8 @@ const TOOL_LABELS = {
   queryMyNotifications: '查询通知消息',
   recommendBooks: '推荐图书',
   generateBookList: '生成推荐书单',
+  adjustBookListDraft: '调整推荐书单',
+  saveBookListDraft: '保存书单',
   applyBorrow: '提交借阅申请',
   renewMyBorrow: '续借图书',
   requestReturn: '申请归还图书',
@@ -279,6 +282,15 @@ const applyAlsoConfirmed = (siblings, extra) => {
     target.state = item.success === false ? 'failed' : 'confirmed'
     target.result = { token: item.token, tool: target.tool, success: item.success !== false, message: item.message }
     if (item.success === false) target.error = item.message || '执行失败'
+    if (target.tool === 'saveBookListDraft' && item.success !== false) {
+      syncDraftFromSaveResult(target.tool, {
+        success: true,
+        draftId: item.draftId,
+        listId: item.listId,
+        bookListTitle: item.bookListTitle,
+        completedCount: item.completedCount,
+      })
+    }
     reportCardDecision(target, target.state)
   }
   const done = new Set(items.map((i) => i.token))
@@ -299,6 +311,7 @@ const onConfirmWrite = async (card) => {
     const res = await aiApi.confirmWrite(card.token, card.tool, card.conversationId, card.applyToTurn === true)
     card.state = 'confirmed'
     card.result = res
+    syncDraftFromSaveResult(card.tool, res)
     reportCardDecision(card, 'confirmed')
     applyAlsoConfirmed(siblings, res?.alsoConfirmed)
     // M10：结果内联在授权卡上（card.result），不再追加回执文字气泡
@@ -349,6 +362,9 @@ const onConfirmBatch = async (card) => {
     const res = await aiApi.confirmBatchWrite(card.token, card.conversationId)
     card.state = 'confirmed'
     card.result = res
+    for (const item of res?.results || []) {
+      syncDraftFromSaveResult(item?.tool, item)
+    }
     reportCardDecision(card, 'confirmed', true)
     // M10：批量结果内联在卡片上，不再追加回执文字气泡
     // M8 确认续跑：批量办理完成后自动发起下一轮，模型汇总或继续剩余步骤
@@ -417,6 +433,7 @@ const applyToolResult = (info) => {
   card.state = info.success === false ? 'failed' : 'confirmed'
   card.result = info
   if (info.success === false) card.error = info.message || '执行失败'
+  syncDraftFromSaveResult(info.tool, info)
 }
 
 // 授权过期：卡片灰态保留，说明发生过什么而非凭空消失
@@ -1205,6 +1222,7 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
           // 不限定工具名：只要快照含图书条目（items 数组且元素带 title）即成为候补；
           // 本轮若带写操作（如借书前的 queryBooks），候补不广播
           if (info.phase === 'end' && info.data) {
+            syncDraftFromToolPayload(info.name, info.data)
             try {
               const snap = JSON.parse(info.data)
               const items = snap.items

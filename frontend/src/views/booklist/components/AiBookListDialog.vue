@@ -177,6 +177,8 @@ const generate = async () => {
       theme: theme || undefined,
       count: form.count,
       includeRead: form.includeRead,
+      // 重新生成时作废旧草稿，避免旧预览仍被当作有效草稿保存
+      replaceDraftId: draft.value?.draftId || undefined,
     })
     draft.value = data
     editTitle.value = String(data?.title || '').slice(0, BOOK_LIST_TITLE_MAX_LEN)
@@ -207,9 +209,12 @@ const saveDraft = async () => {
   }
   saving.value = true
   try {
-    const detail = await bookListApi.create(
-      buildDraftSavePayload(draft.value, { title, description: editDescription.value })
-    )
+    // 草稿已落库：优先走草稿保存接口（幂等，带标题/简介覆盖）；旧响应无 draftId 时回退直接创建
+    const detail = draft.value?.draftId != null
+      ? await bookListApi.saveDraft(draft.value.draftId, { title, description: editDescription.value })
+      : await bookListApi.create(
+        buildDraftSavePayload(draft.value, { title, description: editDescription.value })
+      )
     ElMessage.success('已保存到我的书单')
     if (detail?.completedCount > 0) {
       ElMessage.info(`其中 ${detail.completedCount} 本你已读过，已直接计入完成`)

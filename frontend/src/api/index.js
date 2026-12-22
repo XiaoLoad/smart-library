@@ -91,13 +91,15 @@ export const recommendApi = {
   similar: (bookId, limit = 6) => get(`/recommend/similar/${bookId}`, { limit }),
 }
 
-// 读者书单（仅教师/学生可用；AI 生成只返回预览，保存走 create）
+// 读者书单（仅教师/学生可用；AI 预览以草稿落库，带 draftId 时保存走草稿保存接口）
 const BOOK_LIST_AI_TIMEOUT_MS = 60000
 export const bookListApi = {
   // 传 bookId 时每个书单会带 containsBook，供「加入书单」弹窗判断
   list: (bookId) => get('/booklist/list', bookId != null ? { bookId } : {}),
   detail: (id) => get(`/booklist/${id}`),
   create: (data) => post('/booklist', data),
+  // 保存服务端书单草稿（幂等）：body 可传 { title, description } 覆盖草稿标题/简介
+  saveDraft: (draftId, data = {}) => post(`/booklist/drafts/${draftId}/save`, data),
   update: (id, data) => service.put(`/booklist/${id}`, data),
   remove: (id) => service.delete(`/booklist/${id}`),
   addItems: (id, data) => post(`/booklist/${id}/items`, data),
