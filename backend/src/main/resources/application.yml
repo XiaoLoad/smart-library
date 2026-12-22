@@ -104,6 +104,13 @@ app:
   ai:
     log-requests: false
     log-responses: false
+  # 管理员自由分析（Text-to-SQL）只读数据源：
+  # 建议在 .env 配置仅授予分析视图 SELECT 权限的只读账号；留空时回退主库配置，
+  # 但执行层仍强制只读会话、SQL AST 守卫与白名单视图，不依赖客户端/模型自律。
+  analytics:
+    url: ${DB_ANALYTICS_URL:}
+    username: ${DB_ANALYTICS_USERNAME:}
+    password: ${DB_ANALYTICS_PASSWORD:}
 
 # 自定义 JWT 配置
 jwt:

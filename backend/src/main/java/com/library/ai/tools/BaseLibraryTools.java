@@ -396,7 +396,8 @@ public abstract class BaseLibraryTools {
             Map.entry("adminQueryBorrows", "borrow_table"),
             Map.entry("adminQueryFines", "fine_table"),
             Map.entry("adminQueryUsers", "user_table"),
-            Map.entry("adminQueryStats", "stats_dashboard")
+            Map.entry("adminQueryStats", "stats_dashboard"),
+            Map.entry("adminQueryAnalytics", "analytics_result")
     );
 
     /**
@@ -425,10 +426,9 @@ public abstract class BaseLibraryTools {
             }
             // 生成式 UI 工具（带可视化 type）一律豁免全局 600 截断——
             // 截断会破坏 JSON，前端解析失败后卡片降级为折叠 JSON 视图，一级内联失效
-            if (genType != null) {
-                maxLen = "stats_dashboard".equals(genType) ? DASHBOARD_SNAPSHOT_MAX_LEN : GEN_UI_SNAPSHOT_MAX_LEN;
-            }
-            if (r instanceof Map<?, ?> m && m.get("items") instanceof List<?> list) {
+            if (genType != null) maxLen = "stats_dashboard".equals(genType) ? DASHBOARD_SNAPSHOT_MAX_LEN : GEN_UI_SNAPSHOT_MAX_LEN;
+            if (r instanceof Map<?, ?> m && "analytics_result".equals(genType)) toSerialize = com.library.ai.analytics.AnalyticsSnapshotBuilder.build(m, maxLen, ctx.objectMapper);
+            else if (r instanceof Map<?, ?> m && m.get("items") instanceof List<?> list) {
                 boolean fullList = isBookSearchTool(toolName) || "queryHotBooks".equals(toolName);
                 if (fullList) {
                     maxLen = BOOK_SEARCH_SNAPSHOT_MAX_LEN;

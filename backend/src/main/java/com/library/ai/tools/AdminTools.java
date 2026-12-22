@@ -216,6 +216,25 @@ public class AdminTools extends BaseLibraryTools {
     }
 
     /**
+     * 管理员灵活数据分析（受控 Text-to-SQL，只读）。
+     */
+    @Tool("【管理员】灵活数据分析（只读）：把管理员的统计分析问题转换为只读查询白名单分析视图，并返回通用表格/图表数据。"
+            + "用于现有固定查询工具覆盖不了的聚合、分组、对比、趋势分析，如「每个院系的借阅情况」「近6个月各分类借阅量」「各院系未缴罚款金额」；"
+            + "question 传管理员完整问题（含统计指标、分组维度、时间范围）；不能查询个人隐私明细，也不能修改任何数据。"
+            + "返回 title/chartHint/note/columns/rows 等结构化结果，前端会渲染数据分析卡片；"
+            + "若 message 非空说明无法回答或缺少条件，请按 message 向管理员说明，不要编造数据；"
+            + "回答时只总结查询结论与口径说明，不要逐行复述表格。")
+    public Map<String, Object> adminQueryAnalytics(
+            @P("管理员的数据分析问题，尽量包含统计指标、分组维度、时间范围，如「每个院系的借阅情况」") String question) {
+        if (userType == null || userType != UserType.ADMIN) {
+            throw new BusinessException(403, "仅管理员可使用数据分析");
+        }
+        String q = blankToNull(question);
+        String startDetail = "问题：" + (q == null ? "无" : truncate(q, 30));
+        return withEvent("adminQueryAnalytics", startDetail, v -> ctx.adminAnalyticsService.query(q, userId, userType));
+    }
+
+    /**
      * 柜台统一办理（管理员，写操作）：按记录状态自动分流。
      */
     @Tool("【管理员】柜台统一办理一条借阅记录（写操作）：按记录当前状态自动分流——"
