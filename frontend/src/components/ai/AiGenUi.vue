@@ -166,8 +166,25 @@
       <div v-if="!rows.length" class="gi-empty">暂无借阅记录</div>
     </div>
 
-    <!-- 通用表格（罚款 / 读者） -->
-    <div v-else-if="type === 'fine_table' || type === 'user_table'" class="gi-table-wrap">
+    <!-- 罚款表：管理员结果含读者/身份/学号/班级等列，读者本人记录只有本人数据 -->
+    <div v-else-if="type === 'fine_table'" class="gi-table-wrap">
+      <table class="gi-table">
+        <thead>
+          <tr>
+            <th v-for="(h, ci) in fineHeaders" :key="ci">{{ h.label }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="(row, ri) in rows" :key="ri">
+            <td v-for="(h, ci) in fineHeaders" :key="ci" :class="{ mono: h.mono }">{{ h.value(row) }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div v-if="!rows.length" class="gi-empty">暂无罚款记录</div>
+    </div>
+
+    <!-- 读者表（管理员查询读者名录） -->
+    <div v-else-if="type === 'user_table'" class="gi-table-wrap">
       <table class="gi-table">
         <thead>
           <tr>
@@ -176,11 +193,11 @@
         </thead>
         <tbody>
           <tr v-for="(row, ri) in rows" :key="ri">
-            <td v-for="(h, ci) in headers" :key="ci">{{ row[h.key] ?? '—' }}</td>
+            <td v-for="(h, ci) in headers" :key="ci" :class="{ mono: h.mono }">{{ h.value(row) }}</td>
           </tr>
         </tbody>
       </table>
-      <div v-if="!rows.length" class="gi-empty">暂无记录</div>
+      <div v-if="!rows.length" class="gi-empty">暂无读者</div>
     </div>
 
     <!-- 写操作结果：柜台办理 / 催还等逐项执行结果 -->
@@ -336,30 +353,50 @@ const percent = computed(() => {
   return Math.min(100, Math.round(((Number(used.value) || 0) / m) * 100))
 })
 
-/** 表格列定义：按类型给出表头与取值键 */
+/** 取值非空判定与占位符 */
+const hasValue = (v) => v !== undefined && v !== null && v !== ''
+const orDash = (v) => (hasValue(v) ? v : '—')
+
+/** 表格列定义：按类型给出表头与取值函数（值来自后端快照字段名） */
 const TABLE_HEADERS = {
-  borrow_table: [
-    { key: 'borrowNo', label: '借阅码' },
-    { key: 'bookTitle', label: '书名' },
-    { key: 'status', label: '状态' },
-    { key: 'dueTime', label: '应还时间' },
-  ],
-  fine_table: [
-    { key: 'amount', label: '金额' },
-    { key: 'overdueDays', label: '逾期天数' },
-    { key: 'status', label: '状态' },
-  ],
   user_table: [
-    { key: 'realName', label: '姓名' },
-    { key: 'userType', label: '身份' },
-    { key: 'studentNo', label: '学号/工号' },
-    { key: 'department', label: '院系' },
+    { label: '姓名', value: (r) => orDash(r.realName) },
+    { label: '身份', value: (r) => orDash(r.role) },
+    { label: '学号/工号', value: (r) => orDash(r.studentNo || r.teacherNo), mono: true },
+    { label: '班级/院系', value: (r) => orDash(r.className || r.department) },
+    { label: '状态', value: (r) => orDash(r.status) },
   ],
 }
 const headers = computed(() => TABLE_HEADERS[type.value] || [])
 
 /** 表格行数据（borrow_table / fine_table / user_table 共用 items 数组） */
 const rows = computed(() => (Array.isArray(props.snapshot?.items) ? props.snapshot.items : []))
+
+/** 罚款表列：管理员结果带读者字段（出现 userName 即判定），读者本人记录没有这些列 */
+const hasFineReader = computed(() => rows.value.some((r) => hasValue(r.userName)))
+const hasFineReason = computed(() => rows.value.some((r) => hasValue(r.reason)))
+const fineHeaders = computed(() => {
+  const list = []
+  if (hasFineReader.value) {
+    list.push(
+      { label: '读者', value: (r) => orDash(r.userName) },
+      { label: '身份', value: (r) => orDash(r.role) },
+      { label: '学号/工号', value: (r) => orDash(r.studentNo || r.teacherNo), mono: true },
+      { label: '班级/院系', value: (r) => orDash(r.className || r.department) },
+    )
+  }
+  list.push(
+    { label: '书名', value: (r) => orDash(r.bookTitle) },
+    { label: '借阅码', value: (r) => orDash(r.borrowNo), mono: true },
+    { label: '金额', value: (r) => (hasValue(r.amount) ? `${r.amount} 元` : '—'), mono: true },
+    { label: '逾期天数', value: (r) => (hasValue(r.daysOverdue) ? `${r.daysOverdue} 天` : '—') },
+    { label: '状态', value: (r) => orDash(r.status) },
+  )
+  if (hasFineReason.value) {
+    list.push({ label: '原因', value: (r) => orDash(r.reason) })
+  }
+  return list
+})
 
 /* —— 借阅表专属逻辑 —— */
 // 快照条目是否含读者列（adminQueryBorrows 有 userName，queryMyBorrows 没有）
