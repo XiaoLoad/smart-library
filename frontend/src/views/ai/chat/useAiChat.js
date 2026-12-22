@@ -79,6 +79,19 @@ export function useAiChat() {
   }
   // 当前会话投影：组件读写都落到 convStates
   const messages = computed(() => convStates.get(currentConvId.value)?.messages ?? [])
+
+  /** done 后单独拉取建议追问：只挂到该会话最新一条助手消息，失败静默（追问是增强能力） */
+  const loadFollowUps = async (convId, msg) => {
+    if (!convId || !msg) return
+    try {
+      const list = await aiApi.followUps(convId)
+      const st = convStates.get(convId)
+      if (!Array.isArray(list) || !list.length) return
+      if (st && st.messages[st.messages.length - 1] === msg && !msg.error) {
+        msg.followUps = list
+      }
+    } catch { /* 追问失败不影响主对话 */ }
+  }
   const totalMessages = computed(() => convStates.get(currentConvId.value)?.totalMessages ?? 0)
   const oldestLoadedId = computed(() => convStates.get(currentConvId.value)?.oldestLoadedId ?? null)
   const hasMore = computed(() => convStates.get(currentConvId.value)?.hasMore ?? false)
@@ -378,7 +391,7 @@ export function useAiChat() {
         if (!target.turnId && p.turnId) target.turnId = p.turnId
         startConfirmCountdown(card)
       }
-      // 恢复出的卡片排在回答末尾：分段视图要重算才看得到
+      // 恢复出的卡片排在回答末尾：分段视图要重算才看得到（倒计时已启动，回调按 token 找回新引用）
       target.segments = renderMessageSegments(target, { final: true })
     } catch {
       // 恢复失败静默：令牌本身有有效期，过期自然失效
@@ -518,8 +531,8 @@ export function useAiChat() {
   const permOptions = [
     { value: 'confirm', label: '逐笔确认', title: '每个写操作执行前都请你确认（默认）', adminOnly: false },
     { value: 'batch', label: '批量授权', title: '本轮的写操作合并成一张卡，一次确认整批', adminOnly: false },
-    // 批量催还与批量柜台办理影响面大，服务端门禁在任何档位下都保留确认，这里的说明要与之一致
-    { value: 'auto', label: '自动执行', title: '写操作直接执行，只展示回执；批量催还与批量柜台办理仍需确认（仅管理员）', adminOnly: true },
+    // 自动档全部写操作直接执行，不弹任何授权卡；操作留痕在 Agent 运行日志（轨迹）里可追责
+    { value: 'auto', label: '自动执行', title: '所有写操作直接执行并展示回执，不弹授权卡（仅管理员）', adminOnly: true },
   ]
 
   const switchPermMode = async (mode) => {
@@ -602,6 +615,7 @@ export function useAiChat() {
 
   /** 排队出口：某会话的流结束后按先进先出发出其排队消息（一次一条，发出后若流又占线则继续排队） */
   const flushQueue = async (convId) => {
+    if (streamingMap.has(convId)) return
     const idx = pendingQueue.findIndex((q) => q.convId === convId)
     if (idx < 0) return
     const next = pendingQueue.splice(idx, 1)[0]
@@ -637,14 +651,35 @@ export function useAiChat() {
   }
 
   /* ---------- 授权卡 ---------- */
-  // 授权卡倒计时：本地每秒递减 remain，归零触发过期（服务端有效期的前端镜像）
+  // 授权卡倒计时：本地每秒递减 remain，归零触发过期（服务端有效期的前端镜像）。
+  // 卡片经 renderMessageSegments 重建分段时对象引用会换新，定时器回调里按 token
+  // 在 confirmCards 数组里找回当前对象再递减，保证倒计时始终驱动模板渲染的那张卡
   const startConfirmCountdown = (card) => {
     stopConfirmCountdown(card)
     card.remain = card.ttlSeconds
     card._timer = setInterval(() => {
-      card.remain -= 1
-      if (card.remain <= 0) onConfirmExpired(card)
+      const live = liveCard(card)
+      if (!live) {
+        stopConfirmCountdown(card)
+        return
+      }
+      live.remain -= 1
+      if (live.remain <= 0) onConfirmExpired(live)
     }, 1000)
+  }
+  /** 定时器回调时卡片对象可能已被分段重建替换：按 token 回模板里的当前引用 */
+  const liveCard = (card) => {
+    if (card.batchFlag) {
+      for (const m of messages.value) {
+        if (m.batchConfirmCard?.token === card.token) return m.batchConfirmCard
+      }
+      return null
+    }
+    for (const m of messages.value) {
+      const hit = (m.confirmCards || []).find((c) => c.token === card.token)
+      if (hit) return hit
+    }
+    return null
   }
   const stopConfirmCountdown = (card) => {
     if (card?._timer) {
@@ -653,12 +688,12 @@ export function useAiChat() {
     }
   }
 
-  /** 上报授权卡决策态（展示层记录，供历史消息重建只读卡；失败不影响主流程）。
+  /** 上报授权卡决策态（展示层记录，供历史消息重建只读卡；失败返回 false 不影响主流程）。
    *  anchor 是卡片在定稿正文里的位置：带着它，刷新后排回原处 */
   const reportCardDecision = (card, decision, convId, batch = false) => {
     const target = convId ?? currentConvId.value
-    if (!card || !target) return
-    aiApi.recordCardDecision({
+    if (!card || !target) return Promise.resolve(false)
+    return aiApi.recordCardDecision({
       conversationId: target,
       decision,
       token: card.token || '',
@@ -667,7 +702,7 @@ export function useAiChat() {
       rows: Array.isArray(card.rows) ? card.rows : [],
       batch,
       anchor: card._final && Number.isInteger(card.anchor) ? card.anchor : undefined,
-    }).catch(() => { /* 展示层记录失败不影响主流程 */ })
+    }).then(() => true).catch(() => false)
   }
 
   /**
@@ -721,13 +756,17 @@ export function useAiChat() {
   }
 
   // 用户取消：卡片原地转为静默状态
-  const onCancelWrite = (card) => {
+  const onCancelWrite = async (card) => {
     if (!card || card.state !== 'pending') return
     stopConfirmCountdown(card)
     card.state = 'cancelled'
-    reportCardDecision(card, 'cancelled', card.conversationId)
     const ownerMsg = messages.value.find((m) => (m.confirmCards || []).includes(card))
-    maybeContinueAfterAllResolved(ownerMsg, card.tool || '', card.conversationId)
+    // 必须先等 /card-decision 在服务端完成「作废令牌 + 落取消回执」再发起续跑：
+    // 否则 /chat/resume 会先查到历史里没有取消回执，模型误以为没收到回执而重发授权卡
+    const recorded = await reportCardDecision(card, 'cancelled', card.conversationId)
+    maybeContinueAfterAllResolved(ownerMsg, card.tool || '', card.conversationId, {
+      forceFallback: !recorded,
+    })
   }
 
   // 批量确认：只回传批次令牌，服务端按保存的批次顺序逐项执行
@@ -754,13 +793,16 @@ export function useAiChat() {
   }
 
   // 取消本批：必须回执给模型，否则模型误认为操作悬而未决而重发授权卡
-  const onCancelBatch = (card) => {
+  const onCancelBatch = async (card) => {
     if (!card || card.state !== 'pending') return
     stopConfirmCountdown(card)
     card.state = 'cancelled'
-    reportCardDecision(card, 'cancelled', card.conversationId, true)
+    // 等取消回执落库后再续跑，避免 /chat/resume 查不到回执让模型重发批卡
+    const recorded = await reportCardDecision(card, 'cancelled', card.conversationId, true)
     continueAfterConfirm(card.title || '本批写操作', {
-      rejected: true, convId: card.conversationId, resumeTurnId: card.turnId,
+      rejected: true,
+      convId: card.conversationId,
+      resumeTurnId: recorded ? card.turnId : null,
     })
   }
 
@@ -824,19 +866,20 @@ export function useAiChat() {
       return
     }
     const guide = rejected
-      ? `本轮的授权请求（${toolSummary}）已被用户取消，所有操作均未执行。用户已明确拒绝本次办理，禁止再发起任何授权卡或写操作工具调用；请简短回应已按用户要求取消，并可询问是否需要其他帮助。`
-      : `授权处理已完成（${toolSummary}）。请逐项核对历史回执：已成功的项不要重复办理；已被用户取消的项是用户明确拒绝，禁止再次发起授权；仅当剩余项是因授权过期未执行时，才可为它们重新发起授权；若全部完成，请逐项列出单号汇总。`
+      ? `本轮的授权请求（${toolSummary}）已被用户取消，所有操作均未执行。本轮不要再重复发起这些授权卡或写操作工具调用；请简短回应已按用户要求取消。如用户在后续消息中再次明确要求办理，再按新的请求重新调用写工具发起授权。`
+      : `授权处理已完成（${toolSummary}）。请逐项核对历史回执：已成功的项不要重复办理；本轮已被用户取消的项不要重发授权（如用户后续再次明确要求办理，可按新请求重新发起）；仅当剩余项是因授权过期未执行时，才可为它们重新发起授权；若全部完成，请逐项列出单号汇总。`
     await sendInternal(guide, { continuation: true, convId })
   }
 
-  /** 聚合续跑：本轮全部授权卡处理完毕（非 pending）才发起一次续跑，汇总语带各卡结果 */
-  const maybeContinueAfterAllResolved = (msg, toolSummary, convId) => {
+  /** 聚合续跑：本轮全部授权卡处理完毕（非 pending）才发起一次续跑，汇总语带各卡结果。
+   *  forceFallback=true 时（取消回执落库失败）不走服务端续跑，改用固定拒绝引导语，避免模型没看到回执重发卡 */
+  const maybeContinueAfterAllResolved = (msg, toolSummary, convId, { forceFallback = false } = {}) => {
     const cards = (msg?.confirmCards || []).filter((c) => c.tool)
     if (!cards.length || cards.some((c) => c.state === 'pending')) return
     const ok = cards.filter((c) => c.state === 'confirmed').length
     const skipped = cards.length - ok
     // 凭这条回复的轮次标识走服务端续跑；刷新后恢复的卡由 restorePendingCards 把轮次标识补到消息上
-    const resumeTurnId = msg?.turnId
+    const resumeTurnId = forceFallback ? null : msg?.turnId
     // 全部被取消：走拒绝回执，防止模型误以为操作未完成而重发授权卡
     if (ok === 0) {
       continueAfterConfirm(toolSummary, { rejected: true, convId, resumeTurnId, resumeMsg: msg })
@@ -961,6 +1004,11 @@ export function useAiChat() {
     streamCtxMap.set(convId, { abortController, streamRenderer })
     // 登记在流状态：停止按钮形态与排队判定都以此为准
     streamingMap.set(convId, abortController)
+    /** 本流已收尾时释放登记：按实例比对，避免旧流 finally 误删同会话新续跑流的登记 */
+    const releaseStreaming = () => {
+      if (streamingMap.get(convId) === abortController) streamingMap.delete(convId)
+      if (streamCtxMap.get(convId)?.abortController === abortController) streamCtxMap.delete(convId)
+    }
 
     // 立即创建助手消息（pending=true 显示「正在思考」），不等首个事件——避免首事件前没有任何反馈
     const assistantMsg = reactive({
@@ -1226,6 +1274,9 @@ export function useAiChat() {
         scrollToBottomIfCurrent()
       } else if (event === 'done') {
         doneReceived = true
+        // 本轮已结束：立即释放流状态，发送按钮回到「发送」、授权续跑不再被连接收尾阻塞；
+        // 后续 finally 仍会做渲染器与待发队列收口
+        releaseStreaming()
         // 流正常结束，把节流中未渲染的尾部内容立即上屏
         streamRenderer?.flush()
         if (assistantMsg) {
@@ -1261,6 +1312,8 @@ export function useAiChat() {
             assistantMsg.suspended = doneInfo.suspended === true
           }
         } catch { /* 兼容旧格式 [DONE]：没有分支导航，不影响对话 */ }
+        // 建议追问改由单独接口按需拉取，不再让主 SSE 连接挂到追问生成结束
+        loadFollowUps(convId, assistantMsg)
       } else if (event === 'followups') {
         // 建议追问（done 后生成，经同一连接推送）。仅最新回答显示：用户已发出新消息则丢弃
         if (assistantMsg && st.messages[st.messages.length - 1] === assistantMsg) {
@@ -1297,8 +1350,9 @@ export function useAiChat() {
           msg.confirmCards.push(card)
           msg.timeline.push({ kind: 'confirm', tool: info.tool || '' })
           msg.content = msg.content || '这项操作需要你确认后才会执行。'
-          msg.segments = renderMessageSegments(msg, { final: true })
+          // 倒计时先启动再重建分段：分段重建会换掉卡片对象引用，回调按 token 找回
           startConfirmCountdown(card)
+          msg.segments = renderMessageSegments(msg, { final: true })
           scrollToBottomIfCurrent()
         } catch {
           // 解析失败时不影响对话
@@ -1326,8 +1380,8 @@ export function useAiChat() {
           }
           msg.timeline.push({ kind: 'confirm', tool: 'batch:' + (info.count || 0) })
           msg.content = msg.content || `本轮有 ${info.count || 0} 项操作等你确认，请在卡片上一并处理。`
-          msg.segments = renderMessageSegments(msg, { final: true })
           startConfirmCountdown(msg.batchConfirmCard)
+          msg.segments = renderMessageSegments(msg, { final: true })
           scrollToBottomIfCurrent()
         } catch {
           // 解析失败时不影响对话
@@ -1363,6 +1417,7 @@ export function useAiChat() {
         // 报错即本轮结束：不置完成标志的话，随后的 done 没到就关流，
         // 这条文案会被「回复传输中断」覆盖
         doneReceived = true
+        releaseStreaming()
         scrollToBottomIfCurrent()
       }
     }
@@ -1445,9 +1500,8 @@ export function useAiChat() {
       if (assistantMsg) assistantMsg.error = { text: friendly, retryable: true, kind }
     } finally {
       streamRenderer?.dispose()
-      // 多会话并行收口：任何退出路径都要注销本会话的流登记，按钮回到「发送」态
-      streamingMap.delete(convId)
-      streamCtxMap.delete(convId)
+      // 多会话并行收口：只注销本流自己的登记，避免旧流收尾误删同会话新续跑流的登记
+      releaseStreaming()
       if (assistantMsg) {
         // 仍在加载态的工具停止等待
         assistantMsg.toolEvents.forEach((t) => {

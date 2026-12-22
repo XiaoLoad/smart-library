@@ -318,14 +318,16 @@ const onConfirmWrite = async (card) => {
 }
 
 // 用户取消：卡片原地转为静默状态
-const onCancelWrite = (card) => {
+const onCancelWrite = async (card) => {
   if (!card || card.state !== 'pending') return
   stopConfirmCountdown(card)
   card.state = 'cancelled'
-  reportCardDecision(card, 'cancelled')
-  // M11：取消也是「已处理」，全部卡处理完触发聚合续跑
   const ownerMsg = messages.value.find((m) => (m.confirmCards || []).includes(card))
-  maybeContinueAfterAllResolved(ownerMsg, card.tool || '')
+  // 等 /card-decision 在服务端完成「作废令牌 + 落取消回执」后再续跑：
+  // 否则 /chat/resume 先查历史看不到取消回执，模型会回复没收到回执并重发授权卡
+  const recorded = await reportCardDecision(card, 'cancelled')
+  // M11：取消也是「已处理」，全部卡处理完触发聚合续跑
+  maybeContinueAfterAllResolved(ownerMsg, card.tool || '', { forceFallback: !recorded })
 }
 
 /* —— M7 批量授权卡 —— */
@@ -352,21 +354,23 @@ const onConfirmBatch = async (card) => {
   }
 }
 
-// 取消本批：批次到期自动失效，本地置灰即可
-const onCancelBatch = (card) => {
+// 取消本批：必须等取消回执落库后再续跑，否则模型会误认为操作悬而未决而重发授权卡
+const onCancelBatch = async (card) => {
   if (!card || card.state !== 'pending') return
   stopConfirmCountdown(card)
   card.state = 'cancelled'
-    reportCardDecision(card, 'cancelled', true)
-    // 批量卡取消也必须回执给模型，否则模型误认为操作悬而未决而重发授权卡
-    continueAfterConfirm(card.title || '本批写操作', { rejected: true, resumeTurnId: card.turnId })
-  }
+  const recorded = await reportCardDecision(card, 'cancelled', true)
+  continueAfterConfirm(card.title || '本批写操作', {
+    rejected: true,
+    resumeTurnId: recorded ? card.turnId : null,
+  })
+}
 
-// M9 上报授权卡决策态（展示层记录，失败不影响主流程）。
+// M9 上报授权卡决策态（展示层记录，失败返回 false 不影响主流程）。
 // anchor 是卡片在定稿正文里的位置：带着它，刷新后排回原处
 const reportCardDecision = (card, decision, batch = false) => {
-  if (!card || !currentConvId) return
-  aiApi.recordCardDecision({
+  if (!card || !currentConvId) return Promise.resolve(false)
+  return aiApi.recordCardDecision({
     conversationId: currentConvId,
     decision,
     token: card.token || '',
@@ -375,7 +379,7 @@ const reportCardDecision = (card, decision, batch = false) => {
     rows: Array.isArray(card.rows) ? card.rows : [],
     batch,
     anchor: card._final && Number.isInteger(card.anchor) ? card.anchor : undefined,
-  }).catch(() => { /* 展示层记录失败不影响主流程 */ })
+  }).then(() => true).catch(() => false)
 }
 
 /**
@@ -416,14 +420,31 @@ const onConfirmExpired = (card) => {
   reportCardDecision(card, 'expired', !!card.batchFlag)
 }
 
-// 授权卡倒计时：本地每秒递减 remain，归零触发 onConfirmExpired（服务端 TTL 的前端镜像）
+// 授权卡倒计时：本地每秒递减 remain，归零触发 onConfirmExpired（服务端 TTL 的前端镜像）。
+// 卡片对象在分段重建后可能被替换，回调里按 token 找回当前对象再递减，保证驱动的是模板渲染的那张卡
 const startConfirmCountdown = (card) => {
   stopConfirmCountdown(card)
   card.remain = card.ttlSeconds
   card._timer = setInterval(() => {
-    card.remain -= 1
-    if (card.remain <= 0) onConfirmExpired(card)
+    const live = liveCard(card)
+    if (!live) {
+      stopConfirmCountdown(card)
+      return
+    }
+    live.remain -= 1
+    if (live.remain <= 0) onConfirmExpired(live)
   }, 1000)
+}
+// 定时器回调时按 token 回找模板里的当前卡片引用（批量卡在 batchConfirmCard 上）
+const liveCard = (card) => {
+  if (card.batchFlag) {
+    return messages.value.find((m) => m.batchConfirmCard?.token === card.token)?.batchConfirmCard || null
+  }
+  for (const m of messages.value) {
+    const hit = (m.confirmCards || []).find((c) => c.token === card.token)
+    if (hit) return hit
+  }
+  return null
 }
 const stopConfirmCountdown = (card) => {
   if (card?._timer) {
@@ -440,13 +461,9 @@ const inputRef = ref(null)
 const msgListRef = ref(null)
 const generating = ref(false)
 let currentConvId = null
-let abortController = null
-let assistantMsg = null
 let inited = false
-// A1：本条流的自适应节流渲染器（每条流一个实例）
-let streamRenderer = null
-// A6：当前流是否收到过服务端 done 事件（流提前断开判定）
-let doneReceived = false
+// 当前活动流上下文：旧连接收尾时按实例比对，避免覆盖新续跑流的 abortController/渲染器/生成态
+let activeStream = null
 
 // 登录态失效统一处理（与 /ai/chat 页 handleUnauthorized 一致，SSE fetch 路径专用）：
 // 清 token → 提示 → 跳登录页（携带 redirect 便于登录后回跳），防重复跳转
@@ -777,10 +794,9 @@ const stopGenerate = () => {
   }
   // 用户刚停下，不该自动再起一轮：流结束前点完授权攒下的续跑一并作废
   pendingConfirmContinue = null
-  if (abortController) {
-    abortController.abort()
-    abortController = null
-  }
+  const stream = activeStream
+  activeStream = null
+  stream?.abortController?.abort()
   generating.value = false
   emitState(false, false)
 }
@@ -908,28 +924,39 @@ const continueAfterConfirm = async (toolSummary, { rejected = false, resumeTurnI
   // rejected：本轮授权被用户取消。必须把「已拒绝」明确回执给模型——
   // 否则模型读到「尚无成功回执的剩余项」会反复重发授权卡
   const guide = rejected
-    ? `本轮的授权请求（${toolSummary}）已被用户取消，所有操作均未执行。用户已明确拒绝本次办理，禁止再发起任何授权卡或写操作工具调用；请简短回应已按用户要求取消，并可询问是否需要其他帮助。`
-    : `授权处理已完成（${toolSummary}）。请逐项核对历史回执：已成功的项不要重复办理；已被用户取消的项是用户明确拒绝，禁止再次发起授权；仅当剩余项是因授权过期未执行时，才可为它们重新发起授权；若全部完成，请逐项列出单号汇总。`
+    ? `本轮的授权请求（${toolSummary}）已被用户取消，所有操作均未执行。本轮不要再重复发起这些授权卡或写操作工具调用；请简短回应已按用户要求取消。如用户在后续消息中再次明确要求办理，再按新的请求重新调用写工具发起授权。`
+    : `授权处理已完成（${toolSummary}）。请逐项核对历史回执：已成功的项不要重复办理；本轮已被用户取消的项不要重发授权（如用户后续再次明确要求办理，可按新请求重新发起）；仅当剩余项是因授权过期未执行时，才可为它们重新发起授权；若全部完成，请逐项列出单号汇总。`
   await sendInternal(guide, { continuation: true })
 }
 
 /**
  * M11 聚合续跑：检查所属消息的授权卡是否已全部处理（非 pending），
  * 全部处理完才发起一次续跑，汇总语带各卡结果（成功/跳过）。
+ * forceFallback=true（取消回执落库失败）时不走服务端续跑，改用固定拒绝引导语。
  */
-const maybeContinueAfterAllResolved = (msg, toolSummary) => {
+const maybeContinueAfterAllResolved = (msg, toolSummary, { forceFallback = false } = {}) => {
   const cards = (msg?.confirmCards || []).filter((c) => c.tool)
   if (!cards.length || cards.some((c) => c.state === 'pending')) return
   const ok = cards.filter((c) => c.state === 'confirmed').length
   const skipped = cards.length - ok
   // 凭这条回复的轮次标识走服务端续跑
-  const resumeTurnId = msg?.turnId
+  const resumeTurnId = forceFallback ? null : msg?.turnId
   // 全部被取消：走拒绝回执，防止模型误以为操作未完成而重发授权卡
   if (ok === 0) {
     continueAfterConfirm(toolSummary, { rejected: true, resumeTurnId })
     return
   }
   continueAfterConfirm(`${toolSummary}；本轮授权共 ${cards.length} 项：成功 ${ok} 项，跳过 ${skipped} 项`, { resumeTurnId })
+}
+
+/** done 后单独拉取建议追问：只挂到最新一条助手消息，失败静默（追问是增强能力） */
+const loadFollowUps = async (convId, msg) => {
+  if (!convId || !msg) return
+  try {
+    const list = await aiApi.followUps(convId)
+    if (!Array.isArray(list) || !list.length) return
+    if (messages.value[messages.value.length - 1] === msg && !msg.error) msg.followUps = list
+  } catch { /* 追问失败不影响主对话 */ }
 }
 
 const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
@@ -955,6 +982,7 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
       return
     }
   }
+  const convId = currentConvId
 
   // 推送用户消息（续跑轮不显示用户气泡，避免伪造用户发言：固定文案的续跑与服务端恢复记忆的续跑都算）
   if (!continuation && !resumeTurnId) {
@@ -969,9 +997,12 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
   emitState(true, false)
   scrollToBottom()
 
-  abortController = new AbortController()
+  // 每条流的上下文都用局部变量：旧流收尾不会覆盖新续跑流的渲染器/消息/生成态
+  const abortController = new AbortController()
+  const streamRenderer = createStreamRenderer()
+  let doneReceived = false
   // reactive 包装：流式增量直接写入本引用，模板实时更新（打字机效果）
-  assistantMsg = reactive({
+  const assistantMsg = reactive({
     id: Date.now() + 1,
     role: 'assistant',
     content: '',
@@ -998,6 +1029,8 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
     createTime: new Date().toISOString(),
   })
   messages.value.push(assistantMsg)
+  const streamCtx = { abortController, streamRenderer, assistantMsg }
+  activeStream = streamCtx
   scrollToBottom()
   notifySessionActivity()
 
@@ -1041,9 +1074,7 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
       err.code = code
       throw err
     }
-    // A1：本条流的自适应节流渲染器；A6：done 事件判定复位
-    streamRenderer = createStreamRenderer()
-    doneReceived = false
+    // A1：本条流的自适应节流渲染器；A6：done 事件判定复位（均已随流局部化）
     const reader = resp.body.getReader()
     const decoder = new TextDecoder('utf-8')
     let buffer = ''
@@ -1226,8 +1257,9 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
           // M4：授权请求记入时间线
           msg.timeline.push({ kind: 'confirm', tool: info.tool || '' })
           msg.content = msg.content || '请确认授权请求后继续。'
-          msg.segments = renderMessageSegments(msg, { final: true })
+          // 倒计时先启动再重建分段：分段重建会换掉卡片对象引用，回调按 token 找回
           startConfirmCountdown(msg.confirmCards[msg.confirmCards.length - 1])
+          msg.segments = renderMessageSegments(msg, { final: true })
           scrollToBottom()
         } catch { /* 解析失败不影响对话 */ }
       } else if (event === 'batch_confirm') {
@@ -1255,8 +1287,8 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
           }
           msg.timeline.push({ kind: 'confirm', tool: 'batch:' + (info.count || 0) })
           msg.content = msg.content || `本轮共 ${info.count || 0} 项写操作待授权，请在下方批量卡上一并确认。`
-          msg.segments = renderMessageSegments(msg, { final: true })
           startConfirmCountdown(msg.batchConfirmCard)
+          msg.segments = renderMessageSegments(msg, { final: true })
           scrollToBottom()
         } catch { /* 解析失败不影响对话 */ }
       } else if (event === 'tool_result') {
@@ -1281,13 +1313,16 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
         msg.segments = renderMessageSegments(msg, { final: true })
         scrollToBottom()
       } else if (event === 'done' || event === 'error') {
-        // 报错即本轮结束：置完成标志，关流后不再追加「回复传输中断」
-        if (event === 'error') doneReceived = true
+        // 正常 done 与 error 都是本轮结束：都要置完成标志，否则关流后会误追加「回复传输中断」
+        doneReceived = true
         // 收尾只做一次：报错后服务端会补发 done，再进这里会把错误文案之上的状态重复广播一遍
         if (turnEnded) return
         turnEnded = true
-        generating.value = false
-        emitState(false, true)
+        // 只有当前活动流才允许复位生成态，旧流收尾不能干扰已经启动的新续跑流
+        if (activeStream === streamCtx) {
+          generating.value = false
+          emitState(false, true)
+        }
         msg.pending = false
         stopReasonTimer(msg)
         msg._reasonSegOpen = false
@@ -1323,6 +1358,8 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
               msg.suspended = doneInfo.suspended === true
             }
           } catch { /* 兼容旧格式 [DONE]：没有轮次标识，续跑退回固定文案 */ }
+          // 建议追问改为单独接口按需拉取，不再让主 SSE 连接挂到追问生成结束
+          loadFollowUps(convId, msg)
         }
         // 流结束滚动定位：本轮有内联生成式卡片时滚到本轮第一张卡片，否则维持滚底
         if (event === 'done' && (msg.toolEvents || []).some((e) => e._inlineGen)) {
@@ -1360,8 +1397,10 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
       assistantMsg.segments = renderMessageSegments(assistantMsg, { final: true })
     }
   } catch (e) {
-    generating.value = false
-    emitState(false, true)
+    if (activeStream === streamCtx) {
+      generating.value = false
+      emitState(false, true)
+    }
     // A1：中断/异常时立即渲染已累积内容
     streamRenderer?.flush()
     if (e.name !== 'AbortError') {
@@ -1379,16 +1418,19 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
       }
     }
   } finally {
-    abortController = null
-    streamRenderer?.dispose()
-    streamRenderer = null
-    // 兜底复位：服务端超时/断网导致流关闭但 done/error 未到达时，
-    // generating 不复位会永久锁死输入框（send 守卫再也过不去）
-    if (generating.value) {
-      generating.value = false
-      emitState(false, true)
+    streamRenderer.dispose()
+    const isCurrent = activeStream === streamCtx
+    if (isCurrent) {
+      activeStream = null
+      // 兜底复位：服务端超时/断网导致流关闭但 done/error 未到达时，
+      // generating 不复位会永久锁死输入框（send 守卫再也过不去）
+      if (generating.value) {
+        generating.value = false
+        emitState(false, true)
+      }
     }
-    if (!generating.value) {
+    // 仅当前流收尾才处理暂存的续跑/书单回执，避免旧流 finally 干扰新流
+    if (isCurrent && !generating.value) {
       if (pendingConfirmContinue) {
         const next = pendingConfirmContinue
         pendingConfirmContinue = null
@@ -1417,10 +1459,10 @@ const sendInternal = async (content, { continuation, resumeTurnId } = {}) => {
 }
 
 const destroy = () => {
-  if (abortController) abortController.abort()
-  abortController = null
-  streamRenderer?.dispose()
-  streamRenderer = null
+  const stream = activeStream
+  activeStream = null
+  stream?.abortController?.abort()
+  stream?.streamRenderer?.dispose()
 }
 
 onBeforeUnmount(() => {

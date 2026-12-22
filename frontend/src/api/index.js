@@ -132,6 +132,8 @@ export const aiApi = {
   setPermissionMode: (id, mode) => post(`/ai/conversation/${id}/permission-mode?mode=${encodeURIComponent(mode)}`),
   // M10 会话待确认授权请求（对齐 ZCode pendingInteractions）：刷新/切页回来恢复等待确认的卡
   pendingInteractions: (id) => get(`/ai/conversation/${id}/pending`),
+  // 建议追问：done 后按需单独拉取，不占用主对话 SSE 连接
+  followUps: (id) => get(`/ai/conversation/${id}/followups`),
   // A2 消息分支：查询一轮对话的兄弟分支（编辑重发/重新生成的历史版本）；切换激活分支
   branchSiblings: (conversationId, messageId) => get(`/ai/message/${messageId}/branches`, { conversationId }),
   switchBranch: (conversationId, messageId, groupKey) =>
