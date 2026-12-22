@@ -27,4 +27,13 @@ class AiToolRegistryTest {
         assertThat(AiToolRegistry.alwaysRequiresConfirm(null)).isFalse();
         assertThat(AiToolRegistry.alwaysRequiresConfirm("queryBooks")).isFalse();
     }
+
+    @Test
+    @DisplayName("保存书单登记为写工具：走授权门禁；调整书单只改草稿不登记写工具")
+    void saveBookListDraftRequiresConfirmAndAdjustDoesNot() {
+        assertThat(AiToolRegistry.requiresConfirm("saveBookListDraft")).isTrue();
+        assertThat(AiToolRegistry.alwaysRequiresConfirm("saveBookListDraft")).isFalse();
+        assertThat(AiToolRegistry.requiresConfirm("adjustBookListDraft")).isFalse();
+        assertThat(AiToolRegistry.requiresConfirm("generateBookList")).isFalse();
+    }
 }

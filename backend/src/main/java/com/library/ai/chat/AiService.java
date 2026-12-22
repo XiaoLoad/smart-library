@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import com.library.user.mapper.UserMapper;
 import com.library.ai.confirm.AiBatchConfirmService;
 import com.library.ai.confirm.AiConfirmService;
+import com.library.ai.booklist.BookListDraftHistoryReader;
 import com.library.ai.model.AiConfig;
 import com.library.ai.model.AiModelFactory;
 import com.library.ai.prompt.AiPrompts;
@@ -40,6 +41,7 @@ import com.library.ai.tools.AiToolContext;
 import com.library.ai.tools.BaseLibraryTools;
 import com.library.ai.tools.CommonTools;
 import com.library.ai.tools.PermissionMode;
+import com.library.ai.tools.ReaderBookListTools;
 import com.library.ai.tools.ReaderTools;
 
 /**
@@ -229,6 +231,9 @@ public class AiService {
         // 1. 加载历史纯文本消息（优先读缓存；工具中间态不入 DB）。
         // 每轮渠道尝试由 RoundStarter 用 buildMemory(history) 重建记忆：失败的尝试可能已把 user 消息写入旧 memory
         List<com.library.ai.chat.entity.AiMessage> history = loadHistory(conversationId);
+        // 跨轮书单草稿定位：上一轮工具返回值不落库，从历史工具快照找回最近一份书单草稿，
+        // 注入系统提示词与书单工具（模型看不到 draftId 时也能继续调整/保存同一份草稿）
+        Long conversationDraftId = BookListDraftHistoryReader.latestDraftId(history, objectMapper);
 
         // 2. 落库用户消息并使缓存失效（下次请求重新加载完整历史）
         // M8：续跑轮的引导语加前缀落库——模型历史可见其上下文意图；
@@ -310,6 +315,9 @@ public class AiService {
         BaseLibraryTools roleTools = admin
                 ? new AdminTools(cu.getUserId(), cu.getUserType(), toolCtx)
                 : new ReaderTools(cu.getUserId(), cu.getUserType(), toolCtx);
+        // 书单工具独立成类，仅读者注册（管理员不开放书单功能，避免模型调用不存在的工具）
+        ReaderBookListTools bookListTools = admin
+                ? null : new ReaderBookListTools(cu.getUserId(), cu.getUserType(), toolCtx, conversationDraftId);
 
         // 称呼优先使用真实姓名（real_name），无姓名时兜底登录账号，再兜底"用户"
         User me = userMapper.selectById(cu.getUserId());
@@ -618,6 +626,16 @@ public class AiService {
         // 用户停止生成后，本轮尚未执行的工具调用在入口处拦下
         commonTools.setCancelChecker(turn::isCancelled);
         roleTools.setCancelChecker(turn::isCancelled);
+        if (bookListTools != null) {
+            bookListTools.setEventEmitter(emitterCb);
+            bookListTools.setConfirmHandler(confirmCb);
+            bookListTools.setBatchCollector(batchCb);
+            bookListTools.setPermissionMode(mode);
+            bookListTools.setCancelChecker(turn::isCancelled);
+        }
+        Object[] toolObjects = bookListTools == null
+                ? new Object[]{commonTools, roleTools}
+                : new Object[]{commonTools, roleTools, bookListTools};
 
         // 知识库：由模型按需调用 searchLibraryRules 检索（不再每轮无条件注入）。
         // 本轮的引用来源集中登记在这里：工具检索到新片段时推 rag 事件，本轮结束时随助手消息落库
@@ -894,7 +912,7 @@ public class AiService {
                         .streamingChatModel(model)
                         .chatMemory(roundMemory)
                         // 按角色注册工具：管理员工具（admin 开头）不会出现在读者的模型上下文中
-                        .tools(commonTools, roleTools)
+                        .tools(toolObjects)
                         // 幻觉工具名兜底：模型调用了当前角色工具清单中不存在的工具时（典型：管理员被
                         // 读者向 nextStep 引导去调 applyBorrow），不炸整轮对话，而是把「工具不存在」
                         // 作为规范 tool 结果回传，模型自我纠正后向用户解释——对齐 OpenAI Agents SDK
@@ -907,7 +925,8 @@ public class AiService {
                         // 工具循环上限：防止模型陷入死循环无限消耗 token，超限由 onError 转优雅降级。
                         // 用 maxToolCallingRoundTrips（1.15.0 起的新名）；maxSequentialToolsInvocations 已废弃。
                         .maxToolCallingRoundTrips(MAX_TOOL_ROUNDS)
-                        .systemMessageProvider(memoryId -> buildSystemPrompt(displayName, cu.getUserType(), mode));
+                        .systemMessageProvider(memoryId -> buildSystemPrompt(
+                                displayName, cu.getUserType(), mode, conversationDraftId));
                 LibraryAssistant assistant = serviceBuilder.build();
 
                 try {
@@ -1529,8 +1548,9 @@ public class AiService {
      * @param displayName 当前用户称呼（真实姓名，兜底登录账号；替换 {username}/{name} 占位符）
      * @param userType    当前用户类型（3=管理员，其余=读者），用于角色感知
      */
-    private String buildSystemPrompt(String displayName, Integer userType, PermissionMode mode) {
-        return aiPrompts.buildSystemPrompt(displayName, userType, mode);
+    private String buildSystemPrompt(String displayName, Integer userType, PermissionMode mode,
+                                     Long currentBookListDraftId) {
+        return aiPrompts.buildSystemPrompt(displayName, userType, mode, currentBookListDraftId);
     }
 
     /**

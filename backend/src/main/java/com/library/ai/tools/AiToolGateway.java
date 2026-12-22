@@ -16,6 +16,7 @@ import com.library.notify.service.NotificationService;
 import com.library.ops.service.StatsService;
 import com.library.recommend.service.RecommendService;
 import com.library.ai.booklist.BookListAiService;
+import com.library.booklist.service.BookListDraftService;
 import com.library.ai.booksearch.BookSearchService;
 import com.library.ai.analytics.AdminAnalyticsService;
 import com.library.security.CurrentUser;
@@ -51,6 +52,7 @@ public class AiToolGateway {
     @Autowired private BookListAiService bookListAiService;
     @Autowired private BookSearchService bookSearchService;
     @Autowired private AdminAnalyticsService adminAnalyticsService;
+    @Autowired private BookListDraftService bookListDraftService;
     @Autowired private ObjectMapper objectMapper;
 
     /** 构造工具依赖上下文 */
@@ -59,7 +61,8 @@ public class AiToolGateway {
                 borrowMapper, bookMapper, fineMapper, announcementMapper,
                 borrowLimitMapper, userMapper, categoryMapper, notificationMapper,
                 categoryService, borrowService, statsService, notificationService,
-                recommendService, bookListAiService, bookSearchService, adminAnalyticsService, objectMapper);
+                recommendService, bookListAiService, bookSearchService, adminAnalyticsService,
+                objectMapper, bookListDraftService);
     }
 
     /** 当前登录用户的类型（见 {@link UserType}，管理员为 {@link UserType#ADMIN}） */
@@ -110,6 +113,8 @@ public class AiToolGateway {
                 yield adminTools(userId).adminUrgeOverdueConfirmed(str(args.get("borrowNos")));
             }
             case "cancelMyBorrow" -> readerTools(userId).cancelMyBorrowConfirmed(str(args.get("borrowNo")));
+            case "saveBookListDraft" -> new ReaderBookListTools(userId, userType, buildToolContext())
+                    .saveBookListDraftConfirmed(longArg(args.get("draftId")), blankToNull(str(args.get("title"))));
             case "adminCancelPickup" -> {
                 if (!admin) throw new BusinessException(403, "仅管理员可取消借阅");
                 yield adminTools(userId).adminCancelPickupConfirmed(
@@ -126,5 +131,21 @@ public class AiToolGateway {
 
     private String blankToNull(String s) {
         return s == null || s.isBlank() ? null : s;
+    }
+
+    /** 授权参数可能经 JSON 反序列化成 Integer/String，统一转为 Long */
+    private Long longArg(Object o) {
+        if (o instanceof Number n) {
+            return n.longValue();
+        }
+        if (o == null) {
+            return null;
+        }
+        try {
+            String text = o.toString().trim();
+            return text.isEmpty() ? null : Long.parseLong(text);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }

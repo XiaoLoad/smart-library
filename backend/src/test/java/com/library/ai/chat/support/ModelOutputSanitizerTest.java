@@ -2,6 +2,7 @@ package com.library.ai.chat.support;
 
 import com.library.ai.tools.AdminTools;
 import com.library.ai.tools.CommonTools;
+import com.library.ai.tools.ReaderBookListTools;
 import com.library.ai.tools.ReaderTools;
 import dev.langchain4j.agent.tool.Tool;
 import org.junit.jupiter.api.DisplayName;
@@ -22,7 +23,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ModelOutputSanitizerTest {
 
     /** 对话里按角色注册的三个工具类（见 AiService#chat），与模型实际能调用的工具一致 */
-    private static final List<Class<?>> TOOL_CLASSES = List.of(CommonTools.class, ReaderTools.class, AdminTools.class);
+    private static final List<Class<?>> TOOL_CLASSES = List.of(
+            CommonTools.class, ReaderTools.class, ReaderBookListTools.class, AdminTools.class);
 
     /** 工具类上用 @Tool 登记的方法名（注解没有显式命名时，工具名就是方法名） */
     private static List<String> registeredToolNames() {

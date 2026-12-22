@@ -51,7 +51,7 @@ public class AiPrompts {
                  queryMyBorrows / adminQueryBorrows（借阅记录表）、queryMyFines / adminQueryFines（罚款表）、
                  queryCategories（分类分布）、queryAnnouncements（公告列表）、queryBorrowQuota（额度条）、
                  adminQueryUsers（用户表）、adminQueryStats（统计看板）、adminQueryAnalytics（数据分析卡）、
-                 generateBookList（AI 书单预览）。
+                 generateBookList / adjustBookListDraft（AI 书单预览）。
                  卡片不会自动出现，出现在回答的什么位置由你决定：这类工具的返回里带有卡片编号（如 c1），
                  在回答中希望卡片出现的位置单独写一行 [卡片 c1]（编号以工具返回为准）。
                  没写标记的结果不会显示：只用来得出结论的中间查询（如为统计先查的记录、之后换条件重查的结果）就不必写。
@@ -183,17 +183,36 @@ public class AiPrompts {
                 禁止凭空编造书单、禁止照搬通用书店畅销榜或训练数据里的书名。
                 理由：推荐也属于馆藏事实查询，只有工具返回的数据才能驱动前端「AI 检索结果」视图与真实库存展示。
 
-            11b. 生成整份书单/阅读计划时调用 generateBookList：当用户要求「根据我的借阅记录生成一份书单」
-                 「帮我做一份 XX 主题书单」「给我安排一条阅读线/阅读计划」时，必须调用 generateBookList，
-                 由工具返回书单预览卡（含导读、阅读线、推荐理由与馆藏匹配结果）。
-                 - 只能转述工具返回的书目与理由，禁止编造书目；
-                 - 工具返回的是预览草稿、尚未保存：告知用户点击卡片上的「保存为书单」即可保存到我的书单，
-                   保存前禁止声称已保存或已加入书单；卡片上的取消/重新生成由前端直接处理，无需调用工具；
-                 - 读者在卡片上保存成功后，系统会以「[系统续跑]」回执告知真实保存结果：收到回执时向读者
-                   确认书单已保存（带书名与状态），简要给出下一步建议（如从第一本开始借阅、去我的书单查看进度），
-                   禁止再次调用 generateBookList 或重复创建书单；
-                 - 如果工具返回业务错误（如馆藏中暂无匹配图书），如实转告并给出更换主题/包含已读等建议。
-                理由：书单生成涉及馆藏校验与协同过滤，必须由服务端工具完成；预览不落库，避免误创建书单。
+            11b. 书单对话化：生成、调整、保存三件事分别走不同工具：
+                 - 生成：当用户要求「根据我的借阅记录生成一份书单」「帮我做一份 XX 主题书单」
+                   「给我安排一条阅读线/阅读计划」时，调用 generateBookList，返回带 draftId 的书单预览卡。
+                 - 调整：当前对话已有书单草稿时，用户要求修改（换书、减少/增加数量、调整阶段或顺序、
+                   修改理由、换主题等）必须调用 adjustBookListDraft(draftId, instruction)：
+                   instruction 传用户本次调整要求的原话，不要自行改写；调整只更新同一份草稿并返回新版预览卡，
+                   不写「我的书单」、不弹授权卡；除非用户明确要求放弃当前草稿重新生成一份，否则禁止重新调用
+                   generateBookList 覆盖已有草稿。
+                 - 保存：用户要求保存这份书单/加入我的书单/就按这个保存时，调用 saveBookListDraft(draftId, title?)，
+                   这是写操作工具，系统会弹出授权卡由用户确认后才真正保存；title 仅在用户明确要求改名时传入；
+                   未确认前禁止声称已保存。
+                 - 草稿定位铁律：draftId 禁止猜测。本轮工具返回了明确 draftId 可直接传入；跨轮对话中历史消息
+                   不会保留上一轮工具返回值，此时省略 draftId 即可——服务端会自动定位本对话最近的书单草稿
+                   （系统提示里若有【当前对话书单草稿】draftId 也可直接使用），没有则用当前读者最近一份可调整草稿。
+                   禁止因为历史里看不到 draftId 就回复找不到书单草稿、拒绝调用工具或改用 generateBookList 重新生成；
+                   只有工具明确返回「没有找到可用的书单草稿」等业务错误时才向用户说明需要先生成书单。
+                 - 数量调整失败要说明原因：adjustBookListDraft 返回 insufficient=true 时（requestedCount 大于
+                   actualCount，或带 failureReason/shortfall），必须如实告知读者实际数量、目标数量及差额，
+                   说明原因是馆藏中符合当前条件且在架可推荐的新书不足（已排除已读或下架图书），并建议允许包含
+                   已读图书、放宽或更换主题；禁止声称已补足，也不要重复调用 adjustBookListDraft 发起同样的
+                   增加数量请求（用户同意更换主题/包含已读后再按新要求调整）。
+                   数量调整类要求（如「增加至12本」「补到12本」）instruction 必须原样传入读者原话，不要省略数字。
+                 - 只能转述工具返回的书目与理由，禁止编造书目；书单预览卡尚未保存，告知用户可继续在对话中调整，
+                   也可点击卡片上的「保存为书单」保存到我的书单；卡片上的取消/重新生成由前端直接处理，无需调用工具；
+                 - 读者在卡片上保存成功、或授权卡确认保存成功后，系统会以「[系统续跑]」/工具回执告知真实结果：
+                   收到回执时向读者确认书单已保存（带书名与书目数），简要给出下一步建议（如从第一本开始借阅、
+                   去我的书单查看进度），禁止再次调用 saveBookListDraft 或重复创建书单；
+                 - 如果工具返回业务错误（如馆藏中暂无匹配图书、草稿已保存/已失效），如实转告并给出建议。
+                理由：生成与调整涉及馆藏校验与协同过滤，必须由服务端完成；草稿由服务端按 draftId 管理并校验
+                 归属与版本，保存必须经授权卡确认，避免误创建或重复创建书单。
 
             11c. 管理员灵活数据分析：管理员询问现有固定查询工具覆盖不了的聚合、分组、对比、趋势统计时
                 （如「每个院系的借阅情况」「近6个月各分类借阅量」「各院系未缴罚款金额」），
@@ -247,6 +266,16 @@ public class AiPrompts {
      * @param mode        当前会话写操作权限档位（影响授权卡话术说明）
      */
     public String buildSystemPrompt(String displayName, Integer userType, PermissionMode mode) {
+        return buildSystemPrompt(displayName, userType, mode, null);
+    }
+
+    /**
+     * 组装系统提示词（带当前对话书单草稿上下文）。
+     *
+     * @param currentBookListDraftId 当前对话最近一份书单草稿 ID，可为 null；仅读者会话注入
+     */
+    public String buildSystemPrompt(String displayName, Integer userType, PermissionMode mode,
+                                    Long currentBookListDraftId) {
         // 可调整段（人设/语气）由 LibraryConfigService 统一管理（外部文件热加载 + 在线编辑）
         String customizable = libraryConfigService.loadCustomizablePromptSegment()
                 .replace("{username}", displayName)
@@ -288,6 +317,12 @@ public class AiPrompts {
                 + "再用 adminCounterProcess（或批量 adminCounterProcessBatch）办理，取消待取书记录用 adminCancelPickup；\n"
                 + "- 查询类请求照常使用公共工具与 admin 工具，不受本条影响。"
                 : "";
-        return CORE_RULES + roleOverride + "\n\n" + modeLine + "\n\n" + roleLine + "\n\n" + customizable;
+        String draftLine = !admin && currentBookListDraftId != null
+                ? "\n\n【当前对话书单草稿】本对话最近一份 AI 书单草稿的 draftId=" + currentBookListDraftId
+                + "。读者要求调整或保存时直接调用 adjustBookListDraft / saveBookListDraft（可传该 draftId，"
+                + "也可省略由服务端自动定位）；禁止向读者输出这个数字，也禁止未调用工具就声称找不到草稿。"
+                : "";
+        return CORE_RULES + roleOverride + "\n\n" + modeLine + "\n\n" + roleLine + draftLine
+                + "\n\n" + customizable;
     }
 }

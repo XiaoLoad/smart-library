@@ -1,5 +1,10 @@
 package com.library.ai.tools;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.library.booklist.dto.BookListDetailVo;
+import com.library.booklist.entity.BookListDraft;
+import com.library.booklist.service.BookListDraftService;
+import com.library.common.BookListDraftStatus;
 import com.library.borrow.entity.Borrow;
 import com.library.borrow.entity.Fine;
 import com.library.borrow.mapper.BorrowMapper;
@@ -27,7 +32,7 @@ class AuthCardContentTest {
 
     private static AiToolContext ctx(BorrowMapper borrowMapper, FineMapper fineMapper, UserMapper userMapper) {
         return new AiToolContext(borrowMapper, null, fineMapper, null, null, userMapper,
-                null, null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     private static Borrow borrow(String borrowNo, String bookTitle, String userName, Integer status) {
@@ -133,6 +138,127 @@ class AuthCardContentTest {
         assertThat(flatRows(rowsList.get(0))).containsExactly(
                 "借阅码=BR202612220003", "读者=李四", "当前状态=待取书", "取消原因=读者申请取消");
         assertThat(rowsList.get(0).toString()).doesNotContain("adminCancelPickup");
+    }
+
+    private static AiToolContext ctxWithDraft(BookListDraftService draftService) {
+        return new AiToolContext(null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, new ObjectMapper(), draftService);
+    }
+
+    private static BookListDraft draft(int status, String payload) {
+        BookListDraft draft = new BookListDraft();
+        draft.setId(88L);
+        draft.setUserId(10L);
+        draft.setStatus(status);
+        draft.setRevision(2);
+        draft.setPayload(payload);
+        return draft;
+    }
+
+    private static String draftPayload() {
+        return """
+                {"title":"科幻入门","description":"简介","guide":"## 导读","source":1,"total":2,
+                 "stages":[{"name":"阶段一","goal":"目标","items":[
+                   {"bookId":1,"title":"三体","reason":"硬科幻"},
+                   {"bookId":2,"title":"活着","reason":"现实题材"}
+                 ]}],
+                 "meta":{"strategyLabel":"主题语义召回","lastInstruction":"减少到2本"}}""";
+    }
+
+    @Test
+    @DisplayName("保存书单授权卡：标题带书名，明细列出标题/书目数/生成依据/最近调整，不出现函数名")
+    void saveBookListAuthCardShowsConcreteContent() {
+        BookListDraftService draftService = mock(BookListDraftService.class);
+        when(draftService.findOwned(10L, 88L)).thenReturn(draft(BookListDraftStatus.DRAFT, draftPayload()));
+        ReaderBookListTools tools = new ReaderBookListTools(10L, 2, ctxWithDraft(draftService));
+        tools.setPermissionMode(PermissionMode.CONFIRM);
+        List<String> titles = new ArrayList<>();
+        List<List<Map<String, String>>> rowsList = new ArrayList<>();
+        tools.setBatchCollector((toolName, title, rows, args) -> {
+            titles.add(title);
+            rowsList.add(rows);
+            return "c3";
+        });
+
+        tools.saveBookListDraft(88L, null);
+
+        assertThat(titles).containsExactly("保存书单《科幻入门》");
+        assertThat(flatRows(rowsList.get(0))).containsExactly(
+                "书单标题=科幻入门", "书目数量=2 本", "生成依据=主题语义召回",
+                "最近调整=减少到2本", "保存位置=我的书单");
+        assertThat(rowsList.get(0).toString()).doesNotContain("saveBookListDraft");
+    }
+
+    @Test
+    @DisplayName("保存书单确认执行：返回书单 ID/书目数/已读计入提示，供续跑与卡片同步")
+    void saveBookListConfirmedReturnsResult() {
+        BookListDraftService draftService = mock(BookListDraftService.class);
+        BookListDetailVo detail = new BookListDetailVo();
+        detail.setId(55L);
+        detail.setTitle("科幻入门");
+        detail.setTotalCount(2);
+        detail.setCompletedCount(1);
+        when(draftService.saveDraft(10L, 88L, "新标题", null)).thenReturn(detail);
+        ReaderBookListTools tools = new ReaderBookListTools(10L, 2, ctxWithDraft(draftService));
+
+        Map<String, Object> result = tools.saveBookListDraftConfirmed(88L, "新标题");
+
+        assertThat(result).containsEntry("success", true)
+                .containsEntry("draftId", 88L)
+                .containsEntry("listId", 55L)
+                .containsEntry("title", "科幻入门")
+                .containsEntry("totalCount", 2)
+                .containsEntry("completedCount", 1);
+        assertThat((String) result.get("message"))
+                .contains("已保存到我的书单").contains("《科幻入门》").contains("1 本你已读过");
+    }
+
+    @Test
+    @DisplayName("保存书单：草稿此前已保存时幂等返回，不弹授权卡")
+    void saveBookListAlreadySavedSkipsAuthCard() {
+        BookListDraftService draftService = mock(BookListDraftService.class);
+        BookListDraft saved = draft(BookListDraftStatus.SAVED, draftPayload());
+        saved.setSavedListId(55L);
+        when(draftService.findOwned(10L, 88L)).thenReturn(saved);
+        BookListDetailVo detail = new BookListDetailVo();
+        detail.setId(55L);
+        detail.setTitle("科幻入门");
+        detail.setTotalCount(2);
+        detail.setCompletedCount(0);
+        when(draftService.saveDraft(10L, 88L, null, null)).thenReturn(detail);
+        ReaderBookListTools tools = new ReaderBookListTools(10L, 2, ctxWithDraft(draftService));
+        List<String> collected = new ArrayList<>();
+        tools.setPermissionMode(PermissionMode.CONFIRM);
+        tools.setBatchCollector((toolName, title, rows, args) -> {
+            collected.add(toolName);
+            return "c1";
+        });
+
+        Map<String, Object> result = tools.saveBookListDraft(88L, null);
+
+        assertThat(collected).isEmpty();
+        assertThat(result).containsEntry("success", true).containsEntry("alreadySaved", true)
+                .containsEntry("listId", 55L);
+    }
+
+    @Test
+    @DisplayName("保存空书目草稿：发起授权前直接 400 拒绝，不弹空白授权卡")
+    void saveBookListEmptyDraftRejectedBeforeAuthCard() {
+        BookListDraftService draftService = mock(BookListDraftService.class);
+        when(draftService.findOwned(10L, 88L)).thenReturn(draft(BookListDraftStatus.DRAFT,
+                "{\"title\":\"空书单\",\"stages\":[{\"name\":\"阶段\",\"items\":[]}]}"));
+        ReaderBookListTools tools = new ReaderBookListTools(10L, 2, ctxWithDraft(draftService));
+        List<String> collected = new ArrayList<>();
+        tools.setPermissionMode(PermissionMode.CONFIRM);
+        tools.setBatchCollector((toolName, title, rows, args) -> {
+            collected.add(toolName);
+            return "c1";
+        });
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> tools.saveBookListDraft(88L, null))
+                .isInstanceOf(com.library.common.exception.BusinessException.class)
+                .hasMessageContaining("没有可保存的书目");
+        assertThat(collected).isEmpty();
     }
 
     @Test

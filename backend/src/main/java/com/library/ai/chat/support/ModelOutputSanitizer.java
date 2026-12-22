@@ -33,7 +33,7 @@ public final class ModelOutputSanitizer {
             "searchLibraryRules",
             // ReaderTools
             "queryMyBorrows", "queryMyFines", "queryBorrowQuota", "queryMyNotifications",
-            "recommendBooks", "generateBookList",
+            "recommendBooks", "generateBookList", "adjustBookListDraft", "saveBookListDraft",
             "applyBorrow", "renewMyBorrow", "requestReturn", "cancelMyBorrow",
             // AdminTools
             "adminQueryBorrows", "adminQueryFines", "adminQueryUsers", "adminQueryStats", "adminQueryAnalytics",
