@@ -1,5 +1,6 @@
 package com.library.ai.tools;
 
+import com.library.ai.booksearch.BookSearchResult;
 import com.library.book.entity.Announcement;
 import com.library.book.entity.Book;
 import com.library.book.entity.Category;
@@ -57,15 +58,20 @@ public class CommonTools extends BaseLibraryTools {
     }
 
     /**
-     * 按条件检索馆藏图书（最多 15 条）。
+     * 按关键词/分类精确检索馆藏图书（最多 15 条）。
      */
-    @Tool("按条件检索馆藏图书，最多返回 15 条。支持：关键词（匹配书名/作者/ISBN）、"
-            + "分类ID（来自 queryCategories，自动包含其全部子分类）、是否只看可借。"
-            + "三个参数均可省略；不传任何条件时返回最新入库图书。"
+    @Tool("按关键词/分类精确检索馆藏图书（书名/作者/ISBN/简介匹配），最多返回 15 条。"
+            + "当用户原话里出现明确可检索词——作者、书名、ISBN、技术词、学科/领域名词"
+            + "（如「刘慈欣」「余华 活着」「Python 入门」「机器学习」「人工智能」）时调用本工具；"
+            + "keyword 只传该词本身，多个关键词用空格分隔，不要传整句问话；"
+            + "「我想看机器学习类的相关图书」应传 keyword=\"机器学习\"；"
+            + "只有没有明确检索词的氛围/用途/情节描述或「类似某本书」的延伸推荐才改用 semanticSearchBooks。"
+            + "支持 categoryId（来自 queryCategories，自动包含全部子分类）与 availableOnly；"
+            + "三个参数均可省略，不传任何条件时返回最新入库图书。"
             + "返回字段含 description=图书内容简介，用户要求介绍/推荐某本书时应据此概述其内容；"
             + "用户表达借阅意图时，须记下目标书的 title 与 isbn，查询完成后立即调用 applyBorrow 一并传入"
             + "（确保借出的正是这一本），不要只复述书目信息就结束回复")
-    public Map<String, Object> queryBooks(@P("检索关键词：书名/作者/ISBN 片段，可省略") String keyword,
+    public Map<String, Object> queryBooks(@P("关键词：作者/书名/ISBN/技术词/学科领域词本身（如「刘慈欣」「余华 活着」「Python 入门」「机器学习」），多个关键词用空格分隔，可省略") String keyword,
                                           @P("分类ID，必须来自 queryCategories 返回的 id；传该ID自动包含所有子分类，可省略") Long categoryId,
                                           @P("是否只看当前可借的书：true=只看可借数量>0，false 或省略=全部") Boolean availableOnly) {
         String kw = blankToNull(keyword);
@@ -73,56 +79,86 @@ public class CommonTools extends BaseLibraryTools {
                 + (categoryId != null ? "，分类ID：" + categoryId : "")
                 + (Boolean.TRUE.equals(availableOnly) ? "，仅可借" : "");
         return withEvent("queryBooks", startDetail, v -> {
-            List<Long> categoryIds = null;
-            if (categoryId != null) {
-                categoryIds = ctx.categoryService.collectDescendantIds(categoryId);
+            BookSearchResult search = ctx.bookSearchService.searchByKeyword(kw, categoryId, availableOnly);
+            return bookSearchResult(search);
+        });
+    }
+
+    /**
+     * 按主题/类型/氛围语义检索馆藏图书（最多 15 条）。
+     */
+    @Tool("按主题/类型/氛围语义检索馆藏图书，最多返回 15 条。仅在用户用感受、用途、情节或「类似某本书」描述找书、"
+            + "没有明确可检索词时调用，如「适合通勤看的轻松短篇」「讲人工智能伦理的书」「我想看三体这个类型的书」；"
+            + "如果用户原话里有明确作者/书名/ISBN/技术词/学科领域名词（如「刘慈欣的书」「Python 入门」「机器学习类图书」），"
+            + "应改用 queryBooks 关键词检索。description 传用户完整自然语言描述，不要只传单个猜测关键词。"
+            + "支持 categoryId（来自 queryCategories，自动包含全部子分类）与 availableOnly。"
+            + "返回字段含 description=图书内容简介，用户要求介绍/推荐某本书时应据此概述其内容；"
+            + "用户表达借阅意图时，须记下目标书的 title 与 isbn，查询完成后立即调用 applyBorrow 一并传入"
+            + "（确保借出的正是这一本），不要只复述书目信息就结束回复")
+    public Map<String, Object> semanticSearchBooks(@P("找书意图的完整自然语言描述（如「类似三体的硬科幻」「讲人工智能伦理的书」）") String description,
+                                                   @P("分类ID，必须来自 queryCategories 返回的 id；传该ID自动包含所有子分类，可省略") Long categoryId,
+                                                   @P("是否只看当前可借的书：true=只看可借数量>0，false 或省略=全部") Boolean availableOnly) {
+        String desc = blankToNull(description);
+        String startDetail = "语义描述：" + (desc == null ? "无" : desc)
+                + (categoryId != null ? "，分类ID：" + categoryId : "")
+                + (Boolean.TRUE.equals(availableOnly) ? "，仅可借" : "");
+        return withEvent("semanticSearchBooks", startDetail, v -> {
+            if (desc == null) {
+                Map<String, Object> r = result(0, List.of());
+                r.put("message", "请传入找书主题描述；若用户明确提到作者/书名/ISBN/关键词，请改用 queryBooks 检索");
+                return r;
             }
-            List<Book> list = ctx.bookMapper.selectList(kw, categoryIds);
-            // 分类 ID → 名称映射，用于结果展示
-            Map<Long, String> cateNames = new LinkedHashMap<>();
-            for (Category c : ctx.categoryMapper.selectAll()) {
-                cateNames.put(c.getId(), c.getCategoryName());
+            if (!ctx.bookSearchService.semanticReady()) {
+                Map<String, Object> r = result(0, List.of());
+                r.put("message", "语义检索暂不可用，请改用 queryBooks 按作者/书名/ISBN/关键词检索");
+                return r;
             }
-            List<Book> filtered = new ArrayList<>();
-            for (Book b : list) {
-                if (Boolean.TRUE.equals(availableOnly)
-                        && (b.getAvailableCount() == null || b.getAvailableCount() <= 0)) {
-                    continue;
-                }
-                filtered.add(b);
+            BookSearchResult search = ctx.bookSearchService.searchSemantic(desc, categoryId, availableOnly);
+            Map<String, Object> r = bookSearchResult(search);
+            if (search.total() == 0) {
+                r.put("message", "未找到语义相关图书；若用户明确提到作者/书名/ISBN/关键词，请改用 queryBooks 检索");
             }
-            int limit = Math.min(filtered.size(), 15);
-            List<Map<String, Object>> items = new ArrayList<>();
-            for (int i = 0; i < limit; i++) {
-                Book b = filtered.get(i);
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("id", b.getId());
-                m.put("title", b.getTitle());
-                m.put("author", b.getAuthor());
-                m.put("publisher", b.getPublisher());
-                m.put("isbn", b.getIsbn());
-                m.put("category", b.getCategoryId() == null ? null : cateNames.get(b.getCategoryId()));
-                m.put("location", b.getLocation());
-                m.put("coverUrl", b.getCoverUrl());
-                m.put("description", b.getDescription());
-                m.put("availableCount", b.getAvailableCount());
-                m.put("totalCount", b.getTotalCount());
-                m.put("available", b.getAvailableCount() != null && b.getAvailableCount() > 0);
-                items.add(m);
-            }
-            Map<String, Object> r = result(filtered.size(), items);
-            // 下一步引导：用户若表达借阅意图，模型此刻应接着调用 applyBorrow，
-            // 而不是查到书就停下自问自答。工具结果是模型可见的信息，用它显式交代下一步。
-            // 按角色分版：管理员工具清单中没有 applyBorrow（读者工具），照搬读者引导会诱导模型
-            // 调用不存在的工具（触发框架幻觉工具名异常）；管理员代办理走柜台流程
-            r.put("nextStep", isAdmin()
-                    ? "管理员账号不可直接发起借阅。若读者想借阅其中某本，请告知其通过读者小程序办理；"
-                      + "如需代读者办理，先用 adminQueryUsers/adminQueryBorrows 核实后再调用 adminCounterProcess；"
-                      + "若用户只是想了解书目信息，直接回答即可。"
-                    : "若用户想借阅其中某本，请立即调用 applyBorrow 并传入该书的 title 与 isbn"
-                      + "（系统会弹出授权卡由用户确认）；若用户只是想了解书目信息，则直接回答即可。");
             return r;
         });
+    }
+
+    /**
+     * 图书检索结果统一映射：两条检索通道返回字段与卡片快照保持一致。
+     */
+    private Map<String, Object> bookSearchResult(BookSearchResult search) {
+        Map<Long, String> cateNames = new LinkedHashMap<>();
+        for (Category c : ctx.categoryMapper.selectAll()) {
+            cateNames.put(c.getId(), c.getCategoryName());
+        }
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (Book b : search.books()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", b.getId());
+            m.put("title", b.getTitle());
+            m.put("author", b.getAuthor());
+            m.put("publisher", b.getPublisher());
+            m.put("isbn", b.getIsbn());
+            m.put("category", b.getCategoryId() == null ? null : cateNames.get(b.getCategoryId()));
+            m.put("location", b.getLocation());
+            m.put("coverUrl", b.getCoverUrl());
+            m.put("description", b.getDescription());
+            m.put("availableCount", b.getAvailableCount());
+            m.put("totalCount", b.getTotalCount());
+            m.put("available", b.getAvailableCount() != null && b.getAvailableCount() > 0);
+            items.add(m);
+        }
+        Map<String, Object> r = result(search.total(), items);
+        // 下一步引导：用户若表达借阅意图，模型此刻应接着调用 applyBorrow，
+        // 而不是查到书就停下自问自答。工具结果是模型可见的信息，用它显式交代下一步。
+        // 按角色分版：管理员工具清单中没有 applyBorrow（读者工具），照搬读者引导会诱导模型
+        // 调用不存在的工具（触发框架幻觉工具名异常）；管理员代办理走柜台流程
+        r.put("nextStep", isAdmin()
+                ? "管理员账号不可直接发起借阅。若读者想借阅其中某本，请告知其通过读者小程序办理；"
+                  + "如需代读者办理，先用 adminQueryUsers/adminQueryBorrows 核实后再调用 adminCounterProcess；"
+                  + "若用户只是想了解书目信息，直接回答即可。"
+                : "若用户想借阅其中某本，请立即调用 applyBorrow 并传入该书的 title 与 isbn"
+                  + "（系统会弹出授权卡由用户确认）；若用户只是想了解书目信息，则直接回答即可。");
+        return r;
     }
 
     /**

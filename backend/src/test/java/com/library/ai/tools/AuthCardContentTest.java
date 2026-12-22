@@ -27,7 +27,7 @@ class AuthCardContentTest {
 
     private static AiToolContext ctx(BorrowMapper borrowMapper, FineMapper fineMapper, UserMapper userMapper) {
         return new AiToolContext(borrowMapper, null, fineMapper, null, null, userMapper,
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
     }
 
     private static Borrow borrow(String borrowNo, String bookTitle, String userName, Integer status) {

@@ -213,4 +213,11 @@ public class BookService {
         }
         return bookMapper.selectList(keyword.trim(), null).stream().limit(limit).toList();
     }
+
+    /**
+     * 在架图书列表（可按分类过滤），按入库倒序；供 AI 关键词/语义检索统一加载候选并打分。
+     */
+    public List<Book> listOnShelf(List<Long> categoryIds) {
+        return bookMapper.selectList(null, categoryIds);
+    }
 }

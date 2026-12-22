@@ -29,7 +29,8 @@ public final class ModelOutputSanitizer {
      */
     private static final List<String> TOOL_NAMES = List.of(
             // CommonTools：读者与管理员都注册
-            "queryCategories", "queryBooks", "queryHotBooks", "queryAnnouncements", "searchLibraryRules",
+            "queryCategories", "queryBooks", "semanticSearchBooks", "queryHotBooks", "queryAnnouncements",
+            "searchLibraryRules",
             // ReaderTools
             "queryMyBorrows", "queryMyFines", "queryBorrowQuota", "queryMyNotifications",
             "recommendBooks", "generateBookList",
