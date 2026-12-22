@@ -114,6 +114,8 @@ export const aiApi = {
   messageList: (conversationId, params) => get('/ai/message/list', { conversationId, ...(params || {}) }),
   createConversation: () => post('/ai/conversation/create'),
   deleteConversation: (id) => service.delete(`/ai/conversation/${id}`),
+  // 批量删除会话（侧栏管理模式多选）：整批删除，含他人会话时服务端整批拒绝
+  deleteConversations: (ids) => post('/ai/conversation/batch-delete', { ids }),
   // 停止生成：取消会话当前轮（未执行的工具调用不再执行、已弹出的授权卡作废、已生成部分落库并标记）。
   // 只断开 SSE 的话服务端会照常跑完，所以停止时必须调它
   cancelChat: (conversationId) => post('/ai/chat/cancel', { conversationId }),

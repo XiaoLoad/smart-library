@@ -27,6 +27,9 @@ import {
 /** provide/inject 键：页面壳创建一份逻辑，子组件按需取用 */
 export const AiChatKey = Symbol('ai-chat')
 
+/** 批量删除分片大小：与后端 AiBatchDeleteRequest 的 @Size(max = 100) 保持一致，改动需两端同步 */
+const BATCH_DELETE_CHUNK = 100
+
 export function useAiChat() {
   const route = useRoute()
   const router = useRouter()
@@ -492,6 +495,29 @@ export function useAiChat() {
     }
   }
 
+  /** 会话在前端的残留清理：断流、清缓存、清排队与待续跑（单删/批量删共用） */
+  const disposeConversationLocal = (id) => {
+    // 该会话仍有流在跑：先中断（删除后流已无意义，避免后台继续写已删会话的缓存）
+    streamingMap.get(id)?.abort()
+    streamingMap.delete(id)
+    streamCtxMap.delete(id)
+    convStates.delete(id)
+    cancelQueued(id)
+    deferredResume.delete(id)
+  }
+
+  /**
+   * 删除前停流：清理本地会话状态，并通知服务端取消仍在生成的轮次。
+   * 只断 SSE 时服务端会照常跑完并落库，会话删除后会撞 ai_messages 外键，
+   * 因此生成中的会话要先调 /ai/chat/cancel（失败不阻塞删除，由服务端删除时兜底取消）。
+   */
+  const stopConversationStreams = async (ids) => {
+    const active = ids.filter((id) => streamingMap.has(id))
+    ids.forEach(disposeConversationLocal)
+    if (!active.length) return
+    await Promise.allSettled(active.map((id) => aiApi.cancelChat(id)))
+  }
+
   const deleteConv = async (id) => {
     try {
       await ElMessageBox.confirm('删除这个对话？删除后无法恢复。', '删除对话', {
@@ -503,13 +529,7 @@ export function useAiChat() {
       return
     }
     try {
-      // 该会话仍有流在跑：先中断（删除后流已无意义，避免后台继续写已删会话的缓存）
-      streamingMap.get(id)?.abort()
-      streamingMap.delete(id)
-      streamCtxMap.delete(id)
-      convStates.delete(id)
-      cancelQueued(id)
-      deferredResume.delete(id)
+      await stopConversationStreams([id])
       await aiApi.deleteConversation(id)
       const idx = conversations.value.findIndex((c) => c.id === id)
       if (idx >= 0) conversations.value.splice(idx, 1)
@@ -522,6 +542,62 @@ export function useAiChat() {
       ElMessage.success('已删除')
     } catch (e) {
       ElMessage.error('删除失败')
+    }
+  }
+
+  /** 当前会话已被删掉时切到剩余第一条；没有剩余则回到空态 */
+  const reconcileCurrentConv = async () => {
+    if (currentConvId.value !== null && !conversations.value.some((c) => c.id === currentConvId.value)) {
+      currentConvId.value = null
+      if (conversations.value.length) {
+        await switchConv(conversations.value[0].id)
+      }
+    }
+  }
+
+  /**
+   * 批量删除会话（侧栏管理模式）：确认后按批分片提交（后端单次上限 100）。
+   * 每片先停流再删除并同步移除本地会话；当前会话被删时切到剩余第一条。
+   * 部分分片失败会如实提示已删除数量，未删除的会话与选择保留。
+   * @returns {Promise<boolean>} 是否全部删除成功（取消确认或失败返回 false）
+   */
+  const deleteConvs = async (ids) => {
+    const targets = [...new Set((ids || []).filter((id) => conversations.value.some((c) => c.id === id)))]
+    if (!targets.length) return false
+    const streamingCount = targets.filter((id) => streamingMap.has(id)).length
+    const tip = streamingCount > 0
+      ? `确定删除选中的 ${targets.length} 个对话？删除后无法恢复。其中 ${streamingCount} 个对话正在生成回复，删除会中断生成。`
+      : `确定删除选中的 ${targets.length} 个对话？删除后无法恢复。`
+    try {
+      await ElMessageBox.confirm(tip, '批量删除对话', {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+      })
+    } catch {
+      return false
+    }
+    let deleted = 0
+    try {
+      // 全选可能超过后端单次上限：分片提交，避免整批被 400 拒绝
+      for (let i = 0; i < targets.length; i += BATCH_DELETE_CHUNK) {
+        const chunk = targets.slice(i, i + BATCH_DELETE_CHUNK)
+        await stopConversationStreams(chunk)
+        await aiApi.deleteConversations(chunk)
+        const accepted = new Set(chunk)
+        conversations.value = conversations.value.filter((c) => !accepted.has(c.id))
+        deleted += chunk.length
+      }
+      await reconcileCurrentConv()
+      ElMessage.success(`已删除 ${deleted} 个对话`)
+      return true
+    } catch (e) {
+      await reconcileCurrentConv()
+      const msg = deleted > 0
+        ? `已删除 ${deleted} 个对话，其余 ${targets.length - deleted} 个删除失败`
+        : (e?.message || '删除失败')
+      ElMessage.error(msg)
+      return false
     }
   }
 
@@ -1601,6 +1677,7 @@ export function useAiChat() {
     newConv,
     switchConv,
     deleteConv,
+    deleteConvs,
     // 发送
     input,
     send,
