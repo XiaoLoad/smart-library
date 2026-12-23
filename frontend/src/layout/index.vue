@@ -237,20 +237,21 @@ const onToggleTheme = (e) => {
 /* 目次式菜单配置
  * 与路由结构解耦：容器路由已拍平（"用户管理>读者列表"这类单子项层级去除），
  * 按"藏书 / 借阅 / 服务 / 平台"四个心智分节组织，roles 控制可见性。
- * 角色码：1=教师 2=学生 3=管理员 */
-const ALL = [1, 2, 3]
+ * 角色码：1=教师 2=学生 3=管理员 4=超级管理（演示后门，权限同管理员） */
+const ALL = [1, 2, 3, 4]
+const ADMIN_ONLY = [3, 4]
 const MENU_SECTIONS = [
   { title: '', items: [
     { title: '概览', path: '/dashboard', icon: 'gauge', roles: ALL },
   ]},
   { title: '藏书', items: [
     { title: '馆藏图书', path: '/book/list', icon: 'book', roles: ALL },
-    { title: '图书分类', path: '/book/category', icon: 'tag', roles: [3] },
+    { title: '图书分类', path: '/book/category', icon: 'tag', roles: ADMIN_ONLY },
   ]},
   { title: '借阅', items: [
     { title: '借阅记录', path: '/borrow/list', icon: 'receipt', roles: ALL },
     { title: '罚款记录', path: '/borrow/fine', icon: 'coin', roles: ALL },
-    { title: '读者', path: '/user/list', icon: 'user', roles: [3] },
+    { title: '读者', path: '/user/list', icon: 'user', roles: ADMIN_ONLY },
   ]},
   { title: '服务', items: [
     { title: '我的书单', path: '/booklist', icon: 'bookmark', roles: [1, 2] },
@@ -260,10 +261,12 @@ const MENU_SECTIONS = [
     { title: '个人中心', path: '/profile', icon: 'user', roles: [1, 2] },
   ]},
   { title: '平台', items: [
-    { title: '知识库', path: '/knowledge/list', icon: 'knowledge', roles: [3] },
+    { title: '知识库', path: '/knowledge/list', icon: 'knowledge', roles: ADMIN_ONLY },
     // M6a：Agent 运行日志，展示工具序列与授权门禁触发情况
-    { title: 'Agent 日志', path: '/ai/trace', icon: 'cpu', roles: [3] },
-    { title: '系统设置', path: '/system/settings', icon: 'gear', roles: [3] },
+    { title: 'Agent 日志', path: '/ai/trace', icon: 'cpu', roles: ADMIN_ONLY },
+    { title: '系统设置', path: '/system/settings', icon: 'gear', roles: ADMIN_ONLY },
+    // 演示数据后门：仅超级管理可见
+    { title: '演示数据', path: '/demo/data', icon: 'beaker', roles: [4] },
   ]},
 ]
 

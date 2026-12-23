@@ -12,7 +12,8 @@ export const useUserStore = defineStore('user', {
     userType: (state) => state.user?.userType,
     isStudent: (state) => state.user?.userType === 2,
     isTeacher: (state) => state.user?.userType === 1,
-    isAdmin: (state) => state.user?.userType === 3,
+    // 管理侧口径：管理员（3）与超级管理（4，演示后门）均可操作管理端页面
+    isAdmin: (state) => state.user?.userType === 3 || state.user?.userType === 4,
   },
   actions: {
     async login({ username, password }) {

@@ -227,3 +227,16 @@ export const systemApi = {
   // 手动触发扫描可能批量发多封邮件，给更长超时
   triggerNotification: () => post('/system/notifications/trigger', {}, { timeout: 60000 }),
 }
+
+// 演示数据（仅超级管理）：造数与清理，后端同样只认 user_type=4
+export const demoApi = {
+  list: () => get('/ops/demo/list'),
+  seed: (data) => post('/ops/demo/seed', data),
+  remove: (id) => post('/ops/demo/remove', { id }),
+  clear: () => post('/ops/demo/clear'),
+  // 数据维护（真删业务数据，不限演示标记；危险操作，后端二次校验确认文案）
+  removeBorrow: (id) => post('/ops/demo/data/remove-borrow', { id }),
+  clearBorrows: (confirmText) => post('/ops/demo/data/clear-borrows', { confirmText }),
+  // 全部借阅记录（超管在数据维护区块用；超管走 isAdminLevel 也是全量口径）
+  borrowList: (params) => get('/borrow/list', params),
+}

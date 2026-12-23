@@ -317,7 +317,8 @@ const openEdit = (row) => {
     studentNo: row.studentNo || '', className: row.className || '', grade: row.grade || '',
     major: row.major || '', status: row.status,
   })
-  editingWasAdmin.value = row.userType === 3
+  // 管理侧身份（管理员/超级管理）不可降级，编辑对话框禁用类型切换
+  editingWasAdmin.value = row.userType === 3 || row.userType === 4
   userDialogVisible.value = true
 }
 

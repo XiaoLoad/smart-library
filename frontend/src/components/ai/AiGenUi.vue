@@ -281,9 +281,9 @@ const props = defineProps({
 
 const emit = defineEmits(['detail', 'borrow', 'saved', 'cancelled', 'regenerated'])
 
-/** 借阅入口仅读者可见：管理员（userType=3）不展示借阅按钮 */
+/** 借阅入口仅读者可见：管理侧（管理员/超级管理）不展示借阅按钮 */
 const userStore = useUserStore()
-const canBorrow = computed(() => userStore.userType !== 3)
+const canBorrow = computed(() => userStore.userType !== 3 && userStore.userType !== 4)
 
 /** 封面加载失败集合（key 为条目下标），失败后降级为书名首字封面 */
 const brokenCovers = reactive(new Set())

@@ -5,8 +5,10 @@ import { useUserStore } from "@/stores/user";
 
 const Layout = () => import('@/layout/index.vue')
 
-// 角色码：1=教师 2=学生 3=管理员
-const ALL_ROLES = [1, 2, 3]
+// 角色码：1=教师 2=学生 3=管理员 4=超级管理（演示后门，权限口径同管理员）
+const ALL_ROLES = [1, 2, 3, 4]
+// 仅管理侧可见的页面（管理员 + 超级管理）
+const ADMIN_ROLES = [3, 4]
 
 // 注：侧边栏菜单不再由 meta.icon/容器结构驱动，
 // 渲染结构统一由 layout/index.vue 的 MENU_SECTIONS 配置生成（分节 + 统一图标）
@@ -85,7 +87,7 @@ const routes = [
         path: 'category',
         name: 'BookCategory',
         component: () => import('@/views/book/category/index.vue'),
-        meta: { title: '图书分类', roles: [3], keepAlive: true },
+        meta: { title: '图书分类', roles: ADMIN_ROLES, keepAlive: true },
       },
     ],
   },
@@ -119,7 +121,7 @@ const routes = [
         path: 'list',
         name: 'UserList',
         component: () => import('@/views/user/list.vue'),
-        meta: { title: '读者', roles: [3], keepAlive: true },
+        meta: { title: '读者', roles: ADMIN_ROLES, keepAlive: true },
       },
     ],
   },
@@ -140,7 +142,7 @@ const routes = [
         path: 'trace',
         name: 'AiAgentTrace',
         component: () => import('@/views/ai/trace.vue'),
-        meta: { title: 'Agent 运行日志', roles: [3], keepAlive: true },
+        meta: { title: 'Agent 运行日志', roles: ADMIN_ROLES, keepAlive: true },
       },
     ],
   },
@@ -199,7 +201,7 @@ const routes = [
         path: 'list',
         name: 'KnowledgeList',
         component: () => import('@/views/knowledge/index.vue'),
-        meta: { title: '知识库', roles: [3], keepAlive: true },
+        meta: { title: '知识库', roles: ADMIN_ROLES, keepAlive: true },
       },
     ],
   },
@@ -213,7 +215,22 @@ const routes = [
         path: 'settings',
         name: 'SystemSettings',
         component: () => import('@/views/system/settings.vue'),
-        meta: { title: '系统设置', roles: [3] },
+        meta: { title: '系统设置', roles: ADMIN_ROLES },
+      },
+    ],
+  },
+  {
+    // 演示数据（后门）：造逾期/罚款等演示数据与整体清理，仅超级管理可进
+    path: '/demo',
+    component: Layout,
+    redirect: '/demo/data',
+    meta: { hidden: true },
+    children: [
+      {
+        path: 'data',
+        name: 'DemoData',
+        component: () => import('@/views/demo/index.vue'),
+        meta: { title: '演示数据', roles: [4], keepAlive: true },
       },
     ],
   },
