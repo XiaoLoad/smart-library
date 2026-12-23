@@ -484,11 +484,12 @@ export function useAiChat() {
   const newConv = async () => {
     try {
       const conv = await aiApi.createConversation()
+      conv.permissionMode = conv.permissionMode || 'confirm'
       conversations.value.unshift(conv)
       // 空状态预建：新会话无历史，直接展示空列表（切走再切回不重复拉取）
       stateOf(conv.id)
       currentConvId.value = conv.id
-      permMode.value = conv.permissionMode || 'confirm'
+      permMode.value = conv.permissionMode
       isAutoFollow.value = true
       showJumpBtn.value = false
     } catch (e) {
@@ -618,6 +619,7 @@ export function useAiChat() {
     if (!currentConvId.value) {
       try {
         const conv = await aiApi.createConversation()
+        conv.permissionMode = conv.permissionMode || 'confirm'
         conversations.value.unshift(conv)
         stateOf(conv.id)
         currentConvId.value = conv.id
@@ -629,6 +631,10 @@ export function useAiChat() {
     try {
       await aiApi.setPermissionMode(currentConvId.value, mode)
       permMode.value = mode
+      // 同步会话列表缓存：切走再切回时 activateConv 从列表恢复档位显示，
+      // 不同步会出现「界面显示逐笔确认、后端实际仍按批量授权执行」，且再点逐笔确认会被同值判断忽略
+      const convMeta = conversations.value.find((c) => c.id === currentConvId.value)
+      if (convMeta) convMeta.permissionMode = mode
       ElMessage.success(mode === 'confirm' ? '已切换为逐笔确认' : mode === 'batch' ? '已切换为批量授权' : '已切换为自动执行')
     } catch (e) {
       ElMessage.error(e?.message || '权限档位切换失败')
@@ -1061,11 +1067,12 @@ export function useAiChat() {
     if (convId === null || convId === undefined) {
       try {
         const conv = await aiApi.createConversation()
+        conv.permissionMode = conv.permissionMode || 'confirm'
         conversations.value.unshift(conv)
         stateOf(conv.id)
         convId = conv.id
         currentConvId.value = conv.id
-        permMode.value = conv.permissionMode || 'confirm'
+        permMode.value = conv.permissionMode
         isAutoFollow.value = true
       } catch (e) {
         ElMessage.error('创建会话失败')

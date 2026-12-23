@@ -102,6 +102,8 @@ public class AiSessionService {
         c.setTitle("新对话");
         c.setModel(cfg.model());
         c.setStatus(EnabledStatus.ENABLED);
+        // 显式写入默认档位：INSERT 带上该列后返回给前端的会话元数据不再缺 permissionMode
+        c.setPermissionMode(PermissionMode.CONFIRM.code());
         c.setCreateTime(LocalDateTime.now());
         conversationMapper.insert(c);
         return c;

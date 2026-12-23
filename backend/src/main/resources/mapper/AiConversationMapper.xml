@@ -23,8 +23,8 @@
     </select>
 
     <insert id="insert" parameterType="com.library.ai.chat.entity.AiConversation" useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO ai_conversations (user_id, title, model, status, create_time)
-        VALUES (#{userId}, #{title}, #{model}, #{status}, #{createTime})
+        INSERT INTO ai_conversations (user_id, title, model, status, permission_mode, create_time)
+        VALUES (#{userId}, #{title}, #{model}, #{status}, #{permissionMode}, #{createTime})
     </insert>
 
     <update id="updateTitle">
