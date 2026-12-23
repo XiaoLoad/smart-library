@@ -18,4 +18,7 @@ public class BookListAddItemsRequest {
     private List<@NotNull(message = "图书ID不能为空") Long> bookIds;
     @Schema(description = "目标阶段 ID；不传时加入第一个阶段")
     private Long stageId;
+    @Schema(description = "新增书目的推荐理由（可选，最多 200 字）")
+    @Size(max = BookListLimits.REASON_MAX_LEN, message = "推荐理由不能超过200字")
+    private String reason;
 }

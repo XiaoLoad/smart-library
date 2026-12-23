@@ -81,8 +81,9 @@ public class ReaderBookListTools extends BaseLibraryTools {
      */
     @Tool("根据读者的要求调整当前 AI 书单草稿（换书、增删数量、调整阅读线阶段/顺序、修改推荐理由或主题）。"
             + "用于读者在生成书单预览后提出修改要求，如「减少到5本」「第二阶段换成入门书」「把《三体》换掉」等。"
-            + "draftId 可省略（推荐）：省略或传入的 ID 不属于本人时，服务端会自动定位本对话最近 / 读者最近一份可调整的草稿；"
-            + "只有本轮工具返回了明确 draftId 时才传入，禁止猜测数字 ID，也禁止因为历史里看不到 draftId 就说找不到草稿或拒绝调用。"
+            + "draftId 可省略：省略时服务端只会定位本对话最近的书单草稿，不会跨会话回退旧草稿；"
+            + "传入不属于本人的 draftId 会返回 404。只有本轮/历史快照里有明确 draftId 时才传入，禁止猜测数字 ID；"
+            + "本对话没有草稿时请先 generateBookList，或改用已保存书单管理工具。"
             + "instruction 传读者本次调整要求的原话，不要自行改写或省略关键约束。"
             + "只调整草稿并返回更新后的书单预览卡片（同一 draftId 的新版本），不会保存到我的书单，无需授权；"
             + "调整后只能转述工具返回的书目与理由，禁止编造；禁止把读者原话或检索标签写进书单简介、导读或推荐理由；不要声称已保存。")
@@ -149,8 +150,9 @@ public class ReaderBookListTools extends BaseLibraryTools {
     @Tool("【保存书单·写操作】把当前 AI 书单草稿保存到读者的「我的书单」。"
             + "当读者明确要求保存这份书单/把书单加入我的书单/就按这个保存时调用；"
             + "系统会在执行前弹出授权卡，由读者点击确认后才真正保存——无需先向读者索要确认，直接调用即可。"
-            + "draftId 可省略（推荐）：省略或传入的 ID 不属于本人时，服务端会自动定位本对话最近 / 读者最近一份可调整的草稿；"
-            + "只有本轮工具返回了明确 draftId 时才传入，禁止猜测数字 ID，也禁止因为历史里看不到 draftId 就声称找不到草稿。"
+            + "draftId 可省略：省略时服务端只会定位本对话最近的书单草稿，不会跨会话回退旧草稿；"
+            + "传入不属于本人的 draftId 会返回 404。只有本轮/历史快照里有明确 draftId 时才传入，禁止猜测数字 ID。"
+            + "如果要保存/修改的是「我的书单」里已保存的书单，本工具不适用，请改用已保存书单管理工具。"
             + "保存的是服务端该草稿的最新版本。title 可省略，仅在读者明确要求给书单改名时传入。"
             + "未收到成功回执前禁止声称已保存；成功返回后向读者确认书单已保存并给出下一步建议。")
     public Map<String, Object> saveBookListDraft(
@@ -192,19 +194,22 @@ public class ReaderBookListTools extends BaseLibraryTools {
      * 解析顺序保证「保存这份书单」「再减少一本」等跨轮指令能继续命中同一份草稿。
      */
     private BookListDraft resolveDraft(Long requestedDraftId) {
-        BookListDraft explicit = ctx.bookListDraftService.findOwned(userId, requestedDraftId);
-        if (explicit != null) {
+        // 显式传了 draftId 就只认这一个：不属于本人直接 404，不静默回退到别的草稿（避免误改其他书单/旧草稿）
+        if (requestedDraftId != null) {
+            BookListDraft explicit = ctx.bookListDraftService.findOwned(userId, requestedDraftId);
+            if (explicit == null) {
+                throw new BusinessException(404, "书单草稿不存在或无权访问");
+            }
             return explicit;
         }
+        // 省略 draftId 时只在本对话历史快照指向的草稿里定位；不再跨会话回退「读者最近一份草稿」，
+        // 否则用户让修改已保存书单时，adjustBookListDraft 会误改昨天遗留的无关旧草稿并返回成功
         BookListDraft conversationDraft = ctx.bookListDraftService.findOwned(userId, conversationDraftId);
         if (conversationDraft != null && !isSuperseded(conversationDraft)) {
             return conversationDraft;
         }
-        BookListDraft latestActive = ctx.bookListDraftService.findLatestActive(userId);
-        if (latestActive != null) {
-            return latestActive;
-        }
-        throw new BusinessException(400, "没有找到可用的书单草稿，请先生成一份书单或重新生成后再操作");
+        throw new BusinessException(400, "当前对话没有可用的书单草稿；生成书单请调用 generateBookList；"
+                + "修改或保存「我的书单」里的已保存书单，请先调用 listMyBookLists / getMyBookListDetail 后使用已保存书单管理工具");
     }
 
     private boolean isSuperseded(BookListDraft draft) {
@@ -224,7 +229,7 @@ public class ReaderBookListTools extends BaseLibraryTools {
                 userId, draftId, normalizeTitleArg(title), null);
         Map<String, Object> m = buildSaveResult(detail, draftId, false);
         m.put("nextAction", "书单已真实保存到读者的「我的书单」。请向读者确认书单已保存（带书名与书目数），"
-                + "简要说明下一步可做什么（如从阅读线第一本开始借阅、进入「我的书单」查看阅读进度）；"
+                + "简要说明下一步可做什么（如可直接说查看/修改这份已保存书单、借阅书单里的书）；"
                 + "不要再次调用 saveBookListDraft 重复保存。");
         return m;
     }

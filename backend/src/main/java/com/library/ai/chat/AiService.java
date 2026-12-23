@@ -43,6 +43,8 @@ import com.library.ai.tools.BaseLibraryTools;
 import com.library.ai.tools.CommonTools;
 import com.library.ai.tools.PermissionMode;
 import com.library.ai.tools.ReaderBookListTools;
+import com.library.ai.tools.ReaderSavedBookListEditTools;
+import com.library.ai.tools.ReaderSavedBookListTools;
 import com.library.ai.tools.ReaderTools;
 
 /**
@@ -342,6 +344,11 @@ public class AiService {
         // 书单工具独立成类，仅读者注册（管理员不开放书单功能，避免模型调用不存在的工具）
         ReaderBookListTools bookListTools = admin
                 ? null : new ReaderBookListTools(cu.getUserId(), cu.getUserType(), toolCtx, conversationDraftId);
+        // 已保存书单（我的书单）的读取与编辑工具：与草稿工具分开，仅读者注册，管理员不暴露书单能力
+        ReaderSavedBookListTools savedBookListTools = admin
+                ? null : new ReaderSavedBookListTools(cu.getUserId(), cu.getUserType(), toolCtx);
+        ReaderSavedBookListEditTools savedBookListEditTools = admin
+                ? null : new ReaderSavedBookListEditTools(cu.getUserId(), cu.getUserType(), toolCtx);
 
         // 称呼优先使用真实姓名（real_name），无姓名时兜底登录账号，再兜底"用户"
         User me = userMapper.selectById(cu.getUserId());
@@ -651,15 +658,18 @@ public class AiService {
         commonTools.setCancelChecker(turn::isCancelled);
         roleTools.setCancelChecker(turn::isCancelled);
         if (bookListTools != null) {
-            bookListTools.setEventEmitter(emitterCb);
-            bookListTools.setConfirmHandler(confirmCb);
-            bookListTools.setBatchCollector(batchCb);
-            bookListTools.setPermissionMode(mode);
-            bookListTools.setCancelChecker(turn::isCancelled);
+            for (BaseLibraryTools extra : new BaseLibraryTools[]{
+                    bookListTools, savedBookListTools, savedBookListEditTools}) {
+                extra.setEventEmitter(emitterCb);
+                extra.setConfirmHandler(confirmCb);
+                extra.setBatchCollector(batchCb);
+                extra.setPermissionMode(mode);
+                extra.setCancelChecker(turn::isCancelled);
+            }
         }
         Object[] toolObjects = bookListTools == null
                 ? new Object[]{commonTools, roleTools}
-                : new Object[]{commonTools, roleTools, bookListTools};
+                : new Object[]{commonTools, roleTools, bookListTools, savedBookListTools, savedBookListEditTools};
 
         // 知识库：由模型按需调用 searchLibraryRules 检索（不再每轮无条件注入）。
         // 本轮的引用来源集中登记在这里：工具检索到新片段时推 rag 事件，本轮结束时随助手消息落库

@@ -52,6 +52,9 @@ public interface BookListMapper {
     int updateItemStageAndOrder(@Param("id") Long id, @Param("booklistId") Long booklistId,
                                 @Param("stageId") Long stageId, @Param("sortOrder") int sortOrder);
 
+    int updateItemReason(@Param("id") Long id, @Param("booklistId") Long booklistId,
+                         @Param("reason") String reason);
+
     int deleteItem(@Param("id") Long id, @Param("booklistId") Long booklistId);
 
     int countByListId(@Param("listId") Long listId);

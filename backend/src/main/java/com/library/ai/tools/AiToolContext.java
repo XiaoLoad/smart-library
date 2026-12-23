@@ -12,6 +12,8 @@ import com.library.user.mapper.UserMapper;
 import com.library.recommend.service.RecommendService;
 import com.library.ai.booklist.BookListAiService;
 import com.library.booklist.service.BookListDraftService;
+import com.library.booklist.service.BookListManageService;
+import com.library.booklist.service.BookListService;
 import com.library.ai.booksearch.BookSearchService;
 import com.library.ai.analytics.AdminAnalyticsService;
 import com.library.notify.service.NotificationService;
@@ -46,6 +48,8 @@ public class AiToolContext {
     public final AdminAnalyticsService adminAnalyticsService;
     public final ObjectMapper objectMapper;
     public final BookListDraftService bookListDraftService;
+    public final BookListService bookListService;
+    public final BookListManageService bookListManageService;
 
     public AiToolContext(BorrowMapper borrowMapper,
                          BookMapper bookMapper,
@@ -64,7 +68,9 @@ public class AiToolContext {
                          BookSearchService bookSearchService,
                          AdminAnalyticsService adminAnalyticsService,
                          ObjectMapper objectMapper,
-                         BookListDraftService bookListDraftService) {
+                         BookListDraftService bookListDraftService,
+                         BookListService bookListService,
+                         BookListManageService bookListManageService) {
         this.borrowMapper = borrowMapper;
         this.bookMapper = bookMapper;
         this.fineMapper = fineMapper;
@@ -83,5 +89,7 @@ public class AiToolContext {
         this.adminAnalyticsService = adminAnalyticsService;
         this.objectMapper = objectMapper;
         this.bookListDraftService = bookListDraftService;
+        this.bookListService = bookListService;
+        this.bookListManageService = bookListManageService;
     }
 }

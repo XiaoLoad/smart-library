@@ -124,6 +124,12 @@
         WHERE id = #{id} AND booklist_id = #{booklistId}
     </update>
 
+    <update id="updateItemReason">
+        UPDATE booklist_items
+        SET reason = #{reason}
+        WHERE id = #{id} AND booklist_id = #{booklistId}
+    </update>
+
     <delete id="deleteItem">
         DELETE FROM booklist_items WHERE id = #{id} AND booklist_id = #{booklistId}
     </delete>

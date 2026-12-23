@@ -21,6 +21,7 @@ import com.library.common.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
@@ -155,6 +156,33 @@ class BookListServiceTest {
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("已下架");
         verify(mapper, never()).insertItemIgnore(any());
+    }
+
+    @Test
+    @DisplayName("批量添加：传入 reason 时写入新增条目；超过单次上限时拒绝")
+    void addItemsUsesReasonAndRejectsTooMany() {
+        when(mapper.selectById(LIST_ID)).thenReturn(ownedList());
+        when(mapper.selectItemsByListId(LIST_ID)).thenReturn(List.of());
+        when(mapper.selectStagesByListId(LIST_ID)).thenReturn(List.of(stage()));
+        when(bookService.getByIds(anyList())).thenReturn(List.of(book(5, 1)));
+        when(mapper.insertItemIgnore(any())).thenReturn(1);
+        when(borrowService.listByUser(USER_ID)).thenReturn(List.of());
+        BookListAddItemsRequest req = new BookListAddItemsRequest();
+        req.setBookIds(List.of(5L));
+        req.setReason("  推荐理由  ");
+
+        service.addItems(USER_ID, LIST_ID, req);
+
+        ArgumentCaptor<BookListItem> captor = ArgumentCaptor.forClass(BookListItem.class);
+        verify(mapper).insertItemIgnore(captor.capture());
+        assertThat(captor.getValue().getReason()).isEqualTo("推荐理由");
+        assertThat(captor.getValue().getStageId()).isEqualTo(STAGE_ID);
+
+        BookListAddItemsRequest tooMany = new BookListAddItemsRequest();
+        tooMany.setBookIds(java.util.stream.LongStream.rangeClosed(1, 21).boxed().toList());
+        assertThatThrownBy(() -> service.addItems(USER_ID, LIST_ID, tooMany))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("最多添加");
     }
 
     @Test

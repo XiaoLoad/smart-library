@@ -17,6 +17,8 @@ import com.library.ops.service.StatsService;
 import com.library.recommend.service.RecommendService;
 import com.library.ai.booklist.BookListAiService;
 import com.library.booklist.service.BookListDraftService;
+import com.library.booklist.service.BookListManageService;
+import com.library.booklist.service.BookListService;
 import com.library.ai.booksearch.BookSearchService;
 import com.library.ai.analytics.AdminAnalyticsService;
 import com.library.security.CurrentUser;
@@ -53,6 +55,8 @@ public class AiToolGateway {
     @Autowired private BookSearchService bookSearchService;
     @Autowired private AdminAnalyticsService adminAnalyticsService;
     @Autowired private BookListDraftService bookListDraftService;
+    @Autowired private BookListService bookListService;
+    @Autowired private BookListManageService bookListManageService;
     @Autowired private ObjectMapper objectMapper;
 
     /** 构造工具依赖上下文 */
@@ -62,7 +66,7 @@ public class AiToolGateway {
                 borrowLimitMapper, userMapper, categoryMapper, notificationMapper,
                 categoryService, borrowService, statsService, notificationService,
                 recommendService, bookListAiService, bookSearchService, adminAnalyticsService,
-                objectMapper, bookListDraftService);
+                objectMapper, bookListDraftService, bookListService, bookListManageService);
     }
 
     /** 当前登录用户的类型（见 {@link UserType}，管理员为 {@link UserType#ADMIN}） */
@@ -115,6 +119,23 @@ public class AiToolGateway {
             case "cancelMyBorrow" -> readerTools(userId).cancelMyBorrowConfirmed(str(args.get("borrowNo")));
             case "saveBookListDraft" -> new ReaderBookListTools(userId, userType, buildToolContext())
                     .saveBookListDraftConfirmed(longArg(args.get("draftId")), blankToNull(str(args.get("title"))));
+            case "updateBookListInfo" -> savedBookListEditTools(userId).updateBookListInfoConfirmed(
+                    longArg(args.get("listId")), nullableStr(args.get("title")),
+                    nullableStr(args.get("description")), nullableStr(args.get("guide")));
+            case "updateBookListStage" -> savedBookListEditTools(userId).updateBookListStageConfirmed(
+                    longArg(args.get("listId")), longArg(args.get("stageId")),
+                    nullableStr(args.get("name")), nullableStr(args.get("goal")));
+            case "addBookListItems" -> savedBookListEditTools(userId).addBookListItemsConfirmed(
+                    longArg(args.get("listId")), str(args.get("bookIds")),
+                    longArg(args.get("stageId")), nullableStr(args.get("reason")));
+            case "updateBookListItem" -> savedBookListEditTools(userId).updateBookListItemConfirmed(
+                    longArg(args.get("listId")), longArg(args.get("itemId")),
+                    nullableStr(args.get("reason")), longArg(args.get("targetStageId")),
+                    integerArg(args.get("position")));
+            case "removeBookListItem" -> savedBookListEditTools(userId).removeBookListItemConfirmed(
+                    longArg(args.get("listId")), longArg(args.get("itemId")));
+            case "deleteBookList" -> savedBookListEditTools(userId).deleteBookListConfirmed(
+                    longArg(args.get("listId")));
             case "adminCancelPickup" -> {
                 if (!admin) throw new BusinessException(403, "仅管理员可取消借阅");
                 yield adminTools(userId).adminCancelPickupConfirmed(
@@ -125,8 +146,32 @@ public class AiToolGateway {
         };
     }
 
+    private ReaderSavedBookListEditTools savedBookListEditTools(Long userId) {
+        return new ReaderSavedBookListEditTools(userId, currentUserType(), buildToolContext());
+    }
+
     private String str(Object o) {
         return o == null ? "" : o.toString();
+    }
+
+    /** 可空字符串参数：null 表示未传（保持原值/不改），空串保留为「清空」语义 */
+    private String nullableStr(Object o) {
+        return o == null ? null : o.toString();
+    }
+
+    private Integer integerArg(Object o) {
+        if (o instanceof Number n) {
+            return n.intValue();
+        }
+        if (o == null) {
+            return null;
+        }
+        try {
+            String text = o.toString().trim();
+            return text.isEmpty() ? null : Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private String blankToNull(String s) {

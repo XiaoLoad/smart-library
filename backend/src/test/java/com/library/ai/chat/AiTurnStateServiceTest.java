@@ -254,7 +254,10 @@ class AiTurnStateServiceTest {
                 msg(3L, "assistant", RECEIPT_CANCELLED),
                 msg(4L, "assistant", AiTurnStateService.RECEIPT_PREFIX + " 写操作已完成执行。工具：x；结果：失败。"),
                 msg(5L, "user", "不是回执"))))
-                .contains("共 4 项，成功 2 项，取消 1 项，失败 1 项").contains("逐项列出单号汇总");
+                .contains("共 4 项，成功 2 项，取消 1 项，失败 1 项")
+                .contains("逐项列出单号汇总")
+                .contains("尚未发起的写操作")
+                .contains("不要要求用户再说「继续」");
 
         assertThat(AiTurnStateService.buildGuide(List.of(msg(1L, "assistant", RECEIPT_CANCELLED))))
                 .contains("已被用户全部取消")

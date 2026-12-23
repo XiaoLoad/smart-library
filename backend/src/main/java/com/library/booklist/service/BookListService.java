@@ -143,6 +143,13 @@ public class BookListService {
     @Transactional
     public BookListAddResultVo addItems(Long userId, Long listId, BookListAddItemsRequest req) {
         requireOwned(listId, userId);
+        if (req == null || req.getBookIds() == null || req.getBookIds().isEmpty()) {
+            throw new BusinessException(400, "请提供要添加的图书");
+        }
+        // Service 也是 AI 工具的直连入口，不经过 Controller @Valid，批量上限必须在这里兜底
+        if (req.getBookIds().size() > BookListLimits.MAX_ADD_BATCH) {
+            throw new BusinessException(400, "一次最多添加 " + BookListLimits.MAX_ADD_BATCH + " 本图书");
+        }
         List<BookListItem> existing = bookListMapper.selectItemsByListId(listId);
         Set<Long> existingBookIds = new HashSet<>();
         for (BookListItem item : existing) {
@@ -172,7 +179,7 @@ public class BookListService {
             item.setStageId(targetStage.getId());
             item.setBookId(bookId);
             item.setSortOrder(nextOrder);
-            item.setReason("");
+            item.setReason(trimToEmpty(req.getReason()));
             if (bookListMapper.insertItemIgnore(item) > 0) {
                 nextOrder++;
                 addedIds.add(bookId);

@@ -227,7 +227,9 @@ public class BookListAiService {
     private void requireAdjustable(BookListDraft draft) {
         int status = draft.getStatus() == null ? BookListDraftStatus.DRAFT : draft.getStatus();
         if (status == BookListDraftStatus.SAVED) {
-            throw new BusinessException(400, "该书单草稿已保存，如需修改请到「我的书单」操作或重新生成");
+            throw new BusinessException(400, "该书单草稿已保存为正式书单，不能再按草稿调整；"
+                    + "如需修改已保存书单，请先调用 listMyBookLists / getMyBookListDetail 查看，"
+                    + "再使用 updateBookListInfo 等已保存书单工具");
         }
         if (status == BookListDraftStatus.SUPERSEDED) {
             throw new BusinessException(400, "该书单草稿已失效，请重新生成后再调整");

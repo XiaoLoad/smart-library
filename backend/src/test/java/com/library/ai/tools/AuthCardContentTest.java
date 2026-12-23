@@ -32,7 +32,7 @@ class AuthCardContentTest {
 
     private static AiToolContext ctx(BorrowMapper borrowMapper, FineMapper fineMapper, UserMapper userMapper) {
         return new AiToolContext(borrowMapper, null, fineMapper, null, null, userMapper,
-                null, null, null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     private static Borrow borrow(String borrowNo, String bookTitle, String userName, Integer status) {
@@ -142,7 +142,7 @@ class AuthCardContentTest {
 
     private static AiToolContext ctxWithDraft(BookListDraftService draftService) {
         return new AiToolContext(null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null, new ObjectMapper(), draftService);
+                null, null, null, null, null, null, null, null, new ObjectMapper(), draftService, null, null);
     }
 
     private static BookListDraft draft(int status, String payload) {

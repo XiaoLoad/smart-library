@@ -387,6 +387,7 @@ public abstract class BaseLibraryTools {
             Map.entry("queryHotBooks", "rank_list"),
             Map.entry("recommendBooks", "book_grid"),
             Map.entry("generateBookList", "booklist_preview"), Map.entry("adjustBookListDraft", "booklist_preview"),
+            Map.entry("listMyBookLists", "booklist_summary"), Map.entry("getMyBookListDetail", "booklist_saved"),
             Map.entry("queryBorrowQuota", "quota_bar"),
             Map.entry("queryMyBorrows", "borrow_table"),
             Map.entry("queryMyFines", "fine_table"),
@@ -425,7 +426,7 @@ public abstract class BaseLibraryTools {
             }
             // 生成式 UI 工具（带可视化 type）一律豁免全局 600 截断——
             // 截断会破坏 JSON，前端解析失败后卡片降级为折叠 JSON 视图，一级内联失效
-            if (genType != null) maxLen = "stats_dashboard".equals(genType) ? DASHBOARD_SNAPSHOT_MAX_LEN : GEN_UI_SNAPSHOT_MAX_LEN;
+            if (genType != null) maxLen = "stats_dashboard".equals(genType) ? DASHBOARD_SNAPSHOT_MAX_LEN : "booklist_saved".equals(genType) ? 24000 : GEN_UI_SNAPSHOT_MAX_LEN; // booklist_saved 最多 50 本+封面，独立放宽到 24000，截断会破坏 JSON
             if (r instanceof Map<?, ?> m && "analytics_result".equals(genType)) toSerialize = com.library.ai.analytics.AnalyticsSnapshotBuilder.build(m, maxLen, ctx.objectMapper);
             else if (r instanceof Map<?, ?> m && m.get("items") instanceof List<?> list) {
                 boolean fullList = isBookSearchTool(toolName) || "queryHotBooks".equals(toolName);

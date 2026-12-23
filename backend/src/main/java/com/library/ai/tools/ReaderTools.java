@@ -170,8 +170,8 @@ public class ReaderTools extends BaseLibraryTools {
      */
     @Tool("【借阅申请·写操作】当用户表达借阅/借书意图时，应调用本工具提交借阅申请。"
             + "系统会在执行前弹出授权卡，由用户在卡片上确认后才真正生效——你无需先向用户索要确认，直接调用即可。"
-            + "bookTitle 必须是用户要借的书名（来自 queryBooks 返回的 title）；"
-            + "若 queryBooks 结果含 isbn，务必一并传入——ISBN 唯一，能精确定位书目，可避免同名多版本借错。"
+            + "bookTitle 必须是用户要借的书名（来自 queryBooks 返回的 title，或已保存书单详情 getMyBookListDetail 里的 title）；"
+            + "若查询结果含 isbn，务必一并传入——ISBN 唯一，能精确定位书目，可避免同名多版本借错。"
             + "只传书名且匹配到多本时不会办理，而是返回 candidates 候选清单，"
             + "此时必须把候选书目念给用户、让用户选定，再以选定的书名重新调用，禁止自行挑选。"
             + "用户存在逾期未还、额度用满、或该书已在借（待取书/借阅中/逾期/待确认归还）时，"

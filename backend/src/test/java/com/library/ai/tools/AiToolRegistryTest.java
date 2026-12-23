@@ -36,4 +36,20 @@ class AiToolRegistryTest {
         assertThat(AiToolRegistry.requiresConfirm("adjustBookListDraft")).isFalse();
         assertThat(AiToolRegistry.requiresConfirm("generateBookList")).isFalse();
     }
+
+    @Test
+    @DisplayName("已保存书单写工具全部登记为写工具；书单查询工具不登记")
+    void savedBookListToolsRegistration() {
+        assertThat(AiToolRegistry.WRITE_TOOLS).contains(
+                "updateBookListInfo", "updateBookListStage", "addBookListItems",
+                "updateBookListItem", "removeBookListItem", "deleteBookList");
+        assertThat(AiToolRegistry.requiresConfirm("updateBookListInfo")).isTrue();
+        assertThat(AiToolRegistry.requiresConfirm("updateBookListStage")).isTrue();
+        assertThat(AiToolRegistry.requiresConfirm("addBookListItems")).isTrue();
+        assertThat(AiToolRegistry.requiresConfirm("updateBookListItem")).isTrue();
+        assertThat(AiToolRegistry.requiresConfirm("removeBookListItem")).isTrue();
+        assertThat(AiToolRegistry.requiresConfirm("deleteBookList")).isTrue();
+        assertThat(AiToolRegistry.requiresConfirm("listMyBookLists")).isFalse();
+        assertThat(AiToolRegistry.requiresConfirm("getMyBookListDetail")).isFalse();
+    }
 }
