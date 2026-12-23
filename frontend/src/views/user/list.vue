@@ -318,7 +318,7 @@ const openEdit = (row) => {
     major: row.major || '', status: row.status,
   })
   // 管理侧身份（管理员/超级管理）不可降级，编辑对话框禁用类型切换
-  editingWasAdmin.value = row.userType === 3 || row.userType === 4
+  editingWasAdmin.value = row.userType >= 3
   userDialogVisible.value = true
 }
 
