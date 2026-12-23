@@ -198,24 +198,45 @@ const entryStore = useBookEntryStore()
 const aiFloatRef = ref(null)
 
 /* 详情页返回 → 悬浮球会话恢复（方案 A 闭环）：
- * 详情页「返回来源」对悬浮球来源执行 router.back 回跳转前页面，
- * 此处监听路由离开详情页的时机：来源是悬浮球时自动展开面板并恢复会话。
- * AI 助手页来源无需处理——chat 页 keep-alive，onActivated 天然恢复。 */
+ * 图书详情与书单详情共用入口来源记忆：来源是悬浮球时，离开详情页回到来源页后自动展开面板并恢复会话；
+ * AI 助手页来源无需处理——chat 页 keep-alive，onActivated 天然恢复。
+ * 详情页之间的嵌套跳转（书单详情 ↔ 图书详情）不清理来源：书单→图书时暂存，返回书单时恢复。 */
+const isDetailRoute = (name) => name === 'BookDetail' || name === 'BookListDetail'
 let lastDetailSource = null
+let lastPanelConvId = null
 router.afterEach((to, from) => {
-  if (from.name === 'BookDetail') {
-    lastDetailSource = entryStore.fromName
-    // 来源消费完即清理，避免残留影响下次进入详情的来源判定
-    if (lastDetailSource) entryStore.leave()
-  } else if (to.name === 'BookDetail') {
-    lastDetailSource = null
+  if (!isDetailRoute(from.name)) {
+    if (isDetailRoute(to.name)) {
+      lastDetailSource = null
+      lastPanelConvId = null
+    }
+    return
   }
+  // 从书单详情进图书详情后返回书单详情：恢复进入图书详情前暂存的入口来源（AI 助手/悬浮球/无）
+  if (from.name === 'BookDetail' && to.name === 'BookListDetail'
+      && entryStore.fromName === ENTRY_SOURCES.BOOKLIST) {
+    entryStore.restoreBooklistEntry()
+    lastDetailSource = null
+    lastPanelConvId = null
+    return
+  }
+  // 详情页之间跳转：新入口已由跳转方 enter() 显式登记，不清理也不触发悬浮球恢复
+  if (isDetailRoute(to.name)) {
+    return
+  }
+  // 离开详情页到普通页面：消费入口来源并记录，来源为悬浮球时在到达后展开面板
+  lastDetailSource = entryStore.fromName
+  lastPanelConvId = entryStore.aiPanelConvId
+  if (lastDetailSource) entryStore.leave()
 })
 watch(() => route.name, (name) => {
-  if (name !== 'BookDetail' && lastDetailSource === ENTRY_SOURCES.AI_PANEL) {
-    lastDetailSource = null
-    aiFloatRef.value?.reopen?.(entryStore.aiPanelConvId)
-    entryStore.leave()
+  if (isDetailRoute(name)) return
+  const source = lastDetailSource
+  const convId = lastPanelConvId
+  lastDetailSource = null
+  lastPanelConvId = null
+  if (source === ENTRY_SOURCES.AI_PANEL) {
+    aiFloatRef.value?.reopen?.(convId)
   }
 })
 

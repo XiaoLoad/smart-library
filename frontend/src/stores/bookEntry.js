@@ -35,6 +35,8 @@ export const useBookEntryStore = defineStore('bookEntry', {
     fromPath: null,
     /** 悬浮球来源：跳转前所在面板会话 id，返回后自动展开面板并恢复该会话 */
     aiPanelConvId: null,
+    /** 书单详情 → 图书详情时暂存的上一级来源（返回书单详情后恢复，避免丢失 AI 助手/悬浮球原入口） */
+    booklistParent: null,
   }),
   getters: {
     /** 是否从书架列表进入（GSAP 书籍转场的既有路径） */
@@ -72,11 +74,26 @@ export const useBookEntryStore = defineStore('bookEntry', {
       this.fromPath = fromPath || null
       this.aiPanelConvId = aiPanelConvId || null
     },
+    /** 从书单详情点进图书详情前暂存当前入口来源（无来源时也占位清空，返回后回退默认） */
+    stashBooklistEntry() {
+      this.booklistParent = this.fromName
+        ? { fromName: this.fromName, fromPath: this.fromPath, aiPanelConvId: this.aiPanelConvId }
+        : null
+    },
+    /** 从图书详情返回书单详情：恢复进入图书详情前的入口来源 */
+    restoreBooklistEntry() {
+      const parent = this.booklistParent
+      this.booklistParent = null
+      this.fromName = parent?.fromName || null
+      this.fromPath = parent?.fromPath || null
+      this.aiPanelConvId = parent?.aiPanelConvId || null
+    },
     /** 离开详情页后清除，避免下一次进入残留旧来源 */
     leave() {
       this.fromName = null
       this.fromPath = null
       this.aiPanelConvId = null
+      this.booklistParent = null
     },
   },
 })

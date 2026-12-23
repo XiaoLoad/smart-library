@@ -23,7 +23,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useBookEntryStore } from '@/stores/bookEntry'
+import { useBookEntryStore, AI_ENTRY_SOURCES } from '@/stores/bookEntry'
 
 const route = useRoute()
 const router = useRouter()
@@ -37,9 +37,11 @@ const items = computed(() => {
   const meta = route.meta || {}
   const crumbs = meta.crumbs
   if (Array.isArray(crumbs) && crumbs.length) {
-    // 详情页：二级 crumb 用来源记忆覆盖默认书架项；
+    // 详情页：二级 crumb 用来源记忆覆盖默认项（图书详情默认馆藏图书；书单详情仅 AI 来源时覆盖，
+    // 从「我的书单」进入或无来源仍显示默认「我的书单」）；
     // 悬浮球来源 crumb 的 title 由路由 meta 动态解析（见下方解析逻辑）
     const isDetail = route.name === 'BookDetail'
+      || (route.name === 'BookListDetail' && AI_ENTRY_SOURCES.has(entryStore.fromName))
     const mapped = crumbs.map((c, i) => {
       if (isDetail && i === 0) {
         const from = entryStore.crumb

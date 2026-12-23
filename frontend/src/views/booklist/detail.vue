@@ -2,7 +2,7 @@
   <div class="page bl-detail-page">
     <div class="bl-topbar">
       <button type="button" class="bl-back" @click="goBack">
-        <span aria-hidden="true">←</span> 我的书单
+        <span aria-hidden="true">←</span> {{ backLabel }}
       </button>
       <div v-if="detail" class="bl-top-actions">
         <el-button size="small" @click="openEdit">编辑</el-button>
@@ -22,7 +22,7 @@
     <div v-else-if="!detail" class="bl-state">
       <span class="bl-state-mark">∅</span>
       <p>书单不存在，或你无权查看</p>
-      <el-button text type="primary" @click="goBack">返回我的书单</el-button>
+      <el-button text type="primary" @click="goBack">{{ fallbackBackLabel }}</el-button>
     </div>
 
     <template v-else>
@@ -106,7 +106,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Loading } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { bookListApi, borrowApi } from '@/api'
-import { useBookEntryStore, ENTRY_SOURCES } from '@/stores/bookEntry'
+import { useBookEntryStore, ENTRY_SOURCES, AI_ENTRY_SOURCES } from '@/stores/bookEntry'
 import BookListHero from './components/BookListHero.vue'
 import BookListGuide from './components/BookListGuide.vue'
 import ReadingLine from './components/ReadingLine.vue'
@@ -171,7 +171,37 @@ const loadDetail = async () => {
   }
 }
 
-const goBack = () => router.push('/booklist')
+// AI 来源（AI 助手页 / 悬浮球面板）打开本页时返回原路；从「我的书单」进入或直进仍回书单列表
+const fromAi = computed(() => AI_ENTRY_SOURCES.has(entryStore.fromName))
+const sourceTitle = computed(() => {
+  if (!fromAi.value) return ''
+  const from = entryStore.crumb
+  if (from.title) return from.title
+  if (entryStore.fromPath) {
+    const target = router.resolve(entryStore.fromPath)
+    const crumbs = target.meta?.crumbs
+    const last = Array.isArray(crumbs) && crumbs.length ? crumbs[crumbs.length - 1] : null
+    return last?.title || target.meta?.title || '原页面'
+  }
+  return 'AI 助手'
+})
+const backLabel = computed(() => (fromAi.value ? `返回${sourceTitle.value}` : '我的书单'))
+const fallbackBackLabel = computed(() => (fromAi.value ? backLabel.value : '返回我的书单'))
+
+const goBack = () => {
+  if (fromAi.value) {
+    // 有历史栈走 router.back() 原路返回（保留 AI 会话/页面状态）；无历史栈回退到登记的来源路径，
+    // 由布局在离开详情页后按 AI_PANEL 来源自动展开悬浮球面板
+    if (window.history.state?.back) {
+      router.back()
+      return
+    }
+    router.push(entryStore.fromPath || '/ai/chat')
+    return
+  }
+  entryStore.leave()
+  router.push('/booklist')
+}
 
 const openEdit = () => {
   editVisible.value = true
@@ -193,6 +223,8 @@ const openPicker = (stageId) => {
 
 const openBook = (item) => {
   if (!item?.bookId || !detail.value?.id) return
+  // 暂存当前入口来源（可能是 AI 助手/悬浮球），从图书详情返回本书单详情时恢复
+  entryStore.stashBooklistEntry()
   entryStore.enter({
     fromName: ENTRY_SOURCES.BOOKLIST,
     fromPath: `/booklist/${detail.value.id}`,
@@ -292,6 +324,8 @@ const removeList = async () => {
   try {
     await bookListApi.remove(detail.value.id)
     ElMessage.success('书单已删除')
+    // 删除后主动去书单列表，不是原路返回：清掉本次入口来源，避免 AI_PANEL 来源被误判为返回而弹出悬浮球
+    entryStore.leave()
     router.push('/booklist')
   } catch {
     // 拦截器已提示

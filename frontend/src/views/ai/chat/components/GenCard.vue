@@ -12,6 +12,7 @@
       @detail="openBookDetail"
       @borrow="borrowFromCard"
       @saved="onBookListSaved"
+      @open="openBookList"
     />
   </section>
 </template>
@@ -28,7 +29,7 @@ const props = defineProps({
 })
 
 const chat = inject(AiChatKey)
-const { openBookDetail, borrowFromCard, onBookListSaved } = chat
+const { openBookDetail, openBookList, borrowFromCard, onBookListSaved } = chat
 
 // 合并视图带 _mergedData（多卡去重后的快照），否则取原快照
 const snapshot = computed(() => parseSnapshot(props.card._mergedData || props.card.data))

@@ -158,7 +158,6 @@
 
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { bookListApi } from '@/api'
 import {
@@ -177,9 +176,8 @@ import {
 const props = defineProps({
   snapshot: { type: Object, required: true },
 })
-const emit = defineEmits(['detail', 'saved', 'cancelled', 'regenerated'])
+const emit = defineEmits(['detail', 'saved', 'cancelled', 'regenerated', 'open'])
 
-const router = useRouter()
 const brokenCovers = reactive(new Set())
 const guideOpen = ref(false)
 const saving = ref(false)
@@ -311,7 +309,7 @@ const save = async () => {
 }
 
 const goSaved = () => {
-  if (savedId.value != null) router.push(`/booklist/${savedId.value}`)
+  if (savedId.value != null) emit('open', savedId.value)
 }
 </script>
 

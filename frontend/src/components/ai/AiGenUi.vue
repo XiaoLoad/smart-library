@@ -259,6 +259,16 @@
       @saved="emit('saved', $event)"
       @cancelled="emit('cancelled')"
       @regenerated="emit('regenerated', $event)"
+      @open="emit('open', $event)"
+    />
+
+    <!-- 已保存书单（我的书单）：列表摘要 / 详情 + 进度 + 借阅入口 -->
+    <SavedBookListCard
+      v-else-if="type === 'booklist_summary' || type === 'booklist_saved'"
+      :snapshot="snapshot"
+      @detail="openDetail"
+      @borrow="emitBorrow"
+      @open="emit('open', $event)"
     />
 
     <!-- 兜底：JSON 展开视图（与原有行为一致） -->
@@ -273,13 +283,14 @@ import { computed, ref, reactive, onBeforeUnmount } from 'vue'
 import { useUserStore } from '@/stores/user'
 import AiStatsCharts from './AiStatsCharts.vue'
 import BookListDraftCard from './BookListDraftCard.vue'
+import SavedBookListCard from './SavedBookListCard.vue'
 
 const props = defineProps({
   // 快照对象（后端 tool 事件 data 解析后的结果）
   snapshot: { type: Object, default: null },
 })
 
-const emit = defineEmits(['detail', 'borrow', 'saved', 'cancelled', 'regenerated'])
+const emit = defineEmits(['detail', 'borrow', 'saved', 'cancelled', 'regenerated', 'open'])
 
 /** 借阅入口仅读者可见：管理侧（管理员/超级管理）不展示借阅按钮 */
 const userStore = useUserStore()

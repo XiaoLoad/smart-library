@@ -1017,6 +1017,13 @@ export function useAiChat() {
     router.push(`/book/detail/${b.id}`)
   }
 
+  /** AI 书单卡 → 书单详情：登记 AI 助手来源，书单详情页的面包屑与返回按钮可原路返回本页 */
+  const openBookList = (id) => {
+    if (id == null) return
+    entryStore.enter({ fromName: ENTRY_SOURCES.AI_ASSISTANT, fromPath: route.fullPath })
+    router.push(`/booklist/${id}`)
+  }
+
   /**
    * AI 书单卡片保存成功回执：以系统续跑身份把真实保存结果带回对话上下文，
    * 让模型向读者确认已保存并给出下一步建议；不伪造用户气泡（沿用授权续跑同一机制）。
@@ -1745,6 +1752,7 @@ export function useAiChat() {
     streamingMap,
     // 图书卡与 AI 书单卡
     openBookDetail,
+    openBookList,
     borrowFromCard,
     onBookListSaved,
     // 文案

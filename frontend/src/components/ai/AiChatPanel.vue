@@ -123,6 +123,7 @@
                     @detail="openBookDetail"
                     @borrow="borrowFromCard"
                     @saved="onBookListSaved"
+                    @open="openBookList"
                   />
                 </div>
               </template>
@@ -244,6 +245,14 @@ const TOOL_LABELS = {
   generateBookList: '生成推荐书单',
   adjustBookListDraft: '调整推荐书单',
   saveBookListDraft: '保存书单',
+  listMyBookLists: '查看我的书单',
+  getMyBookListDetail: '查看书单详情',
+  updateBookListInfo: '修改书单信息',
+  updateBookListStage: '修改书单阶段',
+  addBookListItems: '添加书单图书',
+  updateBookListItem: '调整书单书目',
+  removeBookListItem: '移除书单图书',
+  deleteBookList: '删除书单',
   applyBorrow: '提交借阅申请',
   renewMyBorrow: '续借图书',
   requestReturn: '申请归还图书',
@@ -890,6 +899,17 @@ const openBookDetail = (b) => {
     aiPanelConvId: currentConvId,
   })
   router.push(`/book/detail/${b.id}`)
+}
+
+/** AI 书单卡 → 书单详情：登记悬浮球来源（含跳转前所在页面与会话 id），返回时回原页面并展开面板 */
+const openBookList = (id) => {
+  if (id == null) return
+  entryStore.enter({
+    fromName: ENTRY_SOURCES.AI_PANEL,
+    fromPath: route.fullPath,
+    aiPanelConvId: currentConvId,
+  })
+  router.push(`/booklist/${id}`)
 }
 
 // 面板流式串行：若卡片在模型收尾正文结束前被保存，先把回执暂存，流结束后自动续跑
