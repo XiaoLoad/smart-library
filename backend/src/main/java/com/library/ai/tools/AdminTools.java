@@ -140,8 +140,8 @@ public class AdminTools extends BaseLibraryTools {
             List<User> list = ctx.userMapper.selectList(blankToNull(keyword));
             List<Map<String, Object>> items = new ArrayList<>();
             for (User u : list) {
-                // 仅返回读者（教师/学生），排除管理员
-                if (u.getUserType() == null || u.getUserType() == UserType.ADMIN) {
+                // 仅返回读者（教师/学生），排除管理侧（管理员/超级管理）
+                if (u.getUserType() == null || UserType.isAdminLevel(u.getUserType())) {
                     continue;
                 }
                 if (items.size() >= 15) {
@@ -226,7 +226,7 @@ public class AdminTools extends BaseLibraryTools {
             + "回答时只总结查询结论与口径说明，不要逐行复述表格。")
     public Map<String, Object> adminQueryAnalytics(
             @P("管理员的数据分析问题，尽量包含统计指标、分组维度、时间范围，如「每个院系的借阅情况」") String question) {
-        if (userType == null || userType != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(userType)) {
             throw new BusinessException(403, "仅管理员可使用数据分析");
         }
         String q = blankToNull(question);

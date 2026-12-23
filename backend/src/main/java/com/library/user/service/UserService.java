@@ -3,6 +3,7 @@ package com.library.user.service;
 import com.library.common.EnabledStatus;
 import com.library.common.UserType;
 import com.library.common.exception.BusinessException;
+import com.library.security.CurrentUser;
 import com.library.user.dto.UserAddRequest;
 import com.library.user.dto.UserProfileUpdateRequest;
 import com.library.user.dto.UserUpdateRequest;
@@ -13,6 +14,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 用户服务
@@ -27,7 +29,14 @@ public class UserService {
     private BCryptPasswordEncoder passwordEncoder;
 
     private static final Map<Integer, String> ROLE_NAMES = Map.of(
-            UserType.TEACHER, "教师", UserType.STUDENT, "学生", UserType.ADMIN, "管理员");
+            UserType.TEACHER, "教师", UserType.STUDENT, "学生", UserType.ADMIN, "管理员", UserType.SUPER_ADMIN, "超级管理");
+
+    /**
+     * 读者管理接口允许写入的用户类型。超级管理（4）是演示后门身份，
+     * 只能由启动初始化器按环境变量创建，不接受接口创建或提权，避免管理员借此绕过超管边界。
+     */
+    private static final Set<Integer> WRITABLE_USER_TYPES =
+            Set.of(UserType.TEACHER, UserType.STUDENT, UserType.ADMIN);
 
     /**
      * 新增用户
@@ -35,6 +44,10 @@ public class UserService {
     public User add(UserAddRequest req) {
         if (userMapper.selectByUsername(req.getUsername()) != null) {
             throw new BusinessException("用户名已存在");
+        }
+        // 只允许写入教师/学生/管理员；超级管理（4）等非法类型一律拒绝
+        if (req.getUserType() == null || !WRITABLE_USER_TYPES.contains(req.getUserType())) {
+            throw new BusinessException(400, "非法的用户类型");
         }
         User user = new User();
         user.setUsername(req.getUsername());
@@ -73,8 +86,19 @@ public class UserService {
         if (user == null) {
             throw new BusinessException("用户不存在");
         }
+        // 超级管理（演示后门）账号只能由超管本人维护：管理员不可按 ID 编辑或禁用它
+        if (user.getUserType() != null && user.getUserType() == UserType.SUPER_ADMIN) {
+            CurrentUser cu = CurrentUser.get();
+            if (cu == null || cu.getUserType() == null || cu.getUserType() != UserType.SUPER_ADMIN) {
+                throw new BusinessException(403, "仅超级管理可修改该账号");
+            }
+        }
         if (req.getUserType() != null && req.getUserType() != user.getUserType()) {
-            if (user.getUserType() != null && user.getUserType() == UserType.ADMIN) {
+            // 目标类型也必须在白名单内：禁止把读者改成超级管理（后门提权），或写成未知类型
+            if (!WRITABLE_USER_TYPES.contains(req.getUserType())) {
+                throw new BusinessException(400, "非法的用户类型");
+            }
+            if (UserType.isAdminLevel(user.getUserType())) {
                 throw new BusinessException(400, "管理员身份不可修改，无法将管理员降级为教师/学生");
             }
             user.setUserType(req.getUserType());

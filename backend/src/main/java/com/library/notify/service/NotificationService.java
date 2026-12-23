@@ -202,7 +202,7 @@ public class NotificationService {
      */
     public UrgeResultVo urgeReturn(List<String> borrowNos) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             throw new BusinessException(403, "仅管理员可催还");
         }
         return urgeReturn(borrowNos, cu.getUserId());

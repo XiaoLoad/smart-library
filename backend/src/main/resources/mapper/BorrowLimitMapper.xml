@@ -6,8 +6,9 @@
         SELECT * FROM borrow_limits WHERE user_type = #{userType}
     </select>
 
+    <!-- 只返回读者身份（教师/学生）：超级管理（user_type=4）的 0 额度占位行不对外展示 -->
     <select id="selectAll" resultType="com.library.borrow.entity.BorrowLimit">
-        SELECT * FROM borrow_limits ORDER BY user_type
+        SELECT * FROM borrow_limits WHERE user_type IN (1, 2) ORDER BY user_type
     </select>
 
     <insert id="upsert" parameterType="com.library.borrow.entity.BorrowLimit">

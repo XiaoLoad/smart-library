@@ -18,10 +18,14 @@
     <select id="selectList" resultType="com.library.user.entity.User">
         SELECT * FROM users
         <where>
+            <!-- 关键词条件必须用括号包住：否则 OR 优先级会让 username 命中绕过 user_type 过滤 -->
             <if test="keyword != null and keyword != ''">
-                username LIKE CONCAT('%', #{keyword}, '%')
-                OR real_name LIKE CONCAT('%', #{keyword}, '%')
+                (username LIKE CONCAT('%', #{keyword}, '%')
+                 OR real_name LIKE CONCAT('%', #{keyword}, '%'))
             </if>
+            <!-- 读者名录只列读者：管理侧（管理员/超级管理）不在列表展示，
+                 超级管理属演示后门账号，更不应出现在可编辑名单里 -->
+            AND user_type IN (1, 2)
         </where>
         ORDER BY create_time DESC
     </select>

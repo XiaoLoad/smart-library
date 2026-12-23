@@ -82,7 +82,7 @@ public class AiSessionService {
         if (!target.code().equalsIgnoreCase(mode == null ? "" : mode.trim())) {
             throw new BusinessException(400, "未知权限档位：" + mode + "（可选 confirm/batch/auto）");
         }
-        if (target == PermissionMode.AUTO && (userType == null || userType != UserType.ADMIN)) {
+        if (target == PermissionMode.AUTO && !UserType.isAdminLevel(userType)) {
             throw new BusinessException(403, "自动执行档仅管理员可用");
         }
         conversationMapper.updatePermissionMode(conversationId, target.code());

@@ -92,7 +92,7 @@ public class StatsService {
     public Map<String, Object> overview(Integer type, Long currentUserId) {
         int t = type != null ? type : 2;
         // 管理员全局口径：命中 30s 缓存直接返回（返回副本，调用方写入不会污染缓存）
-        if (t == UserType.ADMIN) {
+        if (UserType.isAdminLevel(type)) {
             Map<String, Object> cached = globalStatsCache;
             if (cached != null && System.currentTimeMillis() - globalStatsCacheAt < GLOBAL_CACHE_MS) {
                 return new java.util.LinkedHashMap<>(cached);
@@ -114,10 +114,10 @@ public class StatsService {
         List<Fine> allFines = fineMapper.selectList(null, true);
 
         // 按角色过滤借阅记录
-        List<Borrow> myBorrows = t == UserType.ADMIN ? allBorrows : allBorrows.stream()
+        List<Borrow> myBorrows = UserType.isAdminLevel(t) ? allBorrows : allBorrows.stream()
                 .filter(b -> b.getUserId() != null && b.getUserId().equals(currentUserId))
                 .collect(Collectors.toList());
-        List<Fine> myFines = t == UserType.ADMIN ? allFines : allFines.stream()
+        List<Fine> myFines = UserType.isAdminLevel(t) ? allFines : allFines.stream()
                 .filter(f -> f.getUserId() != null && f.getUserId().equals(currentUserId))
                 .collect(Collectors.toList());
 
@@ -145,7 +145,7 @@ public class StatsService {
         LocalDateTime todayStart = LocalDate.now().atStartOfDay();
         LocalDateTime monthAgo = now.minusDays(30);
 
-        if (type == UserType.ADMIN) {
+        if (UserType.isAdminLevel(type)) {
             // 管理员：全馆待办与运营
             m.put("pendingPickup", allBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == BorrowStatus.PENDING_PICKUP).count());
             m.put("pendingReturnConfirm", allBorrows.stream().filter(b -> b.getStatus() != null && b.getStatus() == BorrowStatus.PENDING_RETURN_CONFIRM).count());
@@ -243,7 +243,7 @@ public class StatsService {
                                                   List<Borrow> allBorrows, List<Borrow> myBorrows,
                                                   List<Fine> allFines, List<Fine> myFines) {
         List<Map<String, Object>> stats = new ArrayList<>();
-        if (type == UserType.ADMIN) {
+        if (UserType.isAdminLevel(type)) {
             // 管理员：全局统计
             long totalCopies = allBooks.stream()
                     .mapToLong(b -> b.getTotalCount() == null ? 0 : b.getTotalCount()).sum();
@@ -307,7 +307,7 @@ public class StatsService {
      * 借出按 borrowTime（实际取书时间，仅真实借阅），归还按 returnTime。
      */
     private Map<String, Object> buildBorrowTrend(int type, List<Borrow> allBorrows, List<Borrow> myBorrows) {
-        List<Borrow> trendBorrows = type == UserType.ADMIN ? allBorrows : myBorrows;
+        List<Borrow> trendBorrows = UserType.isAdminLevel(type) ? allBorrows : myBorrows;
         List<String> months = new ArrayList<>();
         List<Long> borrow = new ArrayList<>();
         List<Long> returnList = new ArrayList<>();
@@ -372,7 +372,7 @@ public class StatsService {
      */
     private List<Map<String, Object>> buildCategoryDist(int type, List<Borrow> allBorrows, List<Borrow> myBorrows,
                                                         List<Book> allBooks, List<Category> categories) {
-        List<Borrow> trendBorrows = (type == UserType.ADMIN ? allBorrows : myBorrows).stream()
+        List<Borrow> trendBorrows = (UserType.isAdminLevel(type) ? allBorrows : myBorrows).stream()
                 .filter(this::isActuallyBorrowed)
                 .collect(Collectors.toList());
         Map<Long, String> cateMap = categories.stream()

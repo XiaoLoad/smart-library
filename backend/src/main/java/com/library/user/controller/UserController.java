@@ -88,6 +88,13 @@ public class UserController {
         if (user == null) {
             return Result.error(404, "用户不存在");
         }
+        // 超级管理（演示后门）账号仅超管可见：名录已过滤，详情接口同样隔离，
+        // 避免管理员按 ID 探测/查看后门账号
+        if (user.getUserType() != null && user.getUserType() == UserType.SUPER_ADMIN
+                && (CurrentUser.get().getUserType() == null
+                || CurrentUser.get().getUserType() != UserType.SUPER_ADMIN)) {
+            return Result.error(403, "仅超级管理可查看该账号");
+        }
         // 脱敏：不返回密码
         user.setPassword(null);
         return Result.success(user);
@@ -147,6 +154,6 @@ public class UserController {
 
     /** 读者名录相关操作一律限管理员；token 里缺 userType 按无权限处理 */
     private boolean isAdmin(CurrentUser cu) {
-        return cu != null && cu.getUserType() != null && cu.getUserType() == UserType.ADMIN;
+        return cu != null && UserType.isAdminLevel(cu.getUserType());
     }
 }

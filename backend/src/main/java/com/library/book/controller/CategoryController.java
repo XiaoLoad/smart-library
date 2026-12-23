@@ -32,7 +32,7 @@ public class CategoryController {
     @PostMapping("/category/add")
     public Result<Category> add(@Valid @RequestBody CategoryAddRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             return Result.error(403, "仅管理员可新增分类");
         }
         Category category = categoryService.add(
@@ -48,7 +48,7 @@ public class CategoryController {
     @PostMapping("/category/update")
     public Result<Category> update(@Valid @RequestBody CategoryUpdateRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             return Result.error(403, "仅管理员可编辑分类");
         }
         Category category = categoryService.update(req);
@@ -60,7 +60,7 @@ public class CategoryController {
     @PostMapping("/category/status")
     public Result<Void> changeStatus(@Valid @RequestBody CategoryStatusRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             return Result.error(403, "仅管理员可修改分类状态");
         }
         int affected = categoryService.changeStatus(req.getId(), req.getStatus());
@@ -74,7 +74,7 @@ public class CategoryController {
     @PostMapping("/category/delete")
     public Result<Void> delete(@Valid @RequestBody CategoryDeleteRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             return Result.error(403, "仅管理员可删除分类");
         }
         int affected = categoryService.delete(req.getId());

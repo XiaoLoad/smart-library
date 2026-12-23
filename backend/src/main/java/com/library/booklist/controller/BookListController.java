@@ -138,7 +138,7 @@ public class BookListController {
         if (cu == null) {
             throw new BusinessException(401, "未登录或登录已失效");
         }
-        if (cu.getUserType() == null || cu.getUserType() == UserType.ADMIN) {
+        if (cu.getUserType() == null || UserType.isAdminLevel(cu.getUserType())) {
             throw new BusinessException(403, "书单功能仅面向读者开放");
         }
         return cu;

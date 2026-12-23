@@ -53,7 +53,7 @@ public class BookController {
         // 读者：无论传什么都只能在架图书（恒 1），避免越权看到下架馆藏。
         // 注意：两分支必须同为 Integer——若写成 `... ? status : 1`，三元表达式会做数值提升
         // 把 Integer 分支拆箱成 int，管理端不传 status 时对 null 拆箱即 NPE。
-        Integer effectiveStatus = CurrentUser.get().getUserType() == UserType.ADMIN
+        Integer effectiveStatus = UserType.isAdminLevel(CurrentUser.get().getUserType())
                 ? status : Integer.valueOf(EnabledStatus.ENABLED);
         return Result.success(bookService.list(page, size, keyword, categoryId, effectiveStatus));
     }
@@ -81,7 +81,7 @@ public class BookController {
     @PostMapping("/book/add")
     public Result<Book> add(@Valid @RequestBody BookAddRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             return Result.error(403, "仅管理员可新增图书");
         }
         Book book = new Book();
@@ -102,7 +102,7 @@ public class BookController {
     @PostMapping("/book/update")
     public Result<Book> update(@Valid @RequestBody BookUpdateRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             return Result.error(403, "仅管理员可编辑图书");
         }
         Book book = new Book();
@@ -132,7 +132,7 @@ public class BookController {
     @PostMapping("/book/status")
     public Result<Book> changeStatus(@Valid @RequestBody BookStatusRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             return Result.error(403, "仅管理员可上下架图书");
         }
         Book book = bookService.changeStatus(req.getId(), req.getStatus());

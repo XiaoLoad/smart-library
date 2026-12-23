@@ -94,7 +94,7 @@ public class AiToolGateway {
      */
     public Object executeConfirmed(Long userId, String toolName, java.util.Map<String, Object> args) {
         Integer userType = currentUserType();
-        boolean admin = userType != null && userType == UserType.ADMIN;
+        boolean admin = UserType.isAdminLevel(userType);
         return switch (toolName) {
             case "applyBorrow" -> readerTools(userId).applyBorrowConfirmed(
                     str(args.get("bookTitle")), blankToNull(str(args.get("isbn"))));

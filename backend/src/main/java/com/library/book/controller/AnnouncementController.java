@@ -62,7 +62,7 @@ public class AnnouncementController {
     @PostMapping("/add")
     public Result<Announcement> add(@Valid @RequestBody AnnouncementAddRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             return Result.error(403, "仅管理员可发布公告");
         }
         User user = userMapper.selectById(cu.getUserId());
@@ -81,7 +81,7 @@ public class AnnouncementController {
     @PostMapping("/delete")
     public Result<Void> delete(@RequestBody IdRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             return Result.error(403, "仅管理员可删除公告");
         }
         announcementMapper.deleteById(req.getId());
@@ -92,7 +92,7 @@ public class AnnouncementController {
     @PostMapping("/toggle-top")
     public Result<Announcement> toggleTop(@RequestBody IdRequest req) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             return Result.error(403, "仅管理员可设置置顶");
         }
         Announcement a = announcementMapper.selectById(req.getId());

@@ -65,7 +65,7 @@ public class FileController {
             @Parameter(description = "图片文件（≤5MB，jpg/jpeg/png/webp/gif）")
             @RequestParam("file") MultipartFile file) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             throw new BusinessException("仅管理员可上传图片");
         }
         if (file == null || file.isEmpty()) {

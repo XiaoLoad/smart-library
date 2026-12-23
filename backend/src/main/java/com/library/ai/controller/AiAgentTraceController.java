@@ -43,7 +43,7 @@ public class AiAgentTraceController {
     /** 仅管理员可访问（运行轨迹含提问内容与读者身份，属敏感运营数据） */
     private void requireAdmin() {
         CurrentUser cu = CurrentUser.get();
-        if (cu == null || cu.getUserType() == null || cu.getUserType() != UserType.ADMIN) {
+        if (cu == null || !UserType.isAdminLevel(cu.getUserType())) {
             throw new BusinessException(403, "仅管理员可查看 Agent 运行日志");
         }
     }

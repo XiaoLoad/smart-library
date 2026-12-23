@@ -48,7 +48,7 @@ public class AdminAnalyticsService {
      * title/chartHint/note/columns/rows/total/truncated，失败或需要澄清时附带 message。
      */
     public Map<String, Object> query(String rawQuestion, Long userId, Integer userType) {
-        if (userType == null || userType != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(userType)) {
             throw new BusinessException(403, "仅管理员可使用数据分析");
         }
         String question = normalizeQuestion(rawQuestion);

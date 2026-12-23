@@ -50,4 +50,6 @@ public class Borrow {
     private String remark;
     @Schema(description = "取书二维码载荷（JSON，内部使用）")
     private String qrPayload;
+    @Schema(description = "演示数据标记：1=演示造的记录，可经演示清理接口恢复后删除")
+    private Integer isDemo;
 }

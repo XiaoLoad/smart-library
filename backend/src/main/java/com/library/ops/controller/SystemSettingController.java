@@ -122,7 +122,7 @@ public class SystemSettingController {
     /** 仅管理员可访问的设置项校验 */
     private void requireAdmin() {
         CurrentUser cu = CurrentUser.get();
-        if (cu == null || cu.getUserType() == null || cu.getUserType() != UserType.ADMIN) {
+        if (cu == null || !UserType.isAdminLevel(cu.getUserType())) {
             throw new BusinessException(403, "仅管理员可操作");
         }
     }

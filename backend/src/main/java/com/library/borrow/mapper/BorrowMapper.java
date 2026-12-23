@@ -17,6 +17,12 @@ public interface BorrowMapper {
 
     Borrow selectById(@Param("id") Long id);
 
+    /**
+     * 数据维护：按 id 查询并加行锁（SELECT ... FOR UPDATE），
+     * 供删除/清理演示或业务记录前使用，避免与并发归还/取书交错造成库存重复回增。
+     */
+    Borrow selectByIdForUpdate(@Param("id") Long id);
+
     Borrow selectByBorrowNo(@Param("borrowNo") String borrowNo);
 
     int countByUserAndStatuses(@Param("userId") Long userId, @Param("statuses") List<Integer> statuses);
@@ -110,4 +116,38 @@ public interface BorrowMapper {
 
     /** 借阅中超期批量标记逾期（定时任务）：返回受影响行数 */
     int markOverdueBorrows();
+
+    /**
+     * 演示数据清理：按 id 删除演示借阅记录，仅 is_demo=1 可删。
+     *
+     * @return 影响行数；0 表示不存在或非演示记录
+     */
+    int deleteDemoById(@Param("id") Long id);
+
+    /** 演示数据清理：列出全部演示借阅记录（供逐条恢复库存后删除） */
+    List<Borrow> selectDemoList();
+
+    /** 演示数据清理：列出全部演示借阅记录并加行锁（SELECT ... FOR UPDATE） */
+    List<Borrow> selectDemoListForUpdate();
+
+    /** 演示数据清理：删除全部未缴的演示罚款（按关联借阅单号定位） */
+    int deleteDemoFines(@Param("borrowNos") List<String> borrowNos);
+
+    /**
+     * 数据维护：删除借阅记录关联的罚款（未缴与已缴一并），供删除借阅记录前调用，
+     * fines.borrow_record_id 外键引用 borrows，必须先删罚款才能删记录。
+     *
+     * @return 影响行数
+     */
+    int deleteFinesByBorrowIds(@Param("borrowIds") List<Long> borrowIds);
+
+    /**
+     * 数据维护：按 id 物理删除借阅记录（无 is_demo 条件，仅超管数据维护接口使用）。
+     *
+     * @return 影响行数；0 表示记录不存在
+     */
+    int deleteById(@Param("id") Long id);
+
+    /** 数据维护：列出全部借阅记录并加行锁（供清空时逐条恢复库存后删除） */
+    List<Borrow> selectAllForMaintain();
 }

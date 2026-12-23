@@ -171,7 +171,7 @@ public abstract class BaseLibraryTools {
     }
 
     protected boolean isAdmin() {
-        return userType != null && userType == UserType.ADMIN;
+        return UserType.isAdminLevel(userType);
     }
 
     /**

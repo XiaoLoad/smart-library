@@ -26,7 +26,7 @@ public class UserAddRequest {
     @Size(max = 50, message = "姓名长度不能超过 50 个字符")
     private String realName;
 
-    @Schema(description = "用户类型：1 教师 / 2 学生 / 3 管理员", example = "2")
+    @Schema(description = "用户类型：1 教师 / 2 学生 / 3 管理员（超级管理仅启动配置种入，不接受接口创建）", example = "2")
     @NotNull(message = "类型不能为空")
     private Integer userType;
 

@@ -304,7 +304,7 @@ public class AiService {
 
         // 3. 构建每请求独立的工具实例（烘焙 userId/userType，规避异步线程丢失 CurrentUser）
         AiToolContext toolCtx = aiToolGateway.buildToolContext();
-        boolean admin = cu.getUserType() != null && cu.getUserType() == UserType.ADMIN;
+        boolean admin = UserType.isAdminLevel(cu.getUserType());
         // M7：会话权限档位。auto 仅管理员（动的是用户本人资产，读者端不开放自动执行）；
         // confirm/batch 两种确认档全员可用，未配置时回退 confirm
         PermissionMode requested = PermissionMode.of(conv.getPermissionMode());

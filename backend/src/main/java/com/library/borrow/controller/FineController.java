@@ -31,7 +31,7 @@ public class FineController {
     @GetMapping("/list")
     public Result<PageResult<Fine>> list() {
         CurrentUser cu = CurrentUser.get();
-        boolean isAdmin = cu.getUserType() == UserType.ADMIN;
+        boolean isAdmin = UserType.isAdminLevel(cu.getUserType());
         List<Fine> list = fineMapper.selectList(cu.getUserId(), isAdmin);
         // 返回浅拷贝避免前端引用比对问题
         return Result.success(new PageResult<>(list, list.size()));
@@ -45,7 +45,7 @@ public class FineController {
             return Result.error(400, "罚款记录不存在");
         }
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN && !fine.getUserId().equals(cu.getUserId())) {
+        if (!UserType.isAdminLevel(cu.getUserType()) && !fine.getUserId().equals(cu.getUserId())) {
             return Result.error(403, "只能缴纳本人罚款");
         }
         if (fine.getStatus() == FineStatus.PAID) {

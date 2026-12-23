@@ -103,7 +103,7 @@ public class BorrowService {
      */
     public PageResult<Borrow> list(int page, int size, Integer status, String search) {
         CurrentUser cu = CurrentUser.get();
-        boolean isAdmin = cu.getUserType() == UserType.ADMIN;
+        boolean isAdmin = UserType.isAdminLevel(cu.getUserType());
         PageHelper.startPage(PageClamp.page(page), PageClamp.size(size));
         List<Borrow> list = borrowMapper.selectList(cu.getUserId(), isAdmin, status, search);
         PageInfo<Borrow> info = new PageInfo<>(list);
@@ -290,7 +290,7 @@ public class BorrowService {
      */
     public PickupResultVo pickup(List<String> borrowNos) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             throw new BusinessException(403, "仅管理员可取书确认");
         }
         return pickup(borrowNos, cu.getUserId());
@@ -384,7 +384,7 @@ public class BorrowService {
     public Borrow cancel(Long operatorUserId, Integer operatorUserType, Long id, String borrowNo, String reason) {
         Borrow record = findRecord(id, borrowNo);
         // 非管理员只能操作本人记录
-        if (operatorUserType != UserType.ADMIN && !record.getUserId().equals(operatorUserId)) {
+        if (!UserType.isAdminLevel(operatorUserType) && !record.getUserId().equals(operatorUserId)) {
             throw new BusinessException(403, "只能取消本人的借阅记录");
         }
         if (reason != null && reason.length() > CANCEL_REASON_MAX_LEN) {
@@ -412,7 +412,7 @@ public class BorrowService {
 
     /** 取消备注：按照操作人身份区分【读者主动取消】和【管理员取消】，原因（如有）追加在后 */
     private String cancelRemark(Integer operatorUserType, String reason) {
-        String base = operatorUserType == UserType.ADMIN ? "管理员取消" : "读者主动取消";
+        String base = UserType.isAdminLevel(operatorUserType) ? "管理员取消" : "读者主动取消";
         if (reason == null || reason.isBlank()) {
             return base;
         }
@@ -447,14 +447,14 @@ public class BorrowService {
     public Borrow returnBook(Long operatorUserId, Integer operatorUserType, Long id, String borrowNo) {
         Borrow record = findRecord(id, borrowNo);
         // 非管理员只能操作本人记录
-        if (operatorUserType != UserType.ADMIN && !record.getUserId().equals(operatorUserId)) {
+        if (!UserType.isAdminLevel(operatorUserType) && !record.getUserId().equals(operatorUserId)) {
             throw new BusinessException(403, "只能归还本人借阅的图书");
         }
         if (record.getStatus() != BorrowStatus.BORROWING && record.getStatus() != BorrowStatus.OVERDUE) {
             throw new BusinessException("该记录状态不可归还");
         }
         LocalDateTime now = LocalDateTime.now();
-        if (operatorUserType == UserType.ADMIN) {
+        if (UserType.isAdminLevel(operatorUserType)) {
             // 管理员直接归还，罚款按当前时间结算
             return completeReturn(record, now, operatorUserId, "已归还（管理员确认）");
         }
@@ -479,7 +479,7 @@ public class BorrowService {
     @Transactional
     public Borrow confirmReturn(Long id, String borrowNo) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             throw new BusinessException(403, "仅管理员可确认归还");
         }
         Borrow record = findRecord(id, borrowNo);
@@ -502,7 +502,7 @@ public class BorrowService {
     @Transactional
     public Borrow rejectReturn(Long id, String borrowNo, String reason) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             throw new BusinessException(403, "仅管理员可驳回归还申请");
         }
         Borrow record = findRecord(id, borrowNo);
@@ -586,7 +586,7 @@ public class BorrowService {
      */
     public PickupResultVo batchProcess(List<Long> ids, List<String> borrowNos) {
         CurrentUser cu = CurrentUser.get();
-        if (cu.getUserType() != UserType.ADMIN) {
+        if (!UserType.isAdminLevel(cu.getUserType())) {
             throw new BusinessException(403, "仅管理员可批量办理");
         }
         return batchProcess(ids, borrowNos, cu.getUserId());
@@ -688,7 +688,7 @@ public class BorrowService {
         if (record == null) {
             throw new BusinessException("借阅记录不存在");
         }
-        if (operatorUserType != UserType.ADMIN && !record.getUserId().equals(operatorUserId)) {
+        if (!UserType.isAdminLevel(operatorUserType) && !record.getUserId().equals(operatorUserId)) {
             throw new BusinessException(403, "只能续借本人借阅的图书");
         }
         if (record.getStatus() != BorrowStatus.BORROWING) {

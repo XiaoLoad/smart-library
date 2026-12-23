@@ -22,6 +22,7 @@
         <result property="status" column="status"/>
         <result property="remark" column="remark"/>
         <result property="qrPayload" column="qr_payload"/>
+        <result property="isDemo" column="is_demo"/>
     </resultMap>
 
     <select id="selectList" resultMap="borrowMap">
@@ -44,6 +45,11 @@
 
     <select id="selectById" resultMap="borrowMap">
         SELECT * FROM borrows WHERE id = #{id}
+    </select>
+
+    <!-- 数据维护：删除/清理前锁定借阅行，防止与并发归还/取书交错造成库存重复回增 -->
+    <select id="selectByIdForUpdate" resultMap="borrowMap">
+        SELECT * FROM borrows WHERE id = #{id} FOR UPDATE
     </select>
 
     <select id="selectDueOn" resultMap="borrowMap">
@@ -108,15 +114,17 @@
         SELECT LAST_INSERT_ID()
     </select>
 
+    <!-- is_demo NOT NULL DEFAULT 0：正常借阅的实体不带该字段（null），用 IFNULL 兜底为 0，
+         否则 MySQL 严格模式下显式插入 NULL 会报 1048 -->
     <insert id="insert" parameterType="com.library.borrow.entity.Borrow" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO borrows (borrow_no, user_id, user_name, book_id, book_title, apply_time,
                             borrow_time, due_time, return_time, renew_count, renew_max_count,
                             pickup_deadline, return_request_time, pickup_admin_id, confirm_admin_id,
-                            status, remark, qr_payload)
+                            status, remark, qr_payload, is_demo)
         VALUES (#{borrowNo}, #{userId}, #{userName}, #{bookId}, #{bookTitle}, #{applyTime},
                 #{borrowTime}, #{dueTime}, #{returnTime}, #{renewCount}, #{renewMaxCount},
                 #{pickupDeadline}, #{returnRequestTime}, #{pickupAdminId}, #{confirmAdminId},
-                #{status}, #{remark}, #{qrPayload})
+                #{status}, #{remark}, #{qrPayload}, IFNULL(#{isDemo}, 0))
     </insert>
 
     <!-- 取消待取书（定时任务的超期取消、读者与管理员的主动取消共用）。仅当记录仍为待取书时生效：
@@ -176,5 +184,43 @@
         SET status = 3, remark = '已逾期'
         WHERE status = 1 AND due_time IS NOT NULL AND due_time &lt; NOW()
     </update>
+
+    <!-- 演示数据清理：is_demo=1 条件兜底，普通业务记录不可经此删除 -->
+    <delete id="deleteDemoById">
+        DELETE FROM borrows WHERE id = #{id} AND is_demo = 1
+    </delete>
+
+    <select id="selectDemoList" resultMap="borrowMap">
+        SELECT * FROM borrows WHERE is_demo = 1 ORDER BY id
+    </select>
+
+    <!-- 演示清理：锁定全部演示借阅行后再恢复库存/删除 -->
+    <select id="selectDemoListForUpdate" resultMap="borrowMap">
+        SELECT * FROM borrows WHERE is_demo = 1 ORDER BY id FOR UPDATE
+    </select>
+
+    <!-- 演示数据清理：删除待删借阅记录关联的罚款（未缴与已缴一并删除，演示场景要求清干净） -->
+    <delete id="deleteDemoFines">
+        DELETE FROM fines
+        WHERE borrow_no IN
+        <foreach collection="borrowNos" item="no" open="(" separator="," close=")">#{no}</foreach>
+    </delete>
+
+    <!-- 数据维护：删除借阅记录关联的罚款（外键引用 borrows，删记录前必须先删） -->
+    <delete id="deleteFinesByBorrowIds">
+        DELETE FROM fines
+        WHERE borrow_record_id IN
+        <foreach collection="borrowIds" item="bid" open="(" separator="," close=")">#{bid}</foreach>
+    </delete>
+
+    <!-- 数据维护：物理删除借阅记录（仅超管数据维护接口使用） -->
+    <delete id="deleteById">
+        DELETE FROM borrows WHERE id = #{id}
+    </delete>
+
+    <!-- 数据维护：锁住全部借阅行（清空与并发借阅/归还串行化，避免库存错账） -->
+    <select id="selectAllForMaintain" resultMap="borrowMap">
+        SELECT * FROM borrows ORDER BY id FOR UPDATE
+    </select>
 
 </mapper>
