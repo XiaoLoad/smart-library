@@ -22,7 +22,14 @@ class AnalyticsQueryGuardTest {
             "SELECT department AS `院系`, SUM(IFNULL(amount, 0)) AS `金额` FROM v_analytics_fine WHERE status = 0 GROUP BY department LIMIT 100;",
             "SELECT category_name AS `分类`, COUNT(*) AS `数量` FROM v_analytics_borrow "
                     + "WHERE category_id IN (SELECT category_id FROM v_analytics_category WHERE level = 1) GROUP BY category_name LIMIT 100",
-            "SELECT CAST(COUNT(*) AS DECIMAL(10, 2)) AS `数量` FROM v_analytics_book WHERE status = 1 LIMIT 10"
+            "SELECT CAST(COUNT(*) AS DECIMAL(10, 2)) AS `数量` FROM v_analytics_book WHERE status = 1 LIMIT 10",
+            // 反引号英文别名带括号不应被当成函数调用（归还率类问题常见写法）
+            "SELECT ROUND(SUM(CASE WHEN status = 2 THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 2) "
+                    + "AS `return_rate(%)` FROM v_analytics_borrow WHERE status <> 4",
+            // JOIN 子查询后的 "(" 不是函数调用
+            "SELECT a.department AS `院系`, COUNT(*) AS `借阅量` FROM v_analytics_borrow a "
+                    + "JOIN (SELECT user_id FROM v_analytics_reader) b ON a.user_id = b.user_id "
+                    + "GROUP BY a.department LIMIT 100"
     })
     @DisplayName("白名单视图上的只读聚合/子查询/日期函数允许通过")
     void allowsReadOnlyAnalyticsQueries(String sql) {

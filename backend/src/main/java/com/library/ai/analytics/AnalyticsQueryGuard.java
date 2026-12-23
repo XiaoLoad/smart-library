@@ -30,14 +30,17 @@ public final class AnalyticsQueryGuard {
             "date", "date_add", "date_sub", "curdate", "current_date", "now", "concat", "concat_ws",
             "lower", "upper", "trim", "substring", "length", "char_length", "left", "right",
             "abs", "ceil", "ceiling", "floor", "if", "cast");
-    /** 可能出现在 "(" 前但并非函数调用的 SQL 关键字，避免函数白名单误伤 IN (...) / EXISTS (...) 等 */
+    /** 可能出现在 "(" 前但并非函数调用的 SQL 关键字，避免函数白名单误伤 IN (...) / JOIN (...) 等 */
     private static final Set<String> NON_FUNCTION_KEYWORDS = Set.of(
             "select", "from", "where", "and", "or", "not", "in", "exists", "any", "all", "some",
             "between", "like", "case", "when", "then", "else", "end", "as", "on", "using", "having",
             "group", "order", "by", "limit", "offset", "distinct", "over", "partition", "values",
-            "is", "escape", "interval", "decimal", "char", "signed", "unsigned", "integer", "datetime", "time");
+            "is", "escape", "interval", "decimal", "char", "signed", "unsigned", "integer", "datetime", "time",
+            "join", "straight_join", "inner", "outer", "cross", "natural");
 
     private static final Pattern STRING_LITERAL = Pattern.compile("'(?:''|\\\\.|[^'])*'|\"(?:\\\\.|[^\"])*\"");
+    /** 反引号标识符（列/表别名）：其中内容不是函数调用，扫描函数白名单前要先剥离 */
+    private static final Pattern BACKTICK_IDENTIFIER = Pattern.compile("`(?:``|[^`])*`");
     private static final Pattern FORBIDDEN_KEYWORDS = Pattern.compile(
             "\\b(insert|update|delete|replace|drop|alter|create|truncate|rename|grant|revoke|call|execute|"
                     + "prepare|deallocate|handler|load|lock|unlock|outfile|dumpfile|into|union|intersect|except|with|"
@@ -73,7 +76,8 @@ public final class AnalyticsQueryGuard {
         if (sql.indexOf('\0') >= 0) {
             throw new IllegalArgumentException("SQL 包含非法字符");
         }
-        String withoutStrings = STRING_LITERAL.matcher(sql).replaceAll("''");
+        String withoutStrings = BACKTICK_IDENTIFIER.matcher(
+                STRING_LITERAL.matcher(sql).replaceAll("''")).replaceAll("``");
         if (withoutStrings.contains("--") || withoutStrings.contains("/*")
                 || withoutStrings.contains("*/") || withoutStrings.contains("#") || withoutStrings.contains("@@")) {
             throw new IllegalArgumentException("禁止注释与系统变量");

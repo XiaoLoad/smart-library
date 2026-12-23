@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
+import org.springframework.jdbc.datasource.SimpleDriverDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import javax.sql.DataSource;
@@ -103,5 +104,29 @@ class AnalyticsQueryExecutorTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("查询执行失败");
         verify(connection, atLeastOnce()).setReadOnly(true);
+    }
+
+    @Test
+    @DisplayName("数据源初始化不依赖线程上下文类加载器（可执行 jar 工作线程下也能加载驱动）")
+    void resolvesDriverWithoutContextClassLoader() {
+        ClassLoader original = Thread.currentThread().getContextClassLoader();
+        try {
+            // 模拟 AI 工作线程 TCCL 看不到应用依赖（隔离类加载器，父为 bootstrap）
+            Thread.currentThread().setContextClassLoader(new ClassLoader(null) {
+            });
+            DataSourceProperties props = new DataSourceProperties();
+            props.setUrl("jdbc:mysql://localhost:3306/library_db");
+            props.setUsername("u");
+            props.setPassword("p");
+            props.setDriverClassName("com.mysql.cj.jdbc.Driver");
+            ReflectionTestUtils.setField(executor, "dataSourceProperties", props);
+            ReflectionTestUtils.setField(executor, "analyticsDataSource", null);
+
+            Object resolved = ReflectionTestUtils.invokeMethod(executor, "resolveDataSource");
+
+            assertThat(resolved).isInstanceOf(SimpleDriverDataSource.class);
+        } finally {
+            Thread.currentThread().setContextClassLoader(original);
+        }
     }
 }

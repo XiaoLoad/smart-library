@@ -4,12 +4,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.SimpleDriverDataSource;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.sql.Connection;
+import java.sql.Driver;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -29,7 +30,7 @@ import java.util.Map;
  * <p>
  * 安全策略：优先使用 app.analytics 配置的只读账号；未配置时回退主库配置，但每次查询仍强制
  * {@code SET SESSION TRANSACTION READ ONLY} 只读会话、超时、行数与列数上限，且 SQL 已通过
- * {@link AnalyticsQueryGuard} 的视图白名单校验；连接使用独立 DriverManagerDataSource，不污染主库连接池。
+ * {@link AnalyticsQueryGuard} 的视图白名单校验；连接使用独立 SimpleDriverDataSource，不污染主库连接池。
  */
 @Slf4j
 @Component
@@ -87,18 +88,37 @@ public class AnalyticsQueryExecutor {
         }
         synchronized (this) {
             if (analyticsDataSource == null) {
-                DriverManagerDataSource created = new DriverManagerDataSource();
-                created.setUrl(hasText(analyticsUrl) ? analyticsUrl : dataSourceProperties.getUrl());
-                created.setUsername(hasText(analyticsUsername) ? analyticsUsername : dataSourceProperties.getUsername());
-                created.setPassword(hasText(analyticsPassword) ? analyticsPassword : dataSourceProperties.getPassword());
-                created.setDriverClassName(hasText(dataSourceProperties.getDriverClassName())
-                        ? dataSourceProperties.getDriverClassName() : "com.mysql.cj.jdbc.Driver");
-                analyticsDataSource = created;
+                String url = hasText(analyticsUrl) ? analyticsUrl : dataSourceProperties.getUrl();
+                String username = hasText(analyticsUsername) ? analyticsUsername : dataSourceProperties.getUsername();
+                String password = hasText(analyticsPassword) ? analyticsPassword : dataSourceProperties.getPassword();
+                String driverClassName = hasText(dataSourceProperties.getDriverClassName())
+                        ? dataSourceProperties.getDriverClassName() : "com.mysql.cj.jdbc.Driver";
+                analyticsDataSource = createDataSource(driverClassName, url, username, password);
                 if (!hasText(analyticsUsername)) {
                     log.warn("[AI分析] 未配置只读分析账号，回退主库配置；执行层仍强制只读会话与 SQL 校验");
                 }
             }
             return analyticsDataSource;
+        }
+    }
+
+    /**
+     * 用本类自己的类加载器显式实例化 JDBC Driver，再交给 SimpleDriverDataSource。
+     * <p>
+     * 为何不用 DriverManagerDataSource#setDriverClassName：Spring 6.1 的实现通过
+     * {@code ClassUtils.getDefaultClassLoader()}（优先线程上下文类加载器 TCCL）反射加载驱动类，
+     * 而分析查询在 AI 异步工作线程中执行；Spring Boot 可执行 jar 下工作线程的 TCCL 找不到
+     * BOOT-INF/lib 里的 mysql-connector-j，会报 "Could not load JDBC driver class"。
+     * 改用本类 ClassLoader 加载并显式传入 Driver 实例，完全不依赖 TCCL。
+     */
+    private DataSource createDataSource(String driverClassName, String url, String username, String password) {
+        try {
+            Class<?> driverClass = Class.forName(driverClassName, true, AnalyticsQueryExecutor.class.getClassLoader());
+            Driver driver = (Driver) driverClass.getDeclaredConstructor().newInstance();
+            return new SimpleDriverDataSource(driver, url, username, password);
+        } catch (Exception e) {
+            log.error("[AI分析] 初始化只读分析数据源失败：driver={}", driverClassName, e);
+            throw new IllegalStateException("只读分析数据源初始化失败");
         }
     }
 
