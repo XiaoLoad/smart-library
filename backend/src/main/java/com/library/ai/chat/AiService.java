@@ -6,6 +6,7 @@ import com.library.common.exception.BusinessException;
 import com.library.ai.chat.entity.AiConversation;
 import com.library.ai.chat.mapper.AiConversationMapper;
 import com.library.ai.chat.mapper.AiMessageMapper;
+import com.library.ai.chat.support.ActionClaimDetector;
 import com.library.ai.chat.support.AnswerLayout;
 import com.library.ai.chat.support.ModelOutputSanitizer;
 import com.library.ai.chat.support.ThinkTagStreamFilter;
@@ -83,6 +84,21 @@ public class AiService {
     private static final int TITLE_MAX_LEN = 20;
     /** 用户停止生成后，已生成的部分正文落库时在末尾加的标记（模型据此知道上一轮是被停下的） */
     private static final String CANCEL_MARK = "（已停止生成）";
+    /** 确认档下模型未调用写工具却声称已发起授权时的替换文案（杜绝“有承诺无授权卡”的虚假提示） */
+    private static final String UNBACKED_ACTION_REPLY =
+            "抱歉，本轮尚未实际调用办理工具，授权卡没有生成，相关操作未执行。请重新发送办理指令后再试。";
+    /** 漏调写工具纠偏重试：最多允许的工具循环轮次（通常只需一次写工具调用） */
+    private static final int ACTION_RETRY_TOOL_ROUNDS = 3;
+    /** 漏调写工具纠偏重试的纠偏指令（仅进重试临时记忆，不落库为对话消息） */
+    private static final String ACTION_RETRY_PROMPT =
+            "【系统校验·纠偏重试】你在上一段回复中声称已发起授权/办理或提示用户在授权卡上确认，"
+                    + "但本轮实际没有调用任何写操作工具，系统没有生成授权卡，用户界面不会有任何卡片。"
+                    + "请立即调用完成该请求所需的写操作工具（归还 requestReturn、续借 renewMyBorrow、"
+                    + "借阅申请 applyBorrow、取消 cancelMyBorrow、书单保存 saveBookListDraft、"
+                    + "柜台办理 adminCounterProcess / adminCounterProcessBatch 等），"
+                    + "参数必须来自前面工具查询结果或用户原话，禁止编造；不要重复已经完成的查询，"
+                    + "也不要再次只输出文字而不调用工具；写工具返回 awaitingConfirm 后，"
+                    + "用一句简短的话告诉用户已发起并需在授权卡确认即可。";
 
     @Autowired private AiConversationMapper conversationMapper;
     @Autowired private AiMessageMapper messageMapper;
@@ -114,6 +130,14 @@ public class AiService {
      */
     public interface LibraryAssistant {
         TokenStream chat(String userMessage);
+    }
+
+    /**
+     * 同步对话接口：仅用于确认档“模型声称已发起授权但未调用写工具”时的有限纠偏重试，
+     * 配合非流式模型与同一套工具对象（写工具仍走授权门禁）。
+     */
+    public interface SyncAssistant {
+        String chat(String userMessage);
     }
 
     // 会话管理（委托 AiSessionService）
@@ -659,12 +683,119 @@ public class AiService {
         // 取消的收尾跑在取消请求的线程上，它读到的缓冲与收集器都必须是线程安全的（见 answerBuf 的说明）
         class TurnFinalizer {
 
+            /** 输出前校验是否替换了正文：替换后即使无卡片也要让 persistAnswer 补发 final 覆盖已流式展示的文案 */
+            private boolean answerOverridden;
+
+            /** 本轮是否已做过纠偏重试（每轮最多一次，避免重试仍不调用工具时无限循环） */
+            private boolean actionRetryDone;
+
+            /** 取本轮当前正文：流式缓冲为空时退回最终响应文本 */
+            private String currentAnswerText(dev.langchain4j.model.chat.response.ChatResponse response) {
+                String text = answerBuf.toString();
+                if (text.isBlank() && response != null && response.aiMessage() != null) {
+                    String finalText = response.aiMessage().text();
+                    text = finalText == null ? "" : finalText;
+                }
+                return text;
+            }
+
+            /**
+             * 是否属于「确认档下本轮未触发写工具门禁、也没发出授权卡/批量卡，却在回复中声称已发起授权/办理」
+             * 的漏调场景（Tool-Skip）。授权续跑/续跑轮承接回执，auto 档按设计不弹卡，均不在校验范围。
+             */
+            private boolean hasUnbackedActionClaim(String text) {
+                if (mode == PermissionMode.AUTO || resume != null || continuation
+                        || trace.isGateTriggered() || !authSeqs.isEmpty() || !batchItems.isEmpty()) {
+                    return false;
+                }
+                return ActionClaimDetector.looksLikeAuthorizationClaim(text);
+            }
+
+            /**
+             * 有限纠偏重试：用同步非流式模型 + 同一工具集重跑一次，附上纠偏指令要求模型真正调用写工具。
+             * 工具对象复用同一套门禁回调，写工具被调用时会正常签发令牌并向当前 SSE 推送授权卡/收集批量项。
+             * 使用独立 retryMemory（复制当前轮记忆 + 纠偏消息），结束后写回 currentMemory 供挂起续跑切片。
+             *
+             * @return 纠偏后模型的收尾文本；调用失败返回 null
+             */
+            /**
+             * 本轮是否已实际产出待确认的授权：confirm 档逐张签发到 authSeqs，batch 档收集到 batchItems。
+             * 不能用 gate_triggered 判断——门禁标记在发卡之前打点，发卡失败时也会留下标记。
+             */
+            private boolean hasPendingAuth() {
+                return mode == PermissionMode.BATCH ? !batchItems.isEmpty() : !authSeqs.isEmpty();
+            }
+
+            private String runCorrectiveRetry() {
+                try {
+                    AiConfig cfg = candidates.get(candidateIdx.get());
+                    ChatMemory retryMemory = dev.langchain4j.memory.chat.MessageWindowChatMemory
+                            .withMaxMessages(AiSessionService.MAX_MEMORY_MESSAGES);
+                    ChatMemory before = currentMemory.get();
+                    if (before != null) {
+                        for (dev.langchain4j.data.message.ChatMessage m : before.messages()) {
+                            retryMemory.add(m);
+                        }
+                    }
+                    SyncAssistant retryAssistant = AiServices.builder(SyncAssistant.class)
+                            .chatModel(aiModelFactory.getOrBuildGuardRetryModel(cfg))
+                            .chatMemory(retryMemory)
+                            .tools(toolObjects)
+                            .hallucinatedToolNameStrategy(request ->
+                                    dev.langchain4j.data.message.ToolExecutionResultMessage.from(request,
+                                            "错误：工具 '" + request.name() + "' 不存在或对当前角色不可用。"
+                                                    + "请从你的可用工具中选择合适的工具调用。"))
+                            .maxToolCallingRoundTrips(ACTION_RETRY_TOOL_ROUNDS)
+                            .systemMessageProvider(memoryId -> buildSystemPrompt(
+                                    displayName, cu.getUserType(), mode, conversationDraftId))
+                            .build();
+                    String retryText = retryAssistant.chat(ACTION_RETRY_PROMPT);
+                    currentMemory.set(retryMemory);
+                    return retryText;
+                } catch (Exception e) {
+                    log.warn("[AI] 授权承诺纠偏重试调用失败 conversationId={} turnId={}：{}",
+                            conversationId, trace.getTurnId(), e.getMessage());
+                    return null;
+                }
+            }
+
             /** 正常完成：版面定稿、回答落库、轨迹落库、批量卡、done，之后后台生成建议追问 */
             void complete(dev.langchain4j.model.chat.response.ChatResponse response) {
                 if (!turn.tryFinish()) {
                     return;
                 }
                 AiTurnRegistry.unregister(conversationId, turn);
+                // 输出前校验：确认档下模型声称已发起授权/办理但实际未调用写工具（Tool-Skip）
+                String originalText = currentAnswerText(response);
+                if (hasUnbackedActionClaim(originalText)) {
+                    log.warn("[AI] 回复声称已发起授权/办理但本轮未调用写工具，尝试纠偏重试 conversationId={} turnId={} chars={}",
+                            conversationId, trace.getTurnId(), originalText.length());
+                    trace.recordThought("[系统校验] 回复声称已发起授权/办理但本轮未调用写工具，已触发一次纠偏重试");
+                    // 清空正文与长度计数后重试：同步工具回调按重试正文重新记录卡片锚点
+                    answerBuf.setLength(0);
+                    answerLen.set(0);
+                    answerOverridden = true;
+                    if (!actionRetryDone) {
+                        actionRetryDone = true;
+                        String retryText = runCorrectiveRetry();
+                        if (hasPendingAuth()) {
+                            String finalText = retryText == null || retryText.isBlank() ? originalText : retryText;
+                            answerBuf.append(finalText);
+                            answerLen.set(answerBuf.length());
+                            log.info("[AI] 纠偏重试成功触发写工具并生成授权卡 conversationId={} turnId={}",
+                                    conversationId, trace.getTurnId());
+                        }
+                    }
+                    if (!hasPendingAuth()) {
+                        // 纠偏仍未调用写工具（或重试调用失败）：替换为“未实际发起”的如实提示，杜绝虚假承诺
+                        log.warn("[AI] 纠偏后仍未调用写工具，已替换为未发起提示 conversationId={} turnId={}",
+                                conversationId, trace.getTurnId());
+                        trace.recordThought("[系统校验] 纠偏后仍未调用写工具，已替换为未发起提示");
+                        answerBuf.setLength(0);
+                        answerBuf.append(UNBACKED_ACTION_REPLY);
+                        answerLen.set(answerBuf.length());
+                    }
+                }
                 Long answerId = persistAnswer(response == null ? null : fallbackText(response), false);
                 // M6a：记录 token 用量
                 recordTokenUsage(trace, response);
@@ -817,7 +948,7 @@ public class AiService {
                 if (cancelled) {
                     // 没写完的正文原样保留，末尾说明是被停下的；一个字都没生成也落这一句，会话里不留「有提问无回答」
                     content = content + CANCEL_MARK;
-                } else if (!content.isBlank() && (!content.equals(rawAnswer) || !cards.isEmpty())) {
+                } else if (!content.isBlank() && (!content.equals(rawAnswer) || !cards.isEmpty() || answerOverridden)) {
                     // 流结束时统一以下发的版面为准：正文去掉了卡片引用标记、卡片各就各位，
                     // 实时视图与落库内容、历史回放一致
                     if (!cards.isEmpty()) {

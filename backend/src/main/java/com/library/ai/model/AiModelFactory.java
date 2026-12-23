@@ -63,6 +63,12 @@ public class AiModelFactory {
     /** 缓存管理员自由分析 SQL 生成用的非流式模型 */
     private final Map<String, OpenAiChatModel> analyticsModelCache = new ConcurrentHashMap<>();
 
+    /** 缓存确认档“漏调写工具”纠偏重试用非流式模型（需容纳工具调用 JSON + 简短说明） */
+    private final Map<String, OpenAiChatModel> guardRetryModelCache = new ConcurrentHashMap<>();
+    /** 纠偏重试模型超时（秒）与输出上限 */
+    private static final long GUARD_RETRY_TIMEOUT_SECONDS = 30L;
+    private static final int GUARD_RETRY_MAX_TOKENS = 800;
+
     // 模型请求/响应日志开关（application.yml app.ai.log-requests/log-responses）
     // 完整 prompt 含用户借阅记录等个人信息，日志打开等于把 PII 写进日志文件——生产必须关闭
     @Value("${app.ai.log-requests:true}")
@@ -331,6 +337,34 @@ public class AiModelFactory {
                 .logResponses(logResponsesEnabled)
                 .build();
         analyticsModelCache.put(hash, model);
+        return model;
+    }
+
+    /**
+     * 确认档“回复声称已发起授权/办理但未调用写工具”时的纠偏重试用非流式模型：
+     * 关思考、输出上限与超时高于建议追问（需容纳工具调用 JSON + 简短收尾说明），
+     * 与建议追问/书单/分析模型分缓存，避免参数互相挤压。
+     */
+    public OpenAiChatModel getOrBuildGuardRetryModel(AiConfig cfg) {
+        String hash = cfg.provider() + "|" + cfg.apiKey() + "|" + cfg.model() + "|" + cfg.endpoint()
+                + "|guard-retry|log=" + logRequestsEnabled + "," + logResponsesEnabled;
+        OpenAiChatModel cached = guardRetryModelCache.get(hash);
+        if (cached != null) {
+            return cached;
+        }
+        String baseUrl = resolveBaseUrl(cfg.endpoint(), cfg.provider());
+        OpenAiChatModel model = OpenAiChatModel.builder()
+                .baseUrl(baseUrl)
+                .apiKey(cfg.apiKey())
+                .modelName(cfg.model())
+                .httpClientBuilder(new DeepSeekThinkingDisableHttpClient.Builder())
+                .maxTokens(GUARD_RETRY_MAX_TOKENS)
+                .timeout(Duration.ofSeconds(GUARD_RETRY_TIMEOUT_SECONDS))
+                .maxRetries(0)
+                .logRequests(logRequestsEnabled)
+                .logResponses(logResponsesEnabled)
+                .build();
+        guardRetryModelCache.put(hash, model);
         return model;
     }
 

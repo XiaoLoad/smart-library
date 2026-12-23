@@ -140,15 +140,15 @@ public class AiTurnStateService {
     }
 
     /**
-     * 从窗口记忆里切出本轮新增的消息：本轮的用户消息是列表里最后一条用户消息，从它开始到末尾都是本轮的。
+     * 从窗口记忆里切出本轮新增的消息：从本轮的用户消息开始到末尾都是本轮的。
+     * 不能只认「最后一条用户消息」——确认档漏调写工具的纠偏重试会在本轮末尾再追加一条纠偏指令
+     * 用户消息，按最后一条切会把整段历史都当成这一轮保存，续跑时重复灌入历史。
      * 一轮里的消息多到把开头的用户消息都挤出窗口时（远超正常的工具轮数），只能保存整个窗口。
      */
     static List<ChatMessage> sliceTurnMessages(List<ChatMessage> messages, String userText) {
         for (int i = messages.size() - 1; i >= 0; i--) {
-            if (messages.get(i) instanceof UserMessage user) {
-                return user.singleText().equals(userText)
-                        ? new ArrayList<>(messages.subList(i, messages.size()))
-                        : new ArrayList<>(messages);
+            if (messages.get(i) instanceof UserMessage user && user.singleText().equals(userText)) {
+                return new ArrayList<>(messages.subList(i, messages.size()));
             }
         }
         return new ArrayList<>(messages);

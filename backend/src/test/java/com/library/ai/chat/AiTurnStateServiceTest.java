@@ -135,6 +135,23 @@ class AiTurnStateServiceTest {
     }
 
     @Test
+    @DisplayName("切出本轮消息：末尾追加纠偏重试指令时仍从原用户消息开始")
+    void sliceFromOriginalUserMessageWhenRetryPromptAppended() {
+        ChatMemory memory = MessageWindowChatMemory.withMaxMessages(20);
+        memory.add(UserMessage.from("上一问"));
+        memory.add(dev.langchain4j.data.message.AiMessage.from("上一答"));
+        suspendedTurn().forEach(memory::add);
+        memory.add(UserMessage.from("【系统校验·纠偏重试】请调用写工具"));
+        memory.add(dev.langchain4j.data.message.AiMessage.from("已发起，请在授权卡确认"));
+
+        List<ChatMessage> turn = AiTurnStateService.sliceTurnMessages(memory.messages(), "帮我借《围城》");
+
+        assertThat(turn).hasSize(6);
+        assertThat(((UserMessage) turn.get(0)).singleText()).isEqualTo("帮我借《围城》");
+        assertThat(((UserMessage) turn.get(4)).singleText()).contains("纠偏重试");
+    }
+
+    @Test
     @DisplayName("用户消息被窗口淘汰（单轮消息超过窗口）：退回保存整个窗口")
     void sliceFallsBackWhenUserMessageEvicted() {
         ChatMemory memory = MessageWindowChatMemory.withMaxMessages(3);

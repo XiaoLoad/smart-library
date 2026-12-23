@@ -86,6 +86,9 @@ public class AiSessionService {
             throw new BusinessException(403, "自动执行档仅管理员可用");
         }
         conversationMapper.updatePermissionMode(conversationId, target.code());
+        // 档位切换留审计日志：auto 档写操作不弹授权卡，事后排查「无卡执行」需要能回溯谁在何时切换过
+        log.info("[AI] 会话权限档位变更 conversationId={} operator={} {} -> {}",
+                conversationId, userId, conv.getPermissionMode(), target.code());
     }
 
     /**
