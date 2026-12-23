@@ -174,8 +174,8 @@
           </div>
           <router-link to="/book/list" class="more-link">馆藏目录</router-link>
         </div>
-        <!-- 骨架屏：推荐接口在途时占位，避免区块突兀插入 -->
-        <div v-if="!recommendItems.length" class="rec-skeleton">
+        <!-- 骨架屏：仅在推荐接口在途且暂无数据时占位；返回空列表时展示空态而不是永久骨架 -->
+        <div v-if="recommendLoading && !recommendItems.length" class="rec-skeleton">
           <div v-for="i in 4" :key="i" class="rec-skeleton-card">
             <span class="sk-cover"></span>
             <span class="sk-lines">
@@ -185,7 +185,8 @@
             </span>
           </div>
         </div>
-        <RecommendStrip v-else :items="recommendItems" />
+        <RecommendStrip v-else-if="recommendItems.length" :items="recommendItems" />
+        <div v-else class="rec-empty">馆藏暂无可推荐图书，去馆藏目录逛逛吧</div>
       </div>
     </section>
 
@@ -740,6 +741,8 @@ const hotBarWidth = (count) => Math.max(6, Math.round((Number(count) / hotMaxCou
 const noticeDate = (t) => (t ? String(t).substring(5, 10).replace('-', '.') : '')
 
 const recommendItems = ref([])
+/** 推荐请求在途标记：骨架屏只在「加载中且尚无数据」时显示，空结果走空态 */
+const recommendLoading = ref(false)
 /** 推荐区块可见性：读者端即显示（加载期骨架屏占位），接口失败后整体隐藏 */
 const recommendVisible = ref(false)
 
@@ -756,12 +759,15 @@ const loadData = async () => {
   // 读者个性化推荐（管理员不展示该区块，不请求）；先显示骨架占位，失败再整体隐藏
   if (!userStore.isAdmin) {
     recommendVisible.value = true
+    recommendLoading.value = true
     try {
       recommendItems.value = (await recommendApi.personal(8)) || []
     } catch (e) {
       // 推荐失败不打断仪表盘
       recommendItems.value = []
       recommendVisible.value = false
+    } finally {
+      recommendLoading.value = false
     }
   }
 }
@@ -1759,6 +1765,15 @@ onActivated(() => {
   }
 }
 
+/* —— 推荐区空态：接口成功但无推荐结果时替代骨架屏 —— */
+.rec-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  font-size: var(--fs-small);
+  color: var(--color-text-tertiary);
+}
 /* —— 推荐区骨架屏：接口在途时的占位，与卡片同构避免加载后跳变 —— */
 .rec-skeleton {
   display: grid;

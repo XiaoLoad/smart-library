@@ -87,7 +87,7 @@ public class RecommendService {
             result = profileHotFallback(userId, readBookIds, limit);
         }
         if (result.isEmpty()) {
-            // 终极兜底：全馆热门（新馆/全馆无借阅数据时也有内容可展示）
+            // 终极兜底：全馆热门；全馆无借阅数据时由 hotFallback 用上架图书补位，新馆也有内容可展示
             result = hotFallback(readBookIds, limit);
         }
         return result;
@@ -260,13 +260,20 @@ public class RecommendService {
         return result.stream().limit(limit).map(this::stripScore).toList();
     }
 
-    /** 全馆热门兜底（复用 StatsService 真实借阅口径） */
+    /**
+     * 全馆热门兜底（复用 StatsService 真实借阅口径）。
+     * 借阅榜不足时用最新上架图书补齐：新馆/清空借阅数据后借阅榜为空，
+     * 只依赖借阅数据的兜底会让推荐区长期无内容可展示。
+     */
     private List<Map<String, Object>> hotFallback(Set<Long> readBookIds, int limit) {
-        List<Map<String, Object>> hot = borrowHotTop();
         List<Map<String, Object>> result = new ArrayList<>();
-        for (Map<String, Object> h : hot) {
+        Set<Long> picked = new HashSet<>(readBookIds);
+        for (Map<String, Object> h : borrowHotTop()) {
+            if (result.size() >= limit) {
+                return result;
+            }
             Long bookId = (Long) h.get("bookId");
-            if (readBookIds.contains(bookId)) {
+            if (bookId == null || !picked.add(bookId)) {
                 continue;
             }
             Map<String, Object> m = baseItem(bookId);
@@ -276,9 +283,21 @@ public class RecommendService {
             Object rank = h.get("rank");
             m.put("reason", "全馆借阅榜第 " + rank + " 名");
             result.add(m);
+        }
+        // 借阅榜为空或不足：按上架时间倒序取在架图书补位（BookMapper.selectList 已限定 status=1）
+        for (Book b : bookMapper.selectList(null, null)) {
             if (result.size() >= limit) {
                 break;
             }
+            if (b.getId() == null || !picked.add(b.getId())) {
+                continue;
+            }
+            Map<String, Object> m = baseItem(b.getId());
+            if (m == null) {
+                continue;
+            }
+            m.put("reason", "新上架可借图书");
+            result.add(m);
         }
         return result;
     }
