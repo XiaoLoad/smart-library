@@ -34,6 +34,7 @@
 ### 借阅与流通
 
 - **全流程状态机**：申请 → 取书码（扫码枪或手工输入借阅码出库）→ 借阅中 → 续借 → 归还申请 → 柜台确认 / 驳回，状态流转与逾期口径统一由服务端裁决。状态迁移统一条件更新（CAS）+ 数据库约束兜底（V18），并发归还确认 / 抢库存 / 续借 / 取书均只成功一次，不会重复加库存或重复生成罚款。
+- **待取书取消**：未取书的待取书记录支持读者本人或管理员主动取消（AI 助手也可代办），条件更新保证与取书确认并发时只成功一次，库存只回补一次。
 - **柜台效率工具**：扫码枪 / 手工输入借阅码办理、批量办理、批量催还、归还确认与驳回。
 - **额度与规则**：按角色配置可借册数、借阅天数与续借规则；逾期未还拦截口径由服务端统一裁决，每日滞纳金费率可在管理端调整。
 - **罚款**：逾期自动结算，罚款列表与缴纳确认（记录制，不接入第三方支付），管理端可看全馆未缴罚款汇总。
@@ -47,23 +48,31 @@
 
 ### AI 助手
 
-- **流式对话**：SSE 逐段返回，深度思考（思维链）流式展开、回答完成后自动收起（可随时手动展开），支持停止生成与会话管理（新建 / 删除 / 自动标题）。
+- **流式对话**：SSE 逐段返回，深度思考（思维链）流式展开、回答完成后自动收起（可随时手动展开），支持停止生成（服务端取消本轮并记入轨迹）、会话管理（新建 / 删除 / 自动标题，管理模式可批量删除）。
 - **Agent 决策时间线**：思维链旁白与工具卡片交替呈现决策链，运行态保持展开看实时进度，结束后折叠为计数汇总行。
 - **消息分支导航**：编辑重发 / 重新生成自动产生兄弟分支，分支条可在不同轮次结果间切换；多渠道尝试支持回放。
 - **建议追问**：每轮回答结束后生成 3 条推荐追问（灰字 chips），点击即作为新消息发送。
 - **语音输入**：AI 对话支持语音录入，经多渠道云端 ASR 转写为文本（管理端可配置渠道与优先级）。
-- **分角色工具调用**：管理员工具（馆藏 / 借阅 / 读者 / 统计 / 柜台办理 / 批量催还）与读者工具（我的借阅 / 罚款 / 额度 / 通知 / 推荐 / 借阅·续借·归还申请）隔离，避免越权查询。
-- **写操作授权门禁**：授权卡逐笔确认、批量授权、自动执行（仅管理员）；决策结果落库，刷新或切换会话后仍可回看，并支持会话级白名单。
-- **生成式 UI 卡片**：查询结果以内联卡片渲染（书籍、借阅单、图表等），随消息持久化，跨会话常驻；图书卡支持跳转详情、点击借阅直接发起授权流程，多卡同轮按条目重叠率自动合并去重。
+- **分角色工具调用**：管理员工具（馆藏 / 借阅 / 读者 / 统计 / 柜台办理 / 批量催还 / 受控数据分析）与读者工具（我的借阅 / 罚款 / 额度 / 通知 / 推荐 / 借阅·续借·归还·取消待取书申请 / 书单生成与对话调整）隔离，避免越权查询；图书检索拆分为关键词与语义两套工具。
+- **写操作授权门禁**：授权卡逐笔确认、批量授权、自动执行（仅管理员）；决策结果落库，刷新或切换会话后仍可回看，并支持会话级白名单；授权续跑由服务端恢复本轮消息与工具上下文（V23）。
+- **生成式 UI 卡片**：查询结果以内联卡片渲染（书籍、借阅单、图表、分析结果等），随消息持久化，跨会话常驻；图书卡支持跳转详情、点击借阅直接发起授权流程，多卡同轮按条目重叠率自动合并去重。
 - **全站 AI 悬浮球**：除 AI 助手页外的任意页面可唤起 AI 会话；在馆藏页触发的检索会回填图书列表，避免误触发筛选。
-- **RAG 知识库**：文档上传 / 文本录入、启用停用、片段查看、单文档重建与全量重建、检索命中测试、RAG 参数配置；回答正文带引用编号角标，点击展开对应来源片段；馆规文档由管理员在「知识库」页维护（本地 `rag-docs/` 为维护者自用资料，不入库）。
+- **RAG 知识库**：文档上传 / 文本录入、启用停用、片段查看、单文档重建与全量重建、检索命中测试、RAG 参数配置；检索改为工具调用，引用来源随助手消息落库（V22），回答正文带引用编号角标，点击展开对应来源片段，加载历史消息也能重建角标；馆规文档由管理员在「知识库」页维护（本地 `rag-docs/` 为维护者自用资料，不入库）。
+- **受控数据分析**：管理员可用自然语言发起聚合、分组、对比、趋势分析（如各院系借阅量、未缴罚款汇总），模型只能查询专用只读分析视图（V24，不含密码 / 邮箱 / 手机号 / openid / token 等敏感列），SQL 经 JSqlParser 守卫与只读会话执行，结果以分析卡片渲染；可配置独立只读账号 `DB_ANALYTICS_*`。
+- **AI 安全加固**：提示词注入防护、高影响工具保留确认、工具返回的学号 / 工号 / 登录账号默认掩码。
 - **Agent 运行日志**：可视化查看工具调用序列、授权门禁触发与 asked / decided 审计事件、耗时与结果。
-- **接口治理**：AI 对话（10 次/分）、授权确认（20 次/分）与 ASR 转写（12 次/分）独立限流；模型请求与响应日志可通过 `application.yml` 的 `app.ai.log-requests / log-responses` 配置开关。
+- **接口治理**：AI 对话含授权续跑（10 次/分）、授权确认（20 次/分）、ASR 转写（12 次/分）与 AI 书单生成（5 次/分）独立限流；模型请求与响应日志可通过 `application.yml` 的 `app.ai.log-requests / log-responses` 配置开关。
 
 ### 智能推荐
 
 - **三层混合推荐引擎**：借阅共现协同过滤（ItemCF）、向量语义相似与画像热门兜底三层融合，为每位读者生成差异化书单；AI 助手的图书推荐工具共用同一引擎。
 - **推荐展示位**：概览页推荐卡片轮播、图书详情页「读过此书的人还读」互跳，封面加载失败自动降级为首字占位。
+
+### 读者书单与阅读线
+
+- **私有书单**：读者（教师 / 学生）可创建、编辑、删除书单，按阅读线阶段批量加书并调整阶段与顺序；仅本人可见，服务端校验图书存在且在架，已读过的书直接计入完成。
+- **阅读进度与 3D 档案书架**：阅读进度由借阅记录实时推导、不单独落库；书单中心提供封面墙、分段筛选，详情页为 3D 档案书架（V20）。
+- **AI 书单生成与对话调整**：按借阅历史与主题生成书单预览，可在 AI 对话中继续增删、替换或调整阶段；草稿落库按 `draftId` 复用并带版本号，确认保存幂等（V25）。
 
 ### 平台与工程
 
@@ -71,7 +80,7 @@
 - **系统设置**：账户安全、AI 服务渠道（多渠道路由 / 优先级 / 连通性测试 / 拉取模型）、语音识别（ASR）渠道（多渠道云端转写 / 优先级）、借阅额度、逾期罚款、AI 人设、催还规则、邮件渠道（密码不回显，留空表示不修改）。
 - **读者管理**：教师 / 学生 / 管理员三类角色，新增 / 编辑 / 状态维护、读者详情。
 - **数据可视化**：管理员与读者双视角仪表盘（概览指标、借阅趋势、在办状态、馆藏分类、借阅热门、馆讯）。
-- **数据库版本化**：Flyway 迁移是库结构唯一事实来源（V1–V19，含种子数据，首次启动自动建库），借阅/罚款链路由条件更新 + 唯一键 + CHECK 约束保证并发一致性。
+- **数据库版本化**：Flyway 迁移是库结构唯一事实来源（V1–V25，含种子数据，首次启动自动建库），借阅/罚款链路由条件更新 + 唯一键 + CHECK 约束保证并发一致性。
 - **工程化**：前后端代码规范检查（ESLint / Checkstyle，管魔数与文件长度）、约定式提交钩子、CI 校验、tag 触发构建与自动 Release、深色主题与响应式布局。
 
 ## 技术架构
@@ -88,7 +97,7 @@ flowchart LR
   subgraph backend["Spring Boot 3 后端（/api）"]
     SEC["安全层<br/>JWT 鉴权 · AI 限流 · CORS"]
     API["接口层<br/>REST + SSE 流式"]
-    BIZ["业务服务层<br/>馆藏 / 借阅 / 罚款 / 通知 / 统计"]
+    BIZ["业务服务层<br/>馆藏 / 借阅 / 罚款 / 通知 / 统计 / 书单"]
     AGENT["AI Agent 层<br/>工具注册 · 授权门禁 · 运行轨迹"]
     RAG["RAG 索引<br/>本地中文向量检索"]
   end
@@ -107,20 +116,20 @@ flowchart LR
 
 | 层 | 目录 | 职责 |
 |---|---|---|
-| 接口层 | `controller/` | REST 接口与 SSE 流式对话（`POST /api/ai/chat`） |
-| 业务层 | `service/` | 借阅状态机、罚款结算、通知投递、统计口径、AI 编排 |
-| 数据层 | `mapper/` + `resources/mapper/*.xml` | MyBatis SQL 映射，统一走 XML 便于审查 |
-| 领域对象 | `entity/` `dto/` | 表实体、请求/响应模型 |
+| 接口层 | 各业务模块内 `controller/` | REST 接口与 SSE 流式对话（`POST /api/ai/chat`、`POST /api/ai/chat/resume`） |
+| 业务层 | 各业务模块内 `service/` | 借阅状态机、罚款结算、通知投递、统计口径、书单、AI 编排 |
+| 数据层 | 各业务模块内 `mapper/` + `resources/mapper/*.xml` | MyBatis SQL 映射，统一走 XML 便于审查 |
+| 领域对象 | 各业务模块内 `entity/` `dto/` | 表实体、请求/响应模型 |
 | 基础设施 | `config/` `security/` `common/` | JWT 过滤器、AI 限流拦截器、CORS、统一返回体 |
-| 数据迁移 | `resources/db/migration/` | Flyway 为库结构唯一事实来源（V1–V19，含种子数据） |
+| 数据迁移 | `resources/db/migration/` | Flyway 为库结构唯一事实来源（V1–V25，含种子数据） |
 
 ### AI Agent 与 RAG 链路
 
 1. **流式对话**：`POST /api/ai/chat` 返回 `text/event-stream`，前端逐段渲染；
-2. **工具调用**：`AiToolRegistry` 注册工具，按角色拆分为 `AdminTools`（馆藏/借阅/读者/统计查询、柜台与批量办理、批量催还）与 `ReaderTools`（个人借阅、罚款、额度、通知、推荐、借书/续借/归还申请），共用 `BaseLibraryTools`/`CommonTools`；
-3. **写操作门禁**：写类工具不直接执行，先生成授权卡（单条/批量），用户确认后由服务端按令牌执行，并由前端以续跑标记发起下一轮；`PermissionMode` 提供逐笔确认 / 批量授权 / 自动执行（仅管理员）三档，`AiSessionAllowService` 支持会话级白名单；
-4. **运行轨迹**：每次工具调用与授权决策写入 `ai_agent_traces`（含授权 asked / decided 审计事件对），管理端「Agent 日志」页可查看；
-5. **RAG 知识库**：管理员在「知识库」页上传或录入馆规文档，分块后由本地 `bge-small-zh-v1.5` 中文向量模型（ONNX，零 API 成本）计算向量并落库 `rag_segments`，检索在进程内完成；
+2. **工具调用**：`AiToolRegistry` 注册工具，按角色拆分为 `AdminTools`（馆藏/借阅/读者/统计查询、柜台与批量办理、批量催还、受控数据分析）、`ReaderTools`（个人借阅、罚款、额度、通知、推荐、借书/续借/归还/取消待取书）、`ReaderBookListTools`（AI 书单生成/调整/保存），图书检索拆分为关键词与语义两套工具，共用 `BaseLibraryTools`/`CommonTools`；
+3. **写操作门禁**：写类工具不直接执行，先生成授权卡（单条/批量），用户确认后由服务端按令牌执行；授权续跑改由服务端 `POST /api/ai/chat/resume` 恢复本轮消息与工具上下文（V23）；`PermissionMode` 提供逐笔确认 / 批量授权 / 自动执行（仅管理员）三档，`AiSessionAllowService` 支持会话级白名单；
+4. **运行轨迹**：每次工具调用与授权决策写入 `ai_agent_traces`（含授权 asked / decided 审计事件对，支持用户停止的 `cancelled` 状态），管理端「Agent 日志」页可查看；
+5. **RAG 知识库**：管理员在「知识库」页上传或录入馆规文档，分块后由本地 `bge-small-zh-v1.5` 中文向量模型（ONNX，零 API 成本）计算向量并落库 `rag_segments`，对话中由 `searchLibraryRules` 工具按角色范围检索，引用来源随助手消息落库（V22，进程内检索）；
 6. **模型渠道**：管理端「系统设置 → AI 渠道」按优先级维护 OpenAI 兼容渠道（DeepSeek / 通义千问 / Kimi 等），配置 provider / apiKey / model / endpoint，Key 存库且接口返回脱敏；渠道地址保存与请求时经 `OutboundUrlGuard` 做 SSRF 校验（默认拦截内网/回环/云元数据地址）。
 
 ### 各端职责
@@ -128,7 +137,7 @@ flowchart LR
 | 端 | 用户 | 主要能力 |
 |---|---|---|
 | Web 管理端（主力） | 管理员 | 馆藏 / 分类 / 读者 / 借阅 / 罚款 / 公告管理，AI 服务渠道与知识库、Agent 日志、系统设置、仪表盘 |
-| Web 读者端（主力） | 教师 / 学生 | 馆藏检索、借阅申请与续借、罚款查询、公告、AI 助手 |
+| Web 读者端（主力） | 教师 / 学生 | 馆藏检索、借阅申请与续借、待取书取消、读者书单与阅读线（AI 生成书单）、罚款查询、公告、AI 助手 |
 | 小程序读者端（低频） | 教师 / 学生 | 书库浏览、借阅记录、罚款、消息、AI 助手（覆盖阅读核心场景，迭代较慢） |
 
 > 小程序端目前仅做必要维护，新增功能优先在 Web 端与服务端落地。生产部署只需 Web 端 + 服务端即可完整演示。
@@ -137,8 +146,8 @@ flowchart LR
 
 | 端 | 技术 |
 |---|---|
-| 后端 | Java 22 · Spring Boot 3.3 · MyBatis · MySQL 8 · Flyway · LangChain4j 1.22 · JJWT · JavaMail |
-| Web 前端 | Vue 3 · Vite 8 · Element Plus · Pinia · ECharts 6 · markdown-it · ESLint 9 |
+| 后端 | Java 22 · Spring Boot 3.3 · MyBatis · MySQL 8 · Flyway · LangChain4j 1.22 · JSqlParser · Knife4j · JJWT · JavaMail |
+| Web 前端 | Vue 3 · Vite 8 · Element Plus · Pinia · ECharts 6 · Three.js · markdown-it · ESLint 9 |
 | 小程序 | 微信原生小程序（自定义 tabBar、分包加载，维护节奏较慢） |
 
 ## 快速开始
@@ -195,6 +204,9 @@ pnpm dev
 | `DB_PORT` | 否 | `3306` | MySQL 端口 |
 | `DB_USERNAME` | 否 | `root` | MySQL 用户名 |
 | `DB_PASSWORD` | **是** | — | MySQL 密码，缺失后端拒绝启动 |
+| `DB_ANALYTICS_URL` | 否 | 空 | 管理员自由分析（Text-to-SQL）专用只读数据库连接；留空时复用上方 `DB_*` 主库配置，执行层仍强制只读会话与 SQL 守卫 |
+| `DB_ANALYTICS_USERNAME` | 否 | 空 | 分析只读账号，建议仅授予分析视图 SELECT 权限 |
+| `DB_ANALYTICS_PASSWORD` | 否 | 空 | 分析只读账号密码 |
 | `JWT_SECRET` | **是** | — | HS256 密钥，需 ≥32 字节随机串（`openssl rand -base64 48`） |
 | `JWT_EXPIRE_MS` | 否 | `86400000` | Token 有效期（毫秒），默认 24 小时 |
 | `WECHAT_APPID` | 否 | 空 | 小程序 AppID；留空不影响 Web 端启动，仅小程序登录不可用 |
@@ -218,8 +230,8 @@ pnpm dev
 
 | 端 | 依赖清单文件 | 关键依赖 |
 |---|---|---|
-| 后端 | [backend/pom.xml](./backend/pom.xml) | Spring Boot 3.3.5、mybatis-spring-boot-starter 3.0.4、pagehelper 2.1.0、flyway-core/mysql、mysql-connector-j、jjwt 0.12.6、langchain4j 1.22.0、langchain4j-embeddings-bge-small-zh-v15-q、spring-boot-starter-mail |
-| Web 前端 | [frontend/package.json](./frontend/package.json) + `pnpm-lock.yaml` | vue 3.5、vite 8、element-plus 2.14、pinia 4、echarts 6、gsap 3、axios、markdown-it、highlight.js、qrcode；开发依赖 eslint 9、eslint-plugin-vue（代码规范检查） |
+| 后端 | [backend/pom.xml](./backend/pom.xml) | Spring Boot 3.3.5、mybatis-spring-boot-starter 3.0.4、pagehelper 2.1.0、flyway-core/mysql、mysql-connector-j、jjwt 0.12.6、langchain4j 1.22.0、langchain4j-embeddings-bge-small-zh-v15-q、jsqlparser 5.1（分析 SQL 守卫）、knife4j 4.5.0（OpenAPI 文档）、spring-boot-starter-mail |
+| Web 前端 | [frontend/package.json](./frontend/package.json) + `pnpm-lock.yaml` | vue 3.5、vite 8、element-plus 2.14、pinia 4、echarts 6 / vue-echarts、three（3D 书架与三维舞台）、gsap 3、axios、markdown-it、highlight.js、qrcode；开发依赖 eslint 9、eslint-plugin-vue（代码规范检查） |
 | 小程序 | [miniprogram-reader/package.json](./miniprogram-reader/package.json) | 微信原生运行时；唯一第三方依赖 `marked`（Markdown 渲染，可选，缺失时降级纯文本），`miniprogram_npm/` 由开发者工具「构建 npm」生成，不入库 |
 
 ### 端口与网络
@@ -250,6 +262,7 @@ smart-library/
 │       │   ├── user/                # 登录、微信登录、账号资料
 │       │   ├── book/                # 图书、分类、公告、文件素材
 │       │   ├── borrow/              # 借阅状态机、罚款、取书码
+│       │   ├── booklist/            # 读者书单、阅读线、AI 书单草稿
 │       │   ├── recommend/           # 推荐引擎、图书向量
 │       │   ├── notify/              # 站内信、邮件、调度推送
 │       │   ├── ops/                 # 统计看板、系统设置、数据初始化
@@ -262,7 +275,7 @@ smart-library/
 ├── frontend/                        # Vue 3 管理端 + 读者端 Web
 │   ├── eslint.config.js             # ESLint 规则与存量豁免基线：魔数 + 文件长度
 │   └── src/
-│       ├── views/                   # 页面（仪表盘、图书、借阅、AI 助手、系统设置等）
+│       ├── views/                   # 页面（仪表盘、图书、借阅、读者书单、AI 助手、系统设置等）
 │       ├── components/              # 通用组件与 AI 组件
 │       ├── stores/ api/ router/ layout/ styles/
 ├── miniprogram-reader/              # 微信小程序读者端（低频维护，可选部署）

@@ -105,7 +105,7 @@ feat(db)!: 借阅与罚款记录新增唯一键（V18）
 
 - V18 为 borrows、fines 增加唯一键
 
-BREAKING CHANGE: 旧库若已有重复记录，迁移会失败；升级前先按 README「升级须知」清理。
+BREAKING CHANGE: 旧库若已有重复记录，迁移会失败；升级前先按 backend/README.md「升级须知」清理。
 ```
 
 ## 分支与合并
@@ -146,7 +146,7 @@ BREAKING CHANGE: 旧库若已有重复记录，迁移会失败；升级前先按
 PR 要求（无写权限的贡献者）：
 
 1. PR 标题符合 Conventional Commits（CI 校验标题），PR 内每个提交同样符合规范；
-2. CI 全绿（按改动路径自动运行对应 job：`backend/**`→后端构建含 Checkstyle、`frontend/**`→前端 lint 与构建、`miniprogram-reader/**`→小程序语法检查）；
+2. CI 全绿（按改动路径自动运行对应 job：`backend/**`→后端构建含 Checkstyle、`frontend/**`→前端 lint 与构建、`miniprogram-reader/**`→小程序语法检查；另有 `repo-hygiene` 仓库卫生检查与 `commit-lint` 提交信息校验两个通用 job）；
 3. 不要提交 `backend/uploads/`、`spider/data/`、`*.pyc` 等运行时/生成数据（卫生检查会拒绝）；
 4. 合并方式用 **Rebase and merge** 或 **Create a merge commit**，不要用 Squash Merge：变更日志由 git-cliff 按提交生成，压成一个提交会丢失逐条记录。仅当 PR 内提交信息不规范时才用 Squash，并把 PR 标题写成规范的 commit 信息。
 
@@ -202,10 +202,11 @@ PR 要求（无写权限的贡献者）：
 | `user` | 登录/JWT/微信登录/账号资料 |
 | `book` | 图书、分类、公告、文件素材 |
 | `borrow` | 借阅状态机、罚款、取书码 |
+| `booklist` | 读者书单、阅读线、AI 书单草稿 |
 | `recommend` | 推荐引擎、图书向量（BookEmbeddingService 归此） |
 | `notify` | 站内信、邮件、调度推送 |
 | `ops` | 统计看板、系统设置、数据初始化 |
-| `ai` | LLM/ASR/RAG/工具调用，内部按域组织（chat/confirm/tools/model/rag/prompt） |
+| `ai` | LLM/ASR/RAG/工具调用，内部按域组织（analytics/booklist/booksearch/chat/confirm/tools/model/rag/prompt） |
 | `common` / `config` / `security` | 跨模块横切，被所有模块依赖 |
 
 **新增类的归属规则**：类属于哪个模块看它服务的业务；属于哪一层看它的角色（实体归所有权模块——谁负责写它归谁）。
@@ -227,7 +228,9 @@ PR 要求（无写权限的贡献者）：
 
 AI 域内部已按内聚组件拆分：`AiSessionService`（会话/记忆）、`AiFollowUpService`（建议追问）、
 `AiConfirmationExecutor`（授权执行）、`AiToolGateway`（工具门面，业务依赖收敛点）、
-`AiBranchService`（分支）、`support/ModelOutputSanitizer`（输出消毒）。
+`AiBranchService`（分支）、`AiTurnStateService`（授权续跑轮次状态）、
+`BookListAiService`（AI 书单生成与调整）、`AdminAnalyticsService` / `AnalyticsQueryGuard`（受控 Text-to-SQL 与 SQL 守卫）、
+`support/ModelOutputSanitizer`（输出消毒）。
 `AiService` 仅为门面 + chat() 编排主体，新功能不要往里加——会话/授权/追问/分支各有其位。
 
 ## 后端日志

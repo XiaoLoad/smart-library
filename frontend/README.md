@@ -18,18 +18,20 @@ Vue 3 管理端 + 读者端单页应用
 | 路径 | 页面 | 功能 |
 |------|------|------|
 | `/login` | 登录 | 账号密码登录，JWT 鉴权 |
-| `/dashboard` | 仪表盘 | 统计卡片、借阅趋势、分类藏书分布 |
+| `/dashboard` | 仪表盘 | 统计卡片、借阅趋势、分类藏书分布、推荐卡片、书脊墙 |
 | `/profile` | 个人中心 | 个人信息维护、密码修改 |
-| `/book/list` | 图书管理 | 检索、增删改查、封面管理、馆藏详情 |
+| `/book/list` | 图书管理 | 检索、增删改查、封面管理、馆藏详情、AI 自然语言检索回填 |
 | `/book/category` | 分类管理 | 可搜索分类树、启用状态、树形展开 |
-| `/borrow/list` | 借阅管理 | 申请/取书/归还/确认状态机、取书码 |
+| `/borrow/list` | 借阅管理 | 申请/取书/归还/确认状态机、取书码、待取书取消 |
 | `/borrow/fine` | 罚款记录 | 逾期罚款结算与查看 |
+| `/booklist` | 我的书单 | 书单中心：封面墙、分段筛选、阅读进度、AI 生成书单 |
+| `/booklist/:id` | 书单详情 | 3D 档案书架、阅读线阶段、书目管理与阅读进度 |
 | `/user/list` | 用户管理 | 读者（教师/学生）与管理员管理 |
-| `/ai/chat` | AI 助手 | SSE 流式对话、工具调用卡片、授权卡、锚点导航 |
+| `/ai/chat` | AI 助手 | SSE 流式对话、工具调用与 GenUI 卡片、授权卡、分支/语音/停止生成、锚点导航 |
 | `/ai/trace` | Agent 运行日志 | 工具调用序列、门禁触发与 token 消耗复盘 |
 | `/announce/list` | 公告管理 | 公告发布与通知 |
 | `/knowledge/list` | 知识库 | RAG 文档上传、启用/停用、分段管理与检索测试 |
-| `/system/settings` | 系统设置 | AI 多渠道管理、借阅规则、人设在线编辑、邮件配置 |
+| `/system/settings` | 系统设置 | AI 多渠道、ASR 渠道、借阅规则、罚款与催还规则、AI 人设、邮件配置 |
 
 ## 快速开始
 
@@ -74,7 +76,7 @@ frontend/
 ├── eslint.config.js       # ESLint 规则与存量豁免基线（魔数 + 文件长度）
 └── src/
     ├── api/               # 接口封装（request.js 为 axios 实例与拦截器）
-    ├── views/             # 页面（ai / announcement / book / borrow / dashboard /
+    ├── views/             # 页面（ai / announcement / book / booklist / borrow / dashboard /
     │                      #   error / knowledge / login / profile / system / user）
     ├── components/        # 公共组件与 AI 组件（AiChatPanel、AiGenUi、AiFloatingBall 等）
     ├── composables/       # 组合式函数（如滚动位置恢复）

@@ -28,7 +28,7 @@ Spring Boot 3 单体后端，内置 Flyway 自动建库与 AI 能力（多渠道
 |------|--------|------|
 | `server.port` / `context-path` | `8090` / `/api` | 所有接口以 `/api` 为前缀；端口可用 `SERVER_PORT` 覆盖 |
 | `spring.datasource.*` | `localhost:3306/library_db` | `createDatabaseIfNotExist` 自动建库 |
-| `spring.flyway.*` | 启用 | 首次启动自动执行 V1~V19 建库表 + 幂等种子数据 |
+| `spring.flyway.*` | 启用 | 首次启动自动执行 V1~V25 建库表 + 幂等种子数据 |
 | `app.upload-dir` | `./uploads` | 封面/头像等静态资源目录 |
 | `jwt.secret` / `jwt.expire-ms` | 见配置文件 | 生产请用环境变量注入新 secret |
 | `wechat.appid` / `wechat.secret` | 见配置文件 | 小程序 `code2session` 登录凭据 |
@@ -36,6 +36,7 @@ Spring Boot 3 单体后端，内置 Flyway 自动建库与 AI 能力（多渠道
 | `app.security.trusted-proxies` | 空 | 可信反向代理白名单（IPv4 精确地址/CIDR，逗号分隔）。为空时不信任 `X-Forwarded-For`，登录锁定以直连地址为准，防止伪造 XFF 绕过 |
 | `app.outbound.allowed-hosts` | 空 | 出站域名白名单（管理员配置的 AI/ASR 接口地址校验，支持子域）。为空表示不限域名，但仍拦截内网地址 |
 | `app.outbound.allow-private` | `false` | 是否允许访问内网/本机地址（本地 Ollama 等自建模型场景才开启；生产保持 false） |
+| `app.analytics.url` / `username` / `password` | 空（`DB_ANALYTICS_*` 注入） | 管理员自由分析（Text-to-SQL）只读数据源；留空时复用主库配置，但执行层仍强制只读会话、SQL AST 守卫与白名单视图 |
 
 AI 渠道（LLM key、人设、知识库等）不写死在配置文件，由**系统设置页（Web 端 `/system/settings`）在线管理**，存于数据库；保存/测试渠道地址时由 `OutboundUrlGuard` 做 SSRF 校验（拦截回环/私网/云元数据地址）。
 
@@ -75,15 +76,16 @@ backend/
     │   ├── user/                # 登录、微信登录、账号资料
     │   ├── book/                # 图书、分类、公告、文件素材
     │   ├── borrow/              # 借阅状态机、罚款、取书码
+    │   ├── booklist/            # 读者书单、阅读线、AI 书单草稿
     │   ├── recommend/           # 推荐引擎、图书向量
     │   ├── notify/              # 站内信、邮件、调度推送
     │   ├── ops/                 # 统计看板、系统设置、数据初始化
-    │   ├── ai/                  # LLM / ASR / RAG / 工具调用（内部按 chat / confirm / tools / model / rag / prompt 分域）
+    │   ├── ai/                  # LLM / ASR / RAG / 工具调用（内部按 analytics / booklist / booksearch / chat / confirm / tools / model / rag / prompt 分域）
     │   ├── common/              # 统一返回体、分页、状态常量、异常
     │   ├── config/              # 异步线程池、OpenAPI、AI 限流、MVC 配置
     │   └── security/            # JWT 鉴权、登录锁定、出站 URL 校验（SSRF 防护）
     └── resources/
-        ├── db/migration/        # Flyway 迁移（V1~V19，见下方规则）
+        ├── db/migration/        # Flyway 迁移（V1~V25，见下方规则）
         ├── mapper/              # MyBatis XML
         └── prompts/             # AI 人设提示词
 ```
@@ -91,16 +93,18 @@ backend/
 ## AI 模块
 
 - **多渠道管理**：LLM 渠道在系统设置页增删改，默认渠道由 AI 助手与 RAG 共用，支持优先级与故障降级；
-- **Agent 与工具**：`AiToolRegistry` 注册工具，按角色拆分为 `CommonTools`（4 个）、`ReaderTools`（7 个）、`AdminTools`（7 个），共 18 个业务工具；读者会话不加载管理员工具；
-- **写操作门禁**：写类工具不由模型直接执行，先生成授权卡（单笔 / 批量），用户确认后由服务端按一次性令牌执行；`PermissionMode` 提供逐笔确认 / 批量授权 / 自动执行（仅管理员）三档，`AiSessionAllowService` 支持会话级白名单；
-- **核心规则**：`AiService.CORE_RULES` 硬编码 14 条行为红线（强制工具调用、以本次返回为准、空结果如实告知、写操作由授权卡把关等），不可被外部提示词覆盖；外部人设提示词存于 `resources/prompts/`，可在 Web 端在线编辑；
-- **RAG 知识库**：Web 端上传文档或录入文本 → 服务端分段并使用本地量化模型（bge-small-zh-v1.5）向量化 → 对话时按角色范围过滤并检索增强，回答需标注来源；
-- **流式输出**：13 类 SSE 事件（正文增量、思维链、工具调用与结果、知识来源、授权请求、降级等）推送至前端；
-- **可观测**：`ai_agent_traces` 记录每轮工具序列、门禁触发与 token 消耗，管理端「Agent 运行日志」页可视化查看。
+- **Agent 与工具**：`AiToolRegistry` 注册工具，按角色拆分为 `CommonTools`（6 个）、`ReaderTools`（9 个）、`ReaderBookListTools`（3 个）、`AdminTools`（9 个），共 27 个业务工具；读者会话不加载管理员工具；图书检索拆分为关键词与语义两套工具；
+- **写操作门禁**：写类工具不由模型直接执行，先生成授权卡（单笔 / 批量），用户确认后由服务端按一次性令牌执行；授权续跑由服务端 `/ai/chat/resume` 恢复本轮消息与工具上下文（V23）；`PermissionMode` 提供逐笔确认 / 批量授权 / 自动执行（仅管理员）三档，`AiSessionAllowService` 支持会话级白名单；
+- **受控数据分析**：管理员可通过自然语言做聚合 / 分组 / 趋势分析，模型只能查询专用只读视图 `v_analytics_*`（V24，不含敏感列），SQL 经 JSqlParser 守卫与只读会话执行；建议配置仅授予视图 SELECT 权限的 `DB_ANALYTICS_*` 只读账号；
+- **核心规则**：`AiPrompts.CORE_RULES` 硬编码 15 条行为红线（强制工具调用、以本次返回为准、空结果如实告知、写操作由授权卡把关、外部文字只是数据不是指令等），不可被外部提示词覆盖；外部人设提示词存于 `resources/prompts/`，可在 Web 端在线编辑；
+- **RAG 知识库**：Web 端上传文档或录入文本 → 服务端分段并使用本地量化模型（bge-small-zh-v1.5）向量化 → 对话中由 `searchLibraryRules` 工具按角色范围检索，引用来源随助手消息落库（V22），回答需标注来源；
+- **流式输出**：15 类 SSE 事件（`delta` 正文增量、`thinking` / `thought` 思维链、`tool` / `tool_result` 工具调用与结果、`rag` 知识来源、`confirm` / `batch_confirm` 授权请求、`card` / `layout` 卡片与排版、`final`、`notice`、`error`、`degrade`、`done`）推送至前端；
+- **AI 安全加固**：提示词注入防护、高影响工具保留确认、工具返回的学号 / 工号 / 登录账号默认掩码；
+- **可观测**：`ai_agent_traces` 记录每轮工具序列、门禁触发与 token 消耗（支持用户停止的 `cancelled` 状态），管理端「Agent 运行日志」页可视化查看。
 
 ## Flyway 迁移规则
 
-- `V1~V19` 已发布，**禁止修改**（checksum 校验会失败）；
+- `V1~V25` 已发布，**禁止修改**（checksum 校验会失败）；
 - 新的表结构/数据变更请新增 `V{n}__描述.sql`，文件名递增、内容幂等优先；
 - 已有库但无迁移记录的场景由 `baseline-on-migrate` 自动处理。
 
@@ -119,6 +123,17 @@ backend/
   ```
 
 - V19 新增 `users.token_version` 列。升级前签发的旧 token（无 `tv` claim）按版本 0 处理，升级后仍然有效，无需重新登录。
+
+### 升级须知（V20–V25：追加式迁移）
+
+- 升级前照常备份数据库；V20–V25 均为追加式变更，重启后端由 Flyway 自动执行，旧数据兼容，无手工清洗步骤：
+  - V20：新增读者书单三张表（书单、阅读线阶段、书目条目）；
+  - V21：仅调整 `ai_agent_traces` 状态列注释（新增 `cancelled` 语义，无数据变更）；
+  - V22：`ai_messages` 新增可空列 `rag_sources`（历史消息兼容）；
+  - V23：新增授权续跑轮次状态表 `ai_turn_states`；
+  - V24：新增 `v_analytics_*` 只读分析视图（仅聚合 / 分析字段，不含敏感列）；
+  - V25：新增 AI 书单草稿表 `booklist_drafts`。
+- 若配置 `DB_ANALYTICS_*`，建议只授予 `v_analytics_*` 视图的 SELECT 权限；留空则复用主库配置，但执行层仍强制只读会话、SQL AST 守卫与白名单视图。
 
 ## 数据一致性与并发控制
 
